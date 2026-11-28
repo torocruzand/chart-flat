@@ -28,6 +28,14 @@
 //!   annotation limits; each label is truncated to
 //!   [`ChartLimits::max_label_chars`]; the stride search runs at most once
 //!   per tick.
+//! * **Gaps split lines.** A line or area series is split into runs at
+//!   every missing value ([`SeriesGeometry::breaks`]), and at points a log
+//!   scale cannot show, unless the series spans gaps.
+//! * **Sparklines are chrome-free.** In [`Chart::sparkline`] mode no
+//!   labels, gridlines or legend are placed, and the plot fills the canvas
+//!   minus room for the highlight dots.
+//! * **Pies are polar.** A chart with a pie series is laid out by the
+//!   polar layout: see [`PieGeometry`].
 //! * **Geometry is finite.** Every coordinate goes through the scales,
 //!   which pin positions inside `±1e6` pixels.
 //!
@@ -41,11 +49,11 @@ use svg_flat::{Color, GlyphOutliner, Point, Rect, RenderOptions, SvgDocument};
 
 use crate::anim::ChartState;
 use crate::data::{self, CleanSeries, Mark, SanitizeReport};
-use crate::hit::{HitIndex, HitItem, HitResult};
+use crate::hit::{HitIndex, HitItem, HitResult, HitShape};
 use crate::num::{clamp_f32, clamp_f64};
 use crate::scale::{Scale, ScaleKind, Tick, nice_domain};
 use crate::theme::Theme;
-use crate::{Chart, ChartError, LegendMode};
+use crate::{Chart, ChartError, Highlights, LegendMode};
 
 /// Ratio of line height to font size.
 pub const LINE_HEIGHT: f32 = 1.2;
@@ -119,6 +127,8 @@ pub struct PlacedLabel {
 pub struct LegendEntry {
     /// Series index.
     pub series: usize,
+    /// For a pie, the slice's index in the caller's values.
+    pub slice: Option<usize>,
     /// Swatch (or icon) box.
     pub swatch: Rect,
     /// Swatch color.
@@ -140,8 +150,13 @@ pub struct SeriesGeometry {
     pub color: Color,
     /// Opacity from the drawn state (`0..=1`).
     pub opacity: f32,
-    /// Point positions (line, area and scatter).
+    /// Point positions (line, area, scatter and bubble).
     pub points: Vec<Point>,
+    /// Indices into [`points`](Self::points) where a new run of a line or
+    /// area starts (sorted, never 0); see [`segments`](Self::segments).
+    pub breaks: Vec<usize>,
+    /// Bubble radii in pixels, one per point (bubble series only).
+    pub radii: Vec<f32>,
     /// Bar rectangles.
     pub bars: Vec<Rect>,
     /// `true` for bars that extend below the baseline (rounded at the bottom).
@@ -150,6 +165,104 @@ pub struct SeriesGeometry {
     pub baseline: f32,
     /// Icon drawn at each point (scatter series with few enough points).
     pub icon: Option<Arc<SvgDocument>>,
+}
+
+impl SeriesGeometry {
+    /// The contiguous runs of [`points`](Self::points), split at
+    /// [`breaks`](Self::breaks). A series without breaks is one run.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(300, 200).series(Series::line("a", vec![1.0, 2.0, f64::NAN, 3.0]));
+    /// let layout = chart.layout()?;
+    /// let runs: Vec<usize> = layout.series[0].segments().map(<[_]>::len).collect();
+    /// assert_eq!(runs, vec![2, 1]);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    pub fn segments(&self) -> impl Iterator<Item = &[Point]> + '_ {
+        let n = self.points.len();
+        let starts = std::iter::once(0).chain(self.breaks.iter().copied().filter(move |&b| b > 0 && b < n));
+        let ends = self
+            .breaks
+            .iter()
+            .copied()
+            .filter(move |&b| b > 0 && b < n)
+            .chain(std::iter::once(n));
+        starts
+            .zip(ends)
+            .filter_map(|(a, b)| self.points.get(a..b))
+            .filter(|run| !run.is_empty())
+    }
+}
+
+/// Which point a highlight dot marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HighlightKind {
+    /// The lowest value.
+    Min,
+    /// The highest value.
+    Max,
+    /// The last point.
+    Last,
+}
+
+/// A highlight dot (see [`Highlights`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HighlightDot {
+    /// Series index.
+    pub series: usize,
+    /// What the dot marks.
+    pub kind: HighlightKind,
+    /// Center in pixels.
+    pub center: Point,
+    /// Fill color.
+    pub color: Color,
+}
+
+/// A pie or donut slice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SliceGeometry {
+    /// Index of the value in the caller's vector.
+    pub index: usize,
+    /// The data value.
+    pub value: f64,
+    /// Share of the total (`0..=1`), from the data.
+    pub fraction: f64,
+    /// Start angle in radians, clockwise from 3 o'clock (12 o'clock is
+    /// `-π/2`), before the pad gap is cut out.
+    pub start: f32,
+    /// End angle in radians (`start <= end`).
+    pub end: f32,
+    /// Fill color.
+    pub color: Color,
+    /// Index of the slice's percentage label in [`ChartLayout::labels`].
+    pub label: Option<usize>,
+    /// Leader line (slice edge, elbow, label end) for a label placed
+    /// outside the pie.
+    pub leader: Option<[Point; 3]>,
+}
+
+/// The polar layout of a pie or donut chart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PieGeometry {
+    /// Index of the pie series.
+    pub series: usize,
+    /// Center in pixels.
+    pub center: Point,
+    /// Outer radius in pixels.
+    pub outer: f32,
+    /// Inner radius in pixels (0 for a pie).
+    pub inner: f32,
+    /// Half the width of the gap between slices, in pixels.
+    pub pad: f32,
+    /// Requested corner radius in pixels (reduced per slice to fit).
+    pub corner_radius: f32,
+    /// Opacity from the drawn state.
+    pub opacity: f32,
+    /// Slices in drawing order.
+    pub slices: Vec<SliceGeometry>,
 }
 
 /// A placed annotation.
@@ -192,6 +305,13 @@ pub struct ChartLayout {
     pub series: Vec<SeriesGeometry>,
     /// Annotations.
     pub annotations: Vec<AnnotationGeometry>,
+    /// Highlight dots.
+    pub highlights: Vec<HighlightDot>,
+    /// The pie or donut, for a chart with a pie series (axes, grid and the
+    /// other series are then empty).
+    pub pie: Option<PieGeometry>,
+    /// `true` for a [`Chart::sparkline`] layout.
+    pub sparkline: bool,
     /// What sanitization removed from each series.
     pub reports: Vec<SanitizeReport>,
     /// The theme the layout was computed with (sanitized).
@@ -321,7 +441,7 @@ pub(crate) fn escape(s: &str) -> String {
 }
 
 /// The first `max` characters of `s`.
-fn truncate_chars(s: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
@@ -354,9 +474,14 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     let reports = clean.iter().map(|c| c.report).collect();
     let (w, h) = (width as f32, height as f32);
     let outliner = chart.outliner_ref();
-    let mut text = TextEngine::new(outliner, &theme.font_family);
+    let family = theme.font_family.clone();
+    let mut text = TextEngine::new(outliner, &family);
     let max_chars = limits.max_label_chars;
     let max_ticks = limits.max_ticks.max(2);
+    if let Some(pie) = chart.series.iter().position(|s| s.mark() == Mark::Pie) {
+        return crate::polar::layout_pie(chart, pie, &clean, reports, state, theme, &mut text);
+    }
+    let spark = chart.sparkline;
 
     // Scales: kinds and domains (ranges are set once margins are known).
     let has_bars = chart.series.iter().any(|s| s.mark() == Mark::Bar);
@@ -381,38 +506,35 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
 
     // Title and legend (top margin).
     let mut labels = Vec::new();
-    let mut top = theme.padding;
-    if let Some(title) = &chart.title {
-        let t = truncate_chars(title, max_chars);
-        let tw = text.width(&t, theme.title_size, 600);
-        labels.push(label(
-            t,
-            theme.padding,
-            top + theme.title_size * ASCENT,
-            theme.title_size,
-            600,
-            tw,
-            Anchor::Start,
-            0.0,
-            theme.text,
-        ));
-        top += theme.title_size * LINE_HEIGHT + theme.label_gap;
-    }
-    let show_legend = match chart.legend {
-        LegendMode::Auto => chart.series.len() > 1,
-        LegendMode::Show => !chart.series.is_empty(),
-        LegendMode::Hide => false,
-    };
     let mut legend = Vec::new();
-    if show_legend {
-        top = place_legend(chart, &theme, &mut text, &mut labels, &mut legend, top, w, max_chars);
-    }
+    let top = if spark {
+        theme.padding
+    } else {
+        let top = title_label(chart, &theme, &mut text, &mut labels);
+        let items = chart
+            .series
+            .iter()
+            .enumerate()
+            .map(|(i, s)| LegendItem {
+                series: i,
+                slice: None,
+                name: s.name(),
+                color: s.color_override().unwrap_or_else(|| theme.series_color(i)),
+                icon: s.icon_document().cloned(),
+            })
+            .collect();
+        legend_block(chart, &theme, &mut text, &mut labels, &mut legend, items, top, w)
+    };
 
     // Y ticks: values depend only on the domain.
     let est_plot_h = (h - top - theme.padding - 3.0 * theme.tick_size * LINE_HEIGHT).max(1.0);
-    let y_hint = clamp_f32(est_plot_h / 40.0, 2.0, chart.y_axis.tick_hint().max(2) as f32) as usize;
+    let y_hint = clamp_f32(est_plot_h / 30.0, 2.0, chart.y_axis.tick_hint().max(2) as f32) as usize;
     let y_probe = Scale::new(y_kind, y_domain, (0.0, 1.0));
-    let y_ticks = y_probe.ticks(y_hint, max_ticks, &[]);
+    let y_ticks = if spark {
+        Vec::new()
+    } else {
+        y_probe.ticks(y_hint, max_ticks, &[])
+    };
     let y_tick_labels: Vec<(f64, String, f32)> = y_ticks
         .into_iter()
         .map(|t| {
@@ -422,13 +544,13 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         })
         .collect();
     let y_label_w = y_tick_labels.iter().map(|t| t.2).fold(0.0, f32::max);
-    let y_title_w = if chart.y_axis.title_text().is_some() {
+    let y_title_w = if chart.y_axis.title_text().is_some() && !spark {
         theme.label_size * LINE_HEIGHT + theme.label_gap
     } else {
         0.0
     };
     let left = theme.padding + y_title_w + y_label_w + theme.label_gap;
-    let x_title_h = if chart.x_axis.title_text().is_some() {
+    let x_title_h = if chart.x_axis.title_text().is_some() && !spark {
         theme.label_size * LINE_HEIGHT + theme.label_gap
     } else {
         0.0
@@ -437,7 +559,11 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     // X ticks and the rotation solver.
     let x_probe_range = (f64::from(left), f64::from((w - theme.padding).max(left + 1.0)));
     let x_scale_probe = Scale::new(x_kind, x_domain, x_probe_range);
-    let x_ticks = x_scale_probe.ticks(chart.x_axis.tick_hint(), max_ticks, &categories);
+    let x_ticks = if spark {
+        Vec::new()
+    } else {
+        x_scale_probe.ticks(chart.x_axis.tick_hint(), max_ticks, &categories)
+    };
     let tick_h = theme.tick_size * LINE_HEIGHT;
     let max_extent = (h * MAX_X_LABEL_SHARE).max(tick_h);
     let mut x_labels: Vec<(f64, String, f32)> = x_ticks
@@ -477,11 +603,33 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     };
     let right = theme.padding.max(overhang);
     let bottom = theme.padding + x_extent + theme.label_gap + x_title_h;
-    let plot = Rect {
-        x0: left,
-        y0: top,
-        x1: (w - right).max(left + 1.0),
-        y1: (h - bottom).max(top + 1.0),
+    let plot = if spark {
+        // Room for the highlight dots and the line's round caps.
+        let inset = (theme.highlight_radius + 1.0).max(theme.sparkline_line_width).ceil();
+        let inset = inset.min((w / 4.0).floor()).min((h / 4.0).floor());
+        Rect {
+            x0: inset,
+            y0: inset,
+            x1: (w - inset).max(inset + 1.0),
+            y1: (h - inset).max(inset + 1.0),
+        }
+    } else {
+        Rect {
+            x0: left,
+            y0: top,
+            x1: (w - right).max(left + 1.0),
+            y1: (h - bottom).max(top + 1.0),
+        }
+    };
+    // Bubbles: widen linear domains so the largest bubble fits the plot.
+    let (x_domain, y_domain) = if chart.series.iter().any(|s| s.mark() == Mark::Bubble) {
+        let r = theme.bubble_max_radius;
+        (
+            pad_domain(x_kind, x_domain, r, plot.width()),
+            pad_domain(y_kind, y_domain, r, plot.height()),
+        )
+    } else {
+        (x_domain, y_domain)
     };
     let x_scale = Scale::new(x_kind, x_domain, (f64::from(plot.x0), f64::from(plot.x1)));
     let y_scale = Scale::new(y_kind, y_domain, (f64::from(plot.y1), f64::from(plot.y0)));
@@ -544,7 +692,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         };
         labels.push(l);
     }
-    if let Some(t) = chart.x_axis.title_text() {
+    if let Some(t) = chart.x_axis.title_text().filter(|_| !spark) {
         let t = truncate_chars(t, max_chars);
         let tw = text.width(&t, theme.label_size, 500);
         let y = plot.y1 + theme.label_gap + x_extent + theme.label_gap + theme.label_size * ASCENT;
@@ -560,7 +708,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
             theme.text_muted,
         ));
     }
-    if let Some(t) = chart.y_axis.title_text() {
+    if let Some(t) = chart.y_axis.title_text().filter(|_| !spark) {
         let t = truncate_chars(t, max_chars);
         let tw = text.width(&t, theme.label_size, 500);
         let x = theme.padding + theme.label_size * ASCENT;
@@ -582,6 +730,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     // Marks.
     let (series, items) = mark_geometry(chart, &clean, state, &theme, &x_scale, &y_scale, plot)?;
     let hit = HitIndex::build(plot, items);
+    let highlights = highlight_dots(chart.highlights, &series, &theme);
 
     // Annotations.
     let mut annotations = Vec::new();
@@ -612,10 +761,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         });
     }
 
-    let label_doc = match outliner {
-        Some(_) if !labels.is_empty() => Some(Arc::new(label_document(&labels, width, height, &theme.font_family)?)),
-        _ => None,
-    };
+    let label_doc = label_doc(outliner, &labels, width, height, &theme)?;
     Ok(ChartLayout {
         width,
         height,
@@ -630,11 +776,104 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         legend,
         series,
         annotations,
+        highlights,
+        pie: None,
+        sparkline: spark,
         reports,
         theme,
         hit,
         label_doc,
     })
+}
+
+/// The shared label document, when there is an outliner to draw it.
+pub(crate) fn label_doc(
+    outliner: Option<&dyn GlyphOutliner>,
+    labels: &[PlacedLabel],
+    width: u32,
+    height: u32,
+    theme: &Theme,
+) -> Result<Option<Arc<SvgDocument>>, ChartError> {
+    Ok(match outliner {
+        Some(_) if !labels.is_empty() => Some(Arc::new(label_document(labels, width, height, &theme.font_family)?)),
+        _ => None,
+    })
+}
+
+/// Places the title, if any; returns the top of the space below it.
+pub(crate) fn title_label(
+    chart: &Chart,
+    theme: &Theme,
+    text: &mut TextEngine<'_>,
+    labels: &mut Vec<PlacedLabel>,
+) -> f32 {
+    let mut top = theme.padding;
+    if let Some(title) = &chart.title {
+        let t = truncate_chars(title, chart.limits.max_label_chars);
+        let tw = text.width(&t, theme.title_size, 600);
+        labels.push(label(
+            t,
+            theme.padding,
+            top + theme.title_size * ASCENT,
+            theme.title_size,
+            600,
+            tw,
+            Anchor::Start,
+            0.0,
+            theme.text,
+        ));
+        top += theme.title_size * LINE_HEIGHT + theme.label_gap;
+    }
+    top
+}
+
+/// Highlight dots for line, area and bar series.
+fn highlight_dots(h: Highlights, series: &[SeriesGeometry], theme: &Theme) -> Vec<HighlightDot> {
+    let mut out = Vec::new();
+    if !h.any() {
+        return out;
+    }
+    for g in series {
+        let tops: Vec<Point> = match g.mark {
+            Mark::Line | Mark::Area => g.points.clone(),
+            Mark::Bar => g
+                .bars
+                .iter()
+                .zip(&g.bar_negative)
+                .map(|(r, &neg)| Point::new((r.x0 + r.x1) / 2.0, if neg { r.y1 } else { r.y0 }))
+                .collect(),
+            _ => continue,
+        };
+        let Some(&last) = tops.last() else { continue };
+        // Pixel y grows downwards: the highest value has the smallest y.
+        let pick = |better: fn(f32, f32) -> bool| {
+            tops.iter()
+                .copied()
+                .fold(None, |acc: Option<Point>, p| match acc {
+                    Some(a) if !better(p.y, a.y) => Some(a),
+                    _ => Some(p),
+                })
+                .unwrap_or(last)
+        };
+        let mut dot = |kind, center, color| {
+            out.push(HighlightDot {
+                series: g.series,
+                kind,
+                center,
+                color,
+            });
+        };
+        if h.min {
+            dot(HighlightKind::Min, pick(|a, b| a > b), theme.highlight_min);
+        }
+        if h.max {
+            dot(HighlightKind::Max, pick(|a, b| a < b), theme.highlight_max);
+        }
+        if h.last {
+            dot(HighlightKind::Last, last, g.color);
+        }
+    }
+    out
 }
 
 /// Number of characters to keep for a `ratio` of `s`'s width (at least 1).
@@ -648,7 +887,7 @@ fn to_chars(s: &str, ratio: f32) -> usize {
     clippy::too_many_arguments,
     reason = "a private constructor; a struct literal would be longer"
 )]
-fn label(
+pub(crate) fn label(
     text: String,
     x: f32,
     y: f32,
@@ -748,20 +987,36 @@ fn y_domain(chart: &Chart, clean: &[CleanSeries], stacks: Option<&(f64, f64)>, k
         ext = union(ext.into_iter().chain([(lo, hi)]));
     }
     let (mut lo, mut hi) = ext.unwrap_or((0.0, 1.0));
-    let wants_zero =
-        chart.y_axis.includes_zero() || chart.series.iter().any(|s| matches!(s.mark(), Mark::Bar | Mark::Area));
+    let zero_marks: &[Mark] = if chart.sparkline {
+        &[Mark::Bar]
+    } else {
+        &[Mark::Bar, Mark::Area]
+    };
+    let wants_zero = chart.y_axis.includes_zero() || chart.series.iter().any(|s| zero_marks.contains(&s.mark()));
     if wants_zero && kind != ScaleKind::Log {
         lo = lo.min(0.0);
         hi = hi.max(0.0);
     }
     let (fmin, fmax) = chart.y_axis.fixed_bounds();
-    if kind == ScaleKind::Linear && fmin.is_none() && fmax.is_none() {
+    if kind == ScaleKind::Linear && fmin.is_none() && fmax.is_none() && !chart.sparkline {
         let probe = Scale::new(kind, (lo, hi), (0.0, 1.0));
         let (dlo, dhi) = probe.domain();
         let (nlo, nhi, _) = nice_domain(dlo, dhi, chart.y_axis.tick_hint());
         return (nlo, nhi);
     }
     (fmin.unwrap_or(lo), fmax.unwrap_or(hi))
+}
+
+/// Widens a linear or time `domain` so that `r` pixels fit at both ends of
+/// a `len`-pixel range. Other scale kinds are returned unchanged.
+fn pad_domain(kind: ScaleKind, domain: (f64, f64), r: f32, len: f32) -> (f64, f64) {
+    if !matches!(kind, ScaleKind::Linear | ScaleKind::Time) || len.is_nan() || len <= 4.0 * r {
+        return domain;
+    }
+    let (lo, hi) = Scale::new(kind, domain, (0.0, 1.0)).domain();
+    let pad = (hi - lo) * f64::from(r) / f64::from(len - 2.0 * r);
+    let limit = crate::scale::MAX_DOMAIN;
+    (clamp_f64(lo - pad, -limit, limit), clamp_f64(hi + pad, -limit, limit))
 }
 
 /// Union of extents.
@@ -804,23 +1059,41 @@ fn category_slot(x: f64, n: usize) -> Option<usize> {
     (x >= 0.0 && x < n as f64).then(|| x.floor() as usize)
 }
 
-/// Places legend entries in rows below `top`; returns the new top.
-#[expect(clippy::too_many_arguments, reason = "a private helper of `compute`")]
-fn place_legend(
+/// One legend entry before placement.
+pub(crate) struct LegendItem<'a> {
+    pub(crate) series: usize,
+    pub(crate) slice: Option<usize>,
+    pub(crate) name: &'a str,
+    pub(crate) color: Color,
+    pub(crate) icon: Option<Arc<SvgDocument>>,
+}
+
+/// Places the legend below `top` when the chart's legend mode shows it
+/// for `items`; returns the new top.
+#[expect(clippy::too_many_arguments, reason = "a private helper of the layouts")]
+pub(crate) fn legend_block(
     chart: &Chart,
     theme: &Theme,
     text: &mut TextEngine<'_>,
     labels: &mut Vec<PlacedLabel>,
     legend: &mut Vec<LegendEntry>,
+    items: Vec<LegendItem<'_>>,
     top: f32,
     w: f32,
-    max_chars: usize,
 ) -> f32 {
+    let show = match chart.legend {
+        LegendMode::Auto => items.len() > 1,
+        LegendMode::Show => !items.is_empty(),
+        LegendMode::Hide => false,
+    };
+    if !show {
+        return top;
+    }
     let row_h = theme.label_size * LINE_HEIGHT;
     let (x_start, x_end) = (theme.padding, (w - theme.padding).max(theme.padding + 1.0));
     let (mut x, mut row) = (x_start, 0usize);
-    for (i, s) in chart.series.iter().enumerate() {
-        let name = truncate_chars(s.name(), max_chars);
+    for item in items {
+        let name = truncate_chars(item.name, chart.limits.max_label_chars);
         let tw = text.width(&name, theme.label_size, 400);
         let entry_w = SWATCH + 6.0 + tw + 16.0;
         if x > x_start && x + entry_w > x_end {
@@ -831,7 +1104,6 @@ fn place_legend(
             break;
         }
         let cy = top + row as f32 * row_h + row_h / 2.0;
-        let color = s.color_override().unwrap_or_else(|| theme.series_color(i));
         labels.push(label(
             name,
             x + SWATCH + 6.0,
@@ -844,10 +1116,11 @@ fn place_legend(
             theme.text,
         ));
         legend.push(LegendEntry {
-            series: i,
+            series: item.series,
+            slice: item.slice,
             swatch: Rect::from_xywh(x, cy - SWATCH / 2.0, SWATCH, SWATCH),
-            color,
-            icon: s.icon_document().cloned(),
+            color: item.color,
+            icon: item.icon,
             label: labels.len() - 1,
         });
         x += entry_w;
@@ -890,6 +1163,17 @@ fn mark_geometry(
     let mut neg_acc = pos_acc.clone();
     let band = x_scale.band_width();
     let group = band * (1.0 - theme.bar_group_gap);
+    // Largest bubble size over all bubble series: drawn at the max radius.
+    let max_size = chart
+        .series
+        .iter()
+        .zip(clean)
+        .filter(|(s, _)| s.mark() == Mark::Bubble)
+        .flat_map(|(s, c)| {
+            let sizes = s.sizes().unwrap_or(&[]);
+            c.points.iter().filter_map(move |p| sizes.get(p.index).copied())
+        })
+        .fold(0.0f64, f64::max);
     let mut out = Vec::with_capacity(clean.len());
     let mut items = Vec::new();
     for (i, (s, c)) in chart.series.iter().zip(clean).enumerate() {
@@ -916,6 +1200,8 @@ fn mark_geometry(
             color: s.color_override().unwrap_or_else(|| theme.series_color(i)),
             opacity,
             points: Vec::new(),
+            breaks: Vec::new(),
+            radii: Vec::new(),
             bars: Vec::new(),
             bar_negative: Vec::new(),
             baseline,
@@ -965,17 +1251,40 @@ fn mark_geometry(
                     y: p.y,
                     anchor: Point::new(cx, y_to),
                     rect,
+                    shape: HitShape::Rect,
                 });
                 g.bars.push(rect);
                 g.bar_negative.push(to < from);
             }
         } else {
-            let r = theme.point_radius.max(theme.line_width);
+            let point_r = theme.point_radius.max(theme.line_width);
+            let sizes = s.sizes().unwrap_or(&[]);
+            let splits = s.mark().is_line() && !s.spans_gaps();
+            let mut next_break = c.breaks.iter().copied().peekable();
+            let mut need_break = false;
             for (j, p) in c.points.iter().enumerate() {
+                while next_break.next_if(|&b| b <= j).is_some() {
+                    need_break = true;
+                }
                 let (Some(px), Some(py)) = (x_scale.map(p.x), y_scale.map(value(j, p.y))) else {
+                    // A point the scale cannot show (log of a value <= 0).
+                    need_break = true;
                     continue;
                 };
+                if splits && need_break && !g.points.is_empty() {
+                    g.breaks.push(g.points.len());
+                }
+                need_break = false;
                 g.points.push(Point::new(px, py));
+                let (r, shape) = if s.mark() == Mark::Bubble {
+                    let size = sizes.get(p.index).copied().unwrap_or(0.0);
+                    let r = bubble_radius(size, max_size, theme);
+                    g.radii.push(r);
+                    let center = Point::new(px, py);
+                    (r, HitShape::Circle { center, radius: r })
+                } else {
+                    (point_r, HitShape::Rect)
+                };
                 items.push(HitItem {
                     series: i,
                     index: p.index,
@@ -983,6 +1292,7 @@ fn mark_geometry(
                     y: p.y,
                     anchor: Point::new(px, py),
                     rect: Rect::from_xywh(px - r, py - r, 2.0 * r, 2.0 * r),
+                    shape,
                 });
             }
             if s.mark() == Mark::Scatter && g.points.len() <= MAX_ICON_MARKERS {
@@ -992,6 +1302,22 @@ fn mark_geometry(
         out.push(g);
     }
     Ok((out, items))
+}
+
+/// Radius of a bubble of `size` when the largest size is `max_size`: the
+/// circle's area grows linearly from the minimum to the maximum radius.
+#[must_use]
+pub fn bubble_radius(size: f64, max_size: f64, theme: &Theme) -> f32 {
+    let (lo, hi) = (
+        theme.bubble_min_radius,
+        theme.bubble_max_radius.max(theme.bubble_min_radius),
+    );
+    let t = if max_size > 0.0 && max_size.is_finite() {
+        clamp_f64(size / max_size, 0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    (lo * lo + (hi * hi - lo * lo) * t).sqrt()
 }
 
 /// One SVG document holding every label, drawn through the host outliner.

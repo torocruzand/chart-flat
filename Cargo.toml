@@ -10,7 +10,7 @@ documentation = "https://docs.rs/chart-flat"
 readme = "README.md"
 keywords = ["chart", "plot", "visualization", "svg", "graphics"]
 categories = ["visualization", "graphics", "rendering"]
-include = ["/src/", "/tests/", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
+include = ["/src/", "/tests/", "/examples/", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
 
 [dependencies]
 # The only runtime dependency. Adding another one needs maintainer approval

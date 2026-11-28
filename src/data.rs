@@ -20,6 +20,15 @@
 //! * **Original indices are kept.** Each [`DataPoint`] remembers the index
 //!   it had in the caller's vectors, so hit-test results refer to the
 //!   caller's data even after filtering and downsampling.
+//! * **Gaps are remembered.** Dropping a non-finite value from a line or
+//!   area series leaves a gap: [`CleanSeries::breaks`] records where each
+//!   contiguous run starts, so the layout splits the polyline there instead
+//!   of bridging the missing data (unless the series opts in with
+//!   [`Series::span_gaps`]). Breaks survive downsampling.
+//! * **Bubble sizes and pie values are checked too.** A bubble whose size
+//!   is non-finite or negative is dropped like a non-finite value; a pie
+//!   slice whose value is zero or negative is dropped and counted in
+//!   [`SanitizeReport::non_positive`].
 //! * **Empty is valid.** An empty or fully non-finite series sanitizes to
 //!   zero points; the chart then draws axes and no marks.
 //!
@@ -50,7 +59,32 @@ pub enum Mark {
     Bar,
     /// One circle (or icon) per point.
     Scatter,
+    /// One circle per point, with its area proportional to a per-point size
+    /// ([`Series::bubble`]).
+    Bubble,
+    /// One slice per value, drawn as a pie or donut ([`Series::pie`],
+    /// [`Series::donut`]). A chart with a pie series draws only that
+    /// series, without axes.
+    Pie,
 }
+
+impl Mark {
+    /// `true` for marks drawn as a polyline (line and area).
+    #[must_use]
+    pub fn is_line(self) -> bool {
+        matches!(self, Mark::Line | Mark::Area)
+    }
+
+    /// `true` for marks that are capped at
+    /// [`ChartLimits::max_categories`] and never downsampled.
+    #[must_use]
+    pub fn is_categorical(self) -> bool {
+        matches!(self, Mark::Bar | Mark::Pie)
+    }
+}
+
+/// Inner radius ratio of [`Series::donut`].
+pub const DONUT_INNER_RADIUS: f32 = 0.55;
 
 /// One data series: values, the mark that draws them and optional styling.
 ///
@@ -65,6 +99,11 @@ pub struct Series {
     ys: Vec<f64>,
     color: Option<Color>,
     icon: Option<IconRef>,
+    span_gaps: bool,
+    sizes: Option<Vec<f64>>,
+    inner_radius: f32,
+    pad_angle: Option<f32>,
+    corner_radius: Option<f32>,
 }
 
 /// A shared icon compared by identity (an `SvgDocument` has no structural
@@ -90,6 +129,11 @@ impl Series {
             ys: ys.into(),
             color: None,
             icon: None,
+            span_gaps: false,
+            sizes: None,
+            inner_radius: 0.0,
+            pad_angle: None,
+            corner_radius: None,
         }
     }
 
@@ -115,6 +159,69 @@ impl Series {
     #[must_use]
     pub fn scatter(name: impl Into<String>, ys: impl Into<Vec<f64>>) -> Self {
         Self::new(name, Mark::Scatter, ys)
+    }
+
+    /// A bubble series: a scatter series whose circles have an area
+    /// proportional to `sizes` (one per point). Radii are scaled between
+    /// [`Theme::bubble_min_radius`](crate::Theme::bubble_min_radius) and
+    /// [`Theme::bubble_max_radius`](crate::Theme::bubble_max_radius), with
+    /// the largest size over all bubble series of the chart drawn at the
+    /// maximum. Points with a non-finite or negative size are dropped.
+    #[must_use]
+    pub fn bubble(name: impl Into<String>, ys: impl Into<Vec<f64>>, sizes: impl Into<Vec<f64>>) -> Self {
+        let mut s = Self::new(name, Mark::Bubble, ys);
+        s.sizes = Some(sizes.into());
+        s
+    }
+
+    /// A pie series: one slice per value, in order, clockwise from 12
+    /// o'clock. Slice names come from
+    /// [`Chart::categories`](crate::Chart::categories). Values that are
+    /// zero, negative or non-finite are dropped.
+    #[must_use]
+    pub fn pie(name: impl Into<String>, values: impl Into<Vec<f64>>) -> Self {
+        Self::new(name, Mark::Pie, values)
+    }
+
+    /// A donut series: a pie with an inner radius of
+    /// [`DONUT_INNER_RADIUS`] of the outer radius.
+    #[must_use]
+    pub fn donut(name: impl Into<String>, values: impl Into<Vec<f64>>) -> Self {
+        Self::pie(name, values).inner_radius(DONUT_INNER_RADIUS)
+    }
+
+    /// Bridges missing (non-finite) values in a line or area series with a
+    /// straight segment. By default (`false`) the line and area are split
+    /// into separate runs at each gap.
+    #[must_use]
+    pub fn span_gaps(mut self, on: bool) -> Self {
+        self.span_gaps = on;
+        self
+    }
+
+    /// Inner radius of a pie series as a ratio of the outer radius: `0`
+    /// for a pie, about `0.5` for a donut. Clamped to `0..=0.95`; NaN is 0.
+    #[must_use]
+    pub fn inner_radius(mut self, ratio: f32) -> Self {
+        self.inner_radius = crate::num::clamp_f32(ratio, 0.0, 0.95);
+        self
+    }
+
+    /// Gap between pie slices, as an angle in degrees measured at the
+    /// outer radius (the gap keeps that width all the way in). Defaults to
+    /// [`Theme::slice_pad_angle`](crate::Theme::slice_pad_angle).
+    #[must_use]
+    pub fn pad_angle(mut self, degrees: f32) -> Self {
+        self.pad_angle = Some(degrees);
+        self
+    }
+
+    /// Corner radius of pie slices in pixels. Defaults to
+    /// [`Theme::slice_corner_radius`](crate::Theme::slice_corner_radius).
+    #[must_use]
+    pub fn corner_radius(mut self, px: f32) -> Self {
+        self.corner_radius = Some(px);
+        self
     }
 
     /// Sets explicit x values. If the lengths of `xs` and the y values
@@ -176,6 +283,36 @@ impl Series {
     pub fn icon_document(&self) -> Option<&Arc<SvgDocument>> {
         self.icon.as_ref().map(|i| &i.0)
     }
+
+    /// `true` when missing values are bridged (see [`span_gaps`](Self::span_gaps)).
+    #[must_use]
+    pub fn spans_gaps(&self) -> bool {
+        self.span_gaps
+    }
+
+    /// The raw bubble sizes, if this is a bubble series.
+    #[must_use]
+    pub fn sizes(&self) -> Option<&[f64]> {
+        self.sizes.as_deref()
+    }
+
+    /// The pie inner radius ratio (0 for a pie).
+    #[must_use]
+    pub fn inner_radius_ratio(&self) -> f32 {
+        self.inner_radius
+    }
+
+    /// The pie pad angle override in degrees, if any.
+    #[must_use]
+    pub fn pad_angle_override(&self) -> Option<f32> {
+        self.pad_angle
+    }
+
+    /// The pie corner radius override in pixels, if any.
+    #[must_use]
+    pub fn corner_radius_override(&self) -> Option<f32> {
+        self.corner_radius
+    }
 }
 
 /// A sanitized data point.
@@ -200,6 +337,8 @@ pub struct SanitizeReport {
     /// [`ChartLimits::max_points_per_series`] (or, for bars,
     /// [`ChartLimits::max_categories`]).
     pub over_limit: usize,
+    /// Pie values dropped because they were zero or negative.
+    pub non_positive: usize,
     /// Number of finite points before LTTB downsampling, when it ran.
     pub downsampled_from: Option<usize>,
 }
@@ -209,6 +348,11 @@ pub struct SanitizeReport {
 pub struct CleanSeries {
     /// Finite points in input order.
     pub points: Vec<DataPoint>,
+    /// Indices into [`points`](Self::points) where a new contiguous run
+    /// starts because missing values were dropped before it (sorted, never
+    /// 0). Empty for marks other than line and area, and for series that
+    /// [span gaps](Series::span_gaps).
+    pub breaks: Vec<usize>,
     /// What was removed.
     pub report: SanitizeReport,
 }
@@ -259,44 +403,82 @@ pub(crate) fn sanitize_with_cancel(
 ) -> Result<CleanSeries, ChartError> {
     let mut report = SanitizeReport::default();
     let ys = series.ys.as_slice();
-    let n = match &series.xs {
-        Some(xs) => {
-            let n = xs.len().min(ys.len());
-            report.length_mismatch = xs.len().max(ys.len()) - n;
-            n
-        }
-        None => ys.len(),
+    let xs = series.xs.as_deref();
+    let sizes = if series.mark == Mark::Bubble {
+        Some(series.sizes.as_deref().unwrap_or(&[]))
+    } else {
+        None
     };
-    let cap = if series.mark == Mark::Bar {
+    let lens = [Some(ys.len()), xs.map(<[f64]>::len), sizes.map(<[f64]>::len)];
+    let n = lens.iter().flatten().copied().min().unwrap_or(0);
+    let longest = lens.iter().flatten().copied().max().unwrap_or(0);
+    report.length_mismatch = longest - n;
+    let cap = if series.mark.is_categorical() {
         limits.max_categories.min(limits.max_points_per_series)
     } else {
         limits.max_points_per_series
     };
     let read = n.min(cap);
     report.over_limit = n - read;
+    let track_gaps = series.mark.is_line() && !series.span_gaps;
 
     let mut points = Vec::with_capacity(read.min(limits.max_render_points.saturating_mul(4)));
+    // Original indices of the first point after each run of dropped values.
+    let mut gap_starts = Vec::new();
+    let mut pending_gap = false;
     for (i, &y) in ys.iter().take(read).enumerate() {
         if i % CANCEL_POLL_POINTS == 0 && is_cancelled(cancel) {
             return Err(ChartError::Cancelled);
         }
-        let x = match &series.xs {
+        let x = match xs {
             Some(xs) => xs.get(i).copied().unwrap_or(f64::NAN),
             None => i as f64,
         };
-        if x.is_finite() && y.is_finite() {
-            points.push(DataPoint { x, y, index: i });
-        } else {
+        let size_ok = sizes.is_none_or(|s| s.get(i).is_some_and(|v| v.is_finite() && *v >= 0.0));
+        if !(x.is_finite() && y.is_finite() && size_ok) {
             report.non_finite += 1;
+            pending_gap = !points.is_empty();
+            continue;
         }
+        if series.mark == Mark::Pie && y <= 0.0 {
+            report.non_positive += 1;
+            continue;
+        }
+        if pending_gap && track_gaps {
+            gap_starts.push(i);
+        }
+        pending_gap = false;
+        points.push(DataPoint { x, y, index: i });
     }
 
     let target = limits.max_render_points.max(3);
-    if series.mark != Mark::Bar && points.len() > target {
+    if !series.mark.is_categorical() && points.len() > target {
         report.downsampled_from = Some(points.len());
         points = lttb(&points, target);
     }
-    Ok(CleanSeries { points, report })
+    let breaks = breaks_at(&points, &gap_starts);
+    Ok(CleanSeries { points, breaks, report })
+}
+
+/// Indices into `points` where a new run starts: a point starts a run when
+/// one of `gap_starts` (sorted original indices) lies after the previous
+/// point and at or before it. Linear in both inputs.
+fn breaks_at(points: &[DataPoint], gap_starts: &[usize]) -> Vec<usize> {
+    let mut breaks = Vec::new();
+    if gap_starts.is_empty() {
+        return breaks;
+    }
+    let mut g = 0;
+    for (k, w) in points.windows(2).enumerate() {
+        let [prev, p] = w else { continue };
+        while gap_starts.get(g).is_some_and(|&s| s <= prev.index) {
+            g += 1;
+        }
+        if gap_starts.get(g).is_some_and(|&s| s <= p.index) {
+            breaks.push(k + 1);
+        }
+    }
+    breaks
 }
 
 /// `true` when the flag is set.
@@ -381,6 +563,53 @@ fn average(points: &[DataPoint]) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn runs(ys: Vec<f64>) -> (Vec<usize>, Vec<usize>) {
+        let c = sanitize(&Series::line("g", ys), &ChartLimits::default());
+        (c.points.iter().map(|p| p.index).collect(), c.breaks)
+    }
+
+    #[test]
+    fn gaps_split_runs() {
+        let nan = f64::NAN;
+        // Single interior gap.
+        assert_eq!(runs(vec![1.0, nan, 3.0]), (vec![0, 2], vec![1]));
+        // Leading and trailing gaps do not create breaks.
+        assert_eq!(runs(vec![nan, nan, 1.0, 2.0, nan]), (vec![2, 3], vec![]));
+        // Consecutive missing values make one break.
+        assert_eq!(
+            runs(vec![1.0, 2.0, nan, f64::INFINITY, nan, 3.0, nan, 4.0]),
+            (vec![0, 1, 5, 7], vec![2, 3])
+        );
+        // Spanning gaps, and non-line marks, record no breaks.
+        let s = Series::line("g", vec![1.0, nan, 3.0]).span_gaps(true);
+        assert!(sanitize(&s, &ChartLimits::default()).breaks.is_empty());
+        let s = Series::scatter("g", vec![1.0, nan, 3.0]);
+        assert!(sanitize(&s, &ChartLimits::default()).breaks.is_empty());
+    }
+
+    #[test]
+    fn gaps_survive_downsampling() {
+        let mut ys: Vec<f64> = (0..10_000).map(|i| f64::from(i % 97)).collect();
+        ys[5_000] = f64::NAN;
+        let limits = ChartLimits::default().max_render_points(100);
+        let c = sanitize(&Series::area("g", ys), &limits);
+        assert_eq!(c.points.len(), 100);
+        assert_eq!(c.breaks.len(), 1);
+        let b = c.breaks[0];
+        assert!(c.points[b - 1].index < 5_000 && c.points[b].index > 5_000);
+    }
+
+    #[test]
+    fn bubble_sizes_and_pie_values_are_checked() {
+        let s = Series::bubble("b", vec![1.0, 2.0, 3.0, 4.0], vec![1.0, f64::NAN, -1.0]);
+        let c = sanitize(&s, &ChartLimits::default());
+        assert_eq!(c.points.iter().map(|p| p.index).collect::<Vec<_>>(), vec![0]);
+        assert_eq!((c.report.non_finite, c.report.length_mismatch), (2, 1));
+        let p = sanitize(&Series::pie("p", vec![3.0, 0.0, -2.0, 1.0]), &ChartLimits::default());
+        assert_eq!(p.points.len(), 2);
+        assert_eq!(p.report.non_positive, 2);
+    }
 
     #[test]
     fn mismatched_lengths_truncate() {

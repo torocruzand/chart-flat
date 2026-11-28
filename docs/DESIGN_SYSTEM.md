@@ -78,9 +78,16 @@ muted tick labels in both themes.
 | Scatter | 3.5 px radius circles, or the series icon fitted to 14 × 14 px |
 | Gridlines | 1 px, snapped to pixel centers so they render crisp |
 | Legend swatch | 10 × 10 px, 2 px corner radius |
+| Bubble | radius 3–24 px, area proportional to size; fill at 60% (dark: 55%) opacity with a 1 px opaque outline |
+| Pie / donut slice | palette color by slice; 1° gap at the outer radius, kept at constant width; 3 px rounded corners; donut inner radius 55% |
+| Pie labels | 12 px, 600 inside the slice (white on darker fills, near-black on lighter ones), 500 outside in the text color with a 1 px leader in the axis color; no label under 0.5% |
+| Sparkline | 1.5 px line, no background or chrome, plot inset by the dot radius |
+| Highlight dots | 2.5 px radius with a 1 px ring in the background color; min oklch(0.60 0.19 25), max oklch(0.62 0.15 150) (dark: 0.72 / 0.76), last in the series color |
+| Gaps | a missing value ends the line and the area; an isolated point is drawn as a dot |
 
 Bars and areas always include zero in the y domain (linear scales), so
-bar lengths stay proportional to values. Line and scatter charts fit the
+bar lengths stay proportional to values. Sparklines fit their data
+instead, except bars. Line and scatter charts fit the
 data, expanded to nice tick steps.
 
 ## Motion
@@ -99,6 +106,7 @@ duration of zero, which jumps to the target.
 
 ## Interaction
 
-* Hit radius: 8 px around points; bars hit anywhere inside, plus the radius.
+* Hit radius: 8 px around points; bars, bubbles and pie slices hit
+  anywhere inside their exact shape, plus the radius.
 * Ties go to the lowest series index, then the lowest point index, so
   hover results never flicker between equal candidates.

@@ -9,7 +9,9 @@ heavier tool runs in CI or in a standalone, unpublished crate.
 |---|---|---|
 | Unit tests (`src/**`) | numeric helpers, nice numbers, tick generators, time formatting, LTTB, easing curves, hit index, rotation solver, SVG serializer pieces | every PR (`ci.yml`), debug and release |
 | `tests/sanitization.rs` | hostile data through the whole pipeline (see below) | every PR, debug and release |
-| `tests/api.rs` | scene emission, PNG / RGBA8 / SVG outputs, frame reuse, hit testing, stacking, animation, text through a mock outliner, icons, limits, cancellation | every PR, debug and release |
+| `tests/api.rs` | scene emission, PNG / RGBA8 / SVG outputs, frame reuse, hit testing, stacking, animation, text through a mock outliner, icons, limits, cancellation, gaps, bubbles, pie geometry and labels, sparklines | every PR, debug and release |
+| `tests/golden.rs` | golden PNGs of every chart type in both themes, text drawn with the pixel font | every PR, debug and release (not under Miri) |
+| Examples | `examples/*.rs` build with `--all-targets` | every PR |
 | Doctests | examples in the API docs | every PR |
 | rustdoc with `-D warnings` | broken links, missing docs | every PR |
 | wasm32 build | `wasm32-unknown-unknown`, no threads or OS calls | every PR |
@@ -34,12 +36,35 @@ current output:
 * SVG round trip: the SVG string, parsed and rendered by svg-flat,
   matches the direct render within anti-aliasing rounding.
 
-## Golden pixel tests (planned)
+* Gaps: leading, trailing, consecutive and single interior `NaN` values
+  give the expected runs, in sanitization and in the layout's segments.
+* Pie: slice angles add up to a full turn starting at 12 o'clock, every
+  angle is proportional to its value, outside labels keep one line height
+  between neighbours, and a hit test at a slice's label anchor returns
+  that slice.
+* Bubbles: radii follow the square-root rule, and a hit just inside a
+  large bubble's edge hits while the bounding-box corner does not.
 
-Golden PNGs of a fixed set of charts (each chart type, both themes, with
-a deterministic mock outliner) will live under `tests/golden/`. They
-guard against unintended changes; regenerating them requires a visually
-verified, intentional rendering change called out in the PR.
+## Golden pixel tests
+
+`tests/golden.rs` renders a fixed set of charts (line and area with
+gaps, grouped and stacked bars, scatter with bubbles, pie, donut, line in
+the dark theme, three sparklines) and compares each with
+`tests/golden/<name>.png`. Text is drawn with the pixel font in
+`tests/support/pixel_font.rs`, which needs no font files and gives the
+same outlines everywhere.
+
+The comparison tolerates anti-aliasing noise: std's `sin` and `cos` may
+differ in the last bit between platforms, which can move an edge pixel's
+coverage. A pixel counts as different when a channel differs by more
+than 24; the test fails when more than 500 per million pixels differ.
+
+The images guard against unintended changes. Regenerate them only for an
+intended change you have looked at, and call it out in the PR:
+
+```sh
+CHART_FLAT_BLESS=1 cargo test --test golden
+```
 
 ## Adversarial datasets
 
@@ -72,7 +97,7 @@ cargo +nightly miri test --lib --test api
 chart-flat has no `unsafe`, but Miri also checks svg-flat's code paths as
 chart-flat drives them. The one-million-point test (in
 `tests/sanitization.rs`) and the three full-canvas raster tests in
-`tests/api.rs` (`#[cfg_attr(miri, ignore)]`) are left out: rasterizing a
+`tests/api.rs` and every golden test (`#[cfg_attr(miri, ignore)]`) are left out: rasterizing a
 whole canvas takes tens of minutes in the interpreter.
 
 ## wasm32

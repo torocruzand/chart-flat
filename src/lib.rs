@@ -14,6 +14,7 @@
 //!     .title("Requests")
 //!     .x_axis(Axis::new().title("hour"))
 //!     .series(Series::area("api", vec![3.0, 5.0, 4.0, 8.0, 6.0]))
+//!     // The NaN splits this line in two (see `Series::span_gaps`).
 //!     .series(Series::line("web", vec![2.0, f64::NAN, 3.5, 4.0, 7.0]));
 //!
 //! let png = chart.to_png()?;
@@ -26,6 +27,10 @@
 //! assert_eq!(chart.hit_test(p.x, p.y).map(|h| h.index), Some(3));
 //! # Ok::<(), chart_flat::ChartError>(())
 //! ```
+//!
+//! Chart types: line and area (split at missing values), grouped and
+//! stacked bars, scatter, bubble, pie and donut ([`Series::pie`],
+//! [`Series::donut`]), and chrome-free sparklines ([`Chart::sparkline`]).
 //!
 //! ## Guarantees
 //!
@@ -48,6 +53,7 @@ pub mod data;
 pub mod hit;
 pub mod layout;
 mod num;
+mod polar;
 pub mod scale;
 pub mod scene;
 pub mod theme;
@@ -206,6 +212,45 @@ pub enum LegendMode {
     Hide,
 }
 
+/// Which points get a highlight dot, on line, area and bar series.
+/// Sparklines highlight the last point by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Highlights {
+    /// The lowest value (first one on ties).
+    pub min: bool,
+    /// The highest value (first one on ties).
+    pub max: bool,
+    /// The last point.
+    pub last: bool,
+}
+
+impl Highlights {
+    /// No highlights.
+    pub const NONE: Highlights = Highlights {
+        min: false,
+        max: false,
+        last: false,
+    };
+    /// The last point only.
+    pub const LAST: Highlights = Highlights {
+        min: false,
+        max: false,
+        last: true,
+    };
+    /// Minimum, maximum and last point.
+    pub const ALL: Highlights = Highlights {
+        min: true,
+        max: true,
+        last: true,
+    };
+
+    /// `true` when any highlight is enabled.
+    #[must_use]
+    pub fn any(self) -> bool {
+        self.min || self.max || self.last
+    }
+}
+
 /// A marker with optional text and icon at a data position.
 #[derive(Clone, Debug)]
 pub struct Annotation {
@@ -263,6 +308,8 @@ pub struct Chart {
     pub(crate) annotations: Vec<Annotation>,
     pub(crate) outliner: Option<SharedOutliner>,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
+    pub(crate) sparkline: bool,
+    pub(crate) highlights: Highlights,
     cache: OnceLock<Result<Arc<ChartLayout>, ChartError>>,
 }
 
@@ -277,6 +324,8 @@ impl fmt::Debug for Chart {
             .field("y_axis", &self.y_axis)
             .field("stacked", &self.stacked)
             .field("legend", &self.legend)
+            .field("sparkline", &self.sparkline)
+            .field("highlights", &self.highlights)
             .field("limits", &self.limits)
             .field("glyph_outliner", &self.outliner.is_some())
             .finish_non_exhaustive()
@@ -302,8 +351,44 @@ impl Chart {
             annotations: Vec::new(),
             outliner: None,
             cancel: None,
+            sparkline: false,
+            highlights: Highlights::NONE,
             cache: OnceLock::new(),
         }
+    }
+
+    /// A chrome-free `width × height` sparkline for dashboards, tables and
+    /// KPI cards: no title, axes, gridlines, tick labels, legend or
+    /// background, a thin line, a plot inset just enough for the highlight
+    /// dots, and the last point highlighted. Line, area and bar series
+    /// work; set [`highlights`](Self::highlights) to change the dots.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Highlights, Series};
+    ///
+    /// let spark = Chart::sparkline(120, 28)
+    ///     .highlights(Highlights::ALL)
+    ///     .series(Series::area("cpu", vec![3.0, 5.0, 4.0, 8.0, 6.0]));
+    /// let layout = spark.layout()?;
+    /// assert!(layout.labels.is_empty());
+    /// assert_eq!(layout.highlights.len(), 3);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn sparkline(width: u32, height: u32) -> Self {
+        let mut chart = Chart::new(width, height);
+        chart.sparkline = true;
+        chart.legend = LegendMode::Hide;
+        chart.highlights = Highlights::LAST;
+        chart.y_axis = Axis::new().grid(false);
+        chart
+    }
+
+    /// Sets which points get a highlight dot (line, area and bar series).
+    #[must_use]
+    pub fn highlights(mut self, highlights: Highlights) -> Self {
+        self.highlights = highlights;
+        self.touch()
     }
 
     /// Resets the cached layout (called by every builder method).

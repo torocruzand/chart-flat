@@ -16,6 +16,16 @@ stages that loop over points poll the chart's cancel flag.
 ## 1. Data ingestion and sanitization (`src/data.rs`)
 
 * A `Series` stores its values as given; construction never fails.
+* Gaps: when a non-finite value is dropped from a line or area series,
+  the original index of the next kept point is recorded. After
+  downsampling, `CleanSeries::breaks` lists the kept points that follow a
+  gap, found in one linear pass over both lists, so breaks survive LTTB.
+  `Series::span_gaps(true)` records none and the line bridges the gap.
+* Bubble sizes are a third vector: the shortest of x, y and sizes sets
+  the length, and a negative or non-finite size drops the point. Pie
+  values must be positive; zero and negative ones are counted in
+  `SanitizeReport::non_positive`. Pie slices, like bars, are capped at
+  `max_categories` and never downsampled.
 * `sanitize` reads at most `max_points_per_series` pairs (bars:
   `max_categories`), truncates mismatched x / y vectors to the shorter
   one, and drops every pair with a non-finite x or y. A `SanitizeReport`
@@ -41,7 +51,9 @@ stages that loop over points poll the chart's cancel flag.
   `powf` / `log10`, whose results can differ in the last bit between
   platforms; Miri's float model
   exposed the difference as `20.000000000000007` ticks.
-* Linear ticks use Heckbert's nice numbers (1, 2, 5 × 10ⁿ). The y domain
+* Linear ticks use Heckbert's nice numbers (1, 2, 5 × 10ⁿ), with the step
+  taken from the raw span divided by the tick count (rounding the span
+  up first, as Heckbert does, can double the step on small charts). The y domain
   is expanded to whole steps, the simple case of Wilkinson's extended
   labeling. Tick loops are capped at `max_ticks` and stop when adding the
   step no longer changes the value (huge magnitude, tiny span).
@@ -77,9 +89,30 @@ stages that loop over points poll the chart's cancel flag.
   separate positive and negative stacks). When a `ChartState` is drawn, its
   values replace the data values but the scales are still built from the
   data, so axes stay still during transitions.
+* **Gaps and bubbles.** Line and area geometry carries `breaks`, extended
+  with points a log scale cannot show; `SeriesGeometry::segments` yields
+  the runs. Bubble radii grow with the square root of size between the
+  theme's minimum and maximum radius, with the largest size over all
+  bubble series at the maximum; linear domains are widened so the largest
+  bubble fits inside the plot.
+* **Sparklines.** `Chart::sparkline` skips the title, legend, ticks, axis
+  titles and gridlines; the plot fills the canvas minus the highlight dot
+  radius, and the y domain fits the data (zero only for bars).
+  `Highlights` (min, max, last) add dots on line, area and bar series of
+  any chart.
+* **Pie and donut (`src/polar.rs`).** A chart with a pie series is laid
+  out in polar coordinates: title and a per-slice legend on top, then the
+  largest pie that fits. Each slice's percentage label goes inside when it
+  fits the chord at the label radius; otherwise outside with a leader
+  line, after reserving room only on the sides that need it. Outside
+  labels are spread vertically per side (sorted, pushed down, then back
+  up from the bottom) and dropped if they cannot fit. Animation sweeps:
+  drawn values are divided by the data's total.
 * **Hit index.** Every mark is registered in a uniform grid of at most
   64 × 64 cells over the plot (`src/hit.rs`). Queries visit the cells
-  within the hit radius; ties go to the lowest series, then point index.
+  within the hit radius and measures each mark by its exact shape:
+  rectangle, circle (bubbles) or annular sector (slices, in polar
+  coordinates); ties go to the lowest series, then point index.
   Past `MAX_ENTRIES` entries the index answers by linear scan.
 * **Labels for drawing.** With an outliner, all placed labels go into one
   SVG document (escaped, control characters removed), parsed once per
@@ -106,6 +139,15 @@ stages that loop over points poll the chart's cancel flag.
   one stroke for all gridlines, a clip layer around the marks, the axis,
   legend swatches or icons, annotations, and the label document via
   `VectorScene::push_document`.
+* Gaps: a line with breaks is one stroke with one subpath per run, its
+  area one fill with each run closed to the baseline; single-point runs
+  become dots.
+* Bubbles: one translucent fill and one opaque 1 px outline per series.
+* Slices: rounded corners come from insetting the slice by the corner
+  radius, then filling it and stroking it with twice that width and round
+  joins. Straight edges are moved in by half the pad gap, so gaps keep a
+  constant width. A translucent pie (during a fade) is drawn in a group
+  layer so fill and stroke do not double up.
 * Marks: an area is a fill with a vertical `LinearGradient` fading to the
   baseline, then a round-joined stroke; each bar series is one fill of
   rounded-end bars; each scatter series is one fill of circles, or one

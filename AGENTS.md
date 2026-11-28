@@ -85,11 +85,15 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 | `src/layout.rs` | Stage 3: text measurement, margins, x label rotation, legend, mark geometry, `ChartLayout` |
 | `src/anim.rs` | Stage 4: `Easing`, `ChartState`, `AnimationState` |
 | `src/scene.rs` | Stage 5: `VectorScene` emission and the SVG serializer |
-| `src/hit.rs` | Uniform-grid hit-test index, `HitResult` |
+| `src/polar.rs` | Pie and donut layout: shares, label placement, slice outlines |
+| `src/hit.rs` | Uniform-grid hit-test index (rectangles, circles, sectors), `HitResult` |
 | `src/theme.rs` | `Theme`: palettes, typography, spacing, proportions |
 | `src/num.rs` | Panic-free numeric helpers |
 | `tests/sanitization.rs` | Hostile data: NaN, infinities, empty, mismatched, extreme, 1M points |
-| `tests/api.rs` | Scene emission, PNG / SVG outputs, hit testing, animation, text, icons |
+| `tests/api.rs` | Scene emission, PNG / SVG outputs, hit testing, animation, text, icons, gaps, pie, bubble, sparkline |
+| `tests/golden.rs`, `tests/golden/` | Golden PNG regression images (`CHART_FLAT_BLESS=1` regenerates) |
+| `tests/support/pixel_font.rs` | Deterministic 5 × 7 pixel `GlyphOutliner` for golden tests and examples |
+| `examples/` | Runnable examples: line / area, bars, donut, animated transition |
 | `docs/ARCHITECTURE.md` | The five-stage pipeline and its invariants |
 | `docs/DESIGN_SYSTEM.md` | Palettes, themes, typography, grid contrast, easing, proportions |
 | `docs/verification.md` | Test strategy, Miri, wasm32 and what each check covers |
@@ -101,7 +105,10 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 | Series per chart | `ChartLimits::max_series` (error past it) |
 | Input points read per series | `ChartLimits::max_points_per_series` (rest ignored, counted) |
 | Drawn points per line / area / scatter series | `ChartLimits::max_render_points` (LTTB) |
-| Bars per series, categories | `ChartLimits::max_categories` |
+| Bars per series, categories, pie slices | `ChartLimits::max_categories` |
+| Pie labels | slices under `polar::MIN_LABEL_FRACTION` get none; outside labels limited to what fits the plot height |
+| Slice corner rounding | at most eight halvings of the radius per slice |
+| Bubble radius | `Theme::bubble_min_radius` ..= `Theme::bubble_max_radius` |
 | Ticks per axis | `ChartLimits::max_ticks`; tick loops also stop when the step no longer advances |
 | Label length | `ChartLimits::max_label_chars`; rotated x labels also capped by `layout::MAX_X_LABEL_SHARE` |
 | Annotations | `ChartLimits::max_annotations` (error past it) |
@@ -141,7 +148,9 @@ Also:
   from the geometry (tick spacing, label widths, rotation) rather than
   recording current output.
 - **Rendering changes** need a pixel test with values derived from
-  geometry. Golden images, once added, are for regression only.
+  geometry. Golden images (`tests/golden.rs`) are for regression only:
+  regenerate them with `CHART_FLAT_BLESS=1 cargo test --test golden` only
+  for an intended change you have looked at, and say so in the PR.
 - **Docs:** update `CHANGELOG.md` (Unreleased), the README tables if
   user-visible, and `docs/DESIGN_SYSTEM.md` with any change to `Theme`
   defaults. Public items need doc comments (`missing_docs` is denied).

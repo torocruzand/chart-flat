@@ -23,7 +23,7 @@ type table for what is implemented.
 |---|---|
 | Lays out axes, ticks, titles, legends and annotations with automatic margins | Bundle fonts or shape text: labels go through the host's `svg_flat::GlyphOutliner` |
 | Rotates or thins x labels so they never overlap | Open windows or own an event loop |
-| Draws line, area, bar (grouped and stacked) and scatter marks | Fetch data, read files or use the network |
+| Draws line and area (split at gaps), bar (grouped and stacked), scatter, bubble, pie / donut and sparklines | Fetch data, read files or use the network |
 | Emits a `VectorScene` for CPU, GPU and SVG output | Depend on a GPU API: the host renders the scene |
 | Exports PNG (`Pixmap::encode_png`) and SVG strings | Draw labels when no font is provided (they are still laid out) |
 | Interpolates `ChartState` snapshots with cubic or spring easing | Run timers: the host calls `AnimationState::advance` per frame |
@@ -90,14 +90,41 @@ while anim.advance(1.0 / 120.0) {
 
 ## Chart types for v0.1
 
-| Type | Status |
-|---|---|
-| Line and area (gradient fill) | implemented |
-| Bar, grouped and stacked, rounded caps | implemented |
-| Scatter (circles or SVG icon markers) | implemented |
-| Bubble (size channel) | planned |
-| Pie and donut | planned |
-| Sparklines (no axes, inline sizes) | planned |
+| Type | Builder | Notes |
+|---|---|---|
+| Line and area (gradient fill) | `Series::line`, `Series::area` | split at missing values; `.span_gaps(true)` bridges them |
+| Bar, grouped and stacked, rounded caps | `Series::bar`, `Chart::stacked` | separate positive and negative stacks |
+| Scatter (circles or SVG icon markers) | `Series::scatter` | |
+| Bubble (size channel) | `Series::bubble(name, ys, sizes)` | area proportional to size, radius bounded by the theme |
+| Pie and donut | `Series::pie`, `Series::donut` | inner radius, pad angle, rounded corners, labels inside or outside without overlap, sweep animation, polar hit testing |
+| Sparklines | `Chart::sparkline(w, h)` | no chrome; min / max / last highlight dots (`Highlights`) |
+
+More sparkline and pie examples:
+
+```rust
+use chart_flat::{Chart, Highlights, Series};
+
+let spark = Chart::sparkline(120, 28)
+    .highlights(Highlights::ALL)
+    .series(Series::line("cpu", vec![3.0, 5.0, 4.0, 8.0, 6.0]));
+let donut = Chart::new(320, 240)
+    .categories(["Build", "Test", "Docs"])
+    .series(Series::donut("hours", vec![38.0, 24.0, 6.0]));
+```
+
+Runnable examples, which write PNG files to a directory you pass (or the
+system temp directory):
+
+```sh
+cargo run --example line_area
+cargo run --example bars
+cargo run --example donut
+cargo run --release --example animated_transition
+```
+
+They draw text with `tests/support/pixel_font.rs`, a small 5 × 7 pixel
+`GlyphOutliner` written for tests and demos; real apps pass their own
+font shaper.
 
 ## Limits
 

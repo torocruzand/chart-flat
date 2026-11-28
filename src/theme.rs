@@ -64,6 +64,24 @@ pub struct Theme {
     pub area_opacity: f32,
     /// Hit-test search radius in pixels.
     pub hit_radius: f32,
+    /// Radius of the smallest bubble in pixels.
+    pub bubble_min_radius: f32,
+    /// Radius of the largest bubble in pixels.
+    pub bubble_max_radius: f32,
+    /// Fill opacity of bubbles (their outline is opaque).
+    pub bubble_opacity: f32,
+    /// Default gap between pie slices, in degrees at the outer radius.
+    pub slice_pad_angle: f32,
+    /// Default corner radius of pie slices in pixels.
+    pub slice_corner_radius: f32,
+    /// Line width of sparklines in pixels.
+    pub sparkline_line_width: f32,
+    /// Radius of highlight dots (min, max, last point) in pixels.
+    pub highlight_radius: f32,
+    /// Color of the minimum highlight dot.
+    pub highlight_min: Color,
+    /// Color of the maximum highlight dot.
+    pub highlight_max: Color,
     /// Default easing for state transitions.
     pub easing: Easing,
 }
@@ -99,6 +117,15 @@ impl Theme {
             point_radius: 3.5,
             area_opacity: 0.28,
             hit_radius: 8.0,
+            bubble_min_radius: 3.0,
+            bubble_max_radius: 24.0,
+            bubble_opacity: 0.6,
+            slice_pad_angle: 1.0,
+            slice_corner_radius: 3.0,
+            sparkline_line_width: 1.5,
+            highlight_radius: 2.5,
+            highlight_min: Color::oklch(0.60, 0.19, 25.0, 1.0),
+            highlight_max: Color::oklch(0.62, 0.15, 150.0, 1.0),
             easing: Easing::CubicInOut,
         }
     }
@@ -115,6 +142,9 @@ impl Theme {
             axis: Color::oklch(0.42, 0.01, 260.0, 1.0),
             palette: palette(0.72, 0.14),
             area_opacity: 0.35,
+            bubble_opacity: 0.55,
+            highlight_min: Color::oklch(0.72, 0.17, 25.0, 1.0),
+            highlight_max: Color::oklch(0.76, 0.15, 150.0, 1.0),
             ..Self::light()
         }
     }
@@ -141,6 +171,14 @@ impl Theme {
                 def
             }
         };
+        let unit = |v: f32, def: f32| {
+            if v.is_finite() {
+                crate::num::clamp_f32(v, 0.0, 1.0)
+            } else {
+                def
+            }
+        };
+        let min_r = size(self.bubble_min_radius, d.bubble_min_radius, 4096.0);
         Theme {
             title_size: size(self.title_size, d.title_size, 512.0),
             label_size: size(self.label_size, d.label_size, 512.0),
@@ -153,12 +191,15 @@ impl Theme {
             bar_group_gap: frac(self.bar_group_gap, d.bar_group_gap),
             bar_gap: frac(self.bar_gap, d.bar_gap),
             point_radius: size(self.point_radius, d.point_radius, 512.0),
-            area_opacity: if self.area_opacity.is_finite() {
-                crate::num::clamp_f32(self.area_opacity, 0.0, 1.0)
-            } else {
-                d.area_opacity
-            },
+            area_opacity: unit(self.area_opacity, d.area_opacity),
             hit_radius: size(self.hit_radius, d.hit_radius, 4096.0),
+            bubble_min_radius: min_r,
+            bubble_max_radius: size(self.bubble_max_radius, d.bubble_max_radius, 4096.0).max(min_r),
+            bubble_opacity: unit(self.bubble_opacity, d.bubble_opacity),
+            slice_pad_angle: size(self.slice_pad_angle, d.slice_pad_angle, 30.0),
+            slice_corner_radius: size(self.slice_corner_radius, d.slice_corner_radius, 4096.0),
+            sparkline_line_width: size(self.sparkline_line_width, d.sparkline_line_width, 64.0),
+            highlight_radius: size(self.highlight_radius, d.highlight_radius, 512.0),
             ..self.clone()
         }
     }
@@ -194,7 +235,10 @@ mod tests {
         t.line_width = f32::NAN;
         t.bar_gap = 7.0;
         t.palette.clear();
+        t.bubble_min_radius = 30.0;
+        t.bubble_max_radius = f32::INFINITY;
         let s = t.sanitized();
+        assert_eq!((s.bubble_min_radius, s.bubble_max_radius), (30.0, 30.0));
         assert_eq!(s.line_width, 2.0);
         assert_eq!(s.bar_gap, 0.1);
         assert_eq!(s.series_color(3).a, 255);

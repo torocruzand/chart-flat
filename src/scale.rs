@@ -365,8 +365,10 @@ pub fn nice_number(x: f64, round: bool) -> f64 {
 /// `(nice_lo, nice_hi, step)`.
 #[must_use]
 pub fn nice_domain(lo: f64, hi: f64, hint: usize) -> (f64, f64, f64) {
-    let range = nice_number((hi / 2.0 - lo / 2.0) * 2.0, false);
-    let step = nice_number(range / (hint.max(2) - 1) as f64, true);
+    // The step comes from the raw span: rounding the span up first (as in
+    // Heckbert's original) can double the step on small charts.
+    let span = (hi / 2.0 - lo / 2.0) * 2.0;
+    let step = nice_number(span / (hint.max(2) - 1) as f64, true);
     let nlo = (lo / step).floor() * step;
     let nhi = (hi / step).ceil() * step;
     if nlo.is_finite() && nhi.is_finite() && nhi > nlo {
@@ -587,6 +589,9 @@ mod tests {
         let v: Vec<f64> = t.iter().map(|t| t.value).collect();
         assert_eq!(v, vec![0.0, 20.0, 40.0, 60.0, 80.0]);
         assert_eq!(t[1].label, "20");
+        // 0..21 in three ticks: 21 / 2 = 10.5 rounds to a step of 10.
+        let v: Vec<f64> = linear_ticks(0.0, 21.0, 3, 32).iter().map(|t| t.value).collect();
+        assert_eq!(v, vec![0.0, 10.0, 20.0]);
     }
 
     #[test]

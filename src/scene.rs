@@ -20,6 +20,11 @@
 //!   [`RenderLimits::max_scene_commands`](svg_flat::RenderLimits) and layer
 //!   nesting checks; [`to_svg`] stops at
 //!   [`ChartLimits::max_svg_bytes`](crate::ChartLimits::max_svg_bytes).
+//! * **Gaps stay gaps.** A line with breaks is one stroke of several
+//!   subpaths; its area is one fill with each run closed to the baseline
+//!   separately. A run of a single point is drawn as a dot.
+//! * **Pies are not clipped.** Slices, leader lines and highlight dots
+//!   are drawn outside the plot clip; pies fit the plot by construction.
 //! * **Text needs a host font.** Without a [`GlyphOutliner`] labels are
 //!   laid out (margins still fit them) but not drawn, the same rule
 //!   svg-flat applies to `<text>`.
@@ -38,7 +43,8 @@ use svg_flat::{
 
 use crate::ChartError;
 use crate::data::Mark;
-use crate::layout::{ChartLayout, SWATCH, SeriesGeometry, num};
+use crate::layout::{ChartLayout, PieGeometry, SWATCH, SeriesGeometry, num};
+use crate::polar;
 
 /// Writes `layout` into `scene`, replacing its contents.
 pub(crate) fn emit(
@@ -57,7 +63,7 @@ pub(crate) fn emit(
         .cancel(cancel);
     let (w, h) = (layout.width as f32, layout.height as f32);
 
-    if theme.background.a > 0 {
+    if theme.background.a > 0 && !layout.sparkline {
         fill(scene, Path::rect(0.0, 0.0, w, h, 0.0, 0.0), theme.background.into())?;
     }
     if !layout.grid.is_empty() {
@@ -85,12 +91,28 @@ pub(crate) fn emit(
         series(scene, g, layout, &opts)?;
     }
     scene.pop_layer()?;
+    if let Some(pie) = &layout.pie {
+        pie_chart(scene, pie, layout)?;
+    }
 
-    let (a, b) = layout.baseline;
-    let mut axis = Path::new();
-    axis.move_to(a);
-    axis.line_to(b);
-    stroke(scene, axis, theme.axis, StrokeStyle::new(theme.grid_width))?;
+    if layout.pie.is_none() && !layout.sparkline {
+        let (a, b) = layout.baseline;
+        let mut axis = Path::new();
+        axis.move_to(a);
+        axis.line_to(b);
+        stroke(scene, axis, theme.axis, StrokeStyle::new(theme.grid_width))?;
+    }
+    for dot in &layout.highlights {
+        let c = dot.center;
+        if theme.background.a > 0 {
+            fill(
+                scene,
+                Path::circle(c.x, c.y, theme.highlight_radius + 1.0),
+                theme.background.into(),
+            )?;
+        }
+        fill(scene, Path::circle(c.x, c.y, theme.highlight_radius), dot.color.into())?;
+    }
 
     for entry in &layout.legend {
         match &entry.icon {
@@ -133,18 +155,42 @@ fn series(
     let color = g.color.with_opacity(g.opacity);
     match g.mark {
         Mark::Line | Mark::Area => {
-            if g.mark == Mark::Area && g.points.len() >= 2 {
+            if g.mark == Mark::Area {
                 area(scene, g, layout.plot, theme.area_opacity)?;
             }
-            if g.points.len() >= 2 {
-                let style = StrokeStyle::new(theme.line_width)
-                    .cap(LineCap::Round)
-                    .join(LineJoin::Round);
-                stroke(scene, polyline(&g.points), color, style)?;
-            } else if let [p] = g.points.as_slice() {
-                fill(scene, Path::circle(p.x, p.y, theme.point_radius), color.into())?;
+            let width = if layout.sparkline {
+                theme.sparkline_line_width
+            } else {
+                theme.line_width
+            };
+            let mut line = Path::new();
+            let mut dots = Path::new();
+            for run in g.segments() {
+                match run {
+                    [p] => dots.extend(&Path::circle(p.x, p.y, (width * 1.25).max(1.0))),
+                    run => line.extend(&polyline(run)),
+                }
+            }
+            if !line.is_empty() {
+                let style = StrokeStyle::new(width).cap(LineCap::Round).join(LineJoin::Round);
+                stroke(scene, line, color, style)?;
+            }
+            if !dots.is_empty() {
+                fill(scene, dots, color.into())?;
             }
         }
+        Mark::Bubble => {
+            if !g.points.is_empty() {
+                let mut path = Path::new();
+                for (p, &r) in g.points.iter().zip(&g.radii) {
+                    path.extend(&Path::circle(p.x, p.y, r));
+                }
+                let body = g.color.with_opacity(g.opacity * theme.bubble_opacity);
+                fill(scene, path.clone(), body.into())?;
+                stroke(scene, path, color, StrokeStyle::new(1.0))?;
+            }
+        }
+        Mark::Pie => {}
         Mark::Scatter => match &g.icon {
             Some(icon) => {
                 let r = theme.point_radius * 2.0;
@@ -174,15 +220,25 @@ fn series(
     Ok(())
 }
 
-/// The gradient-filled area under a line.
+/// The gradient-filled area under a line: each run of two or more points
+/// is closed to the baseline on its own.
 fn area(scene: &mut VectorScene, g: &SeriesGeometry, plot: Rect, opacity: f32) -> Result<(), ChartError> {
-    let (Some(first), Some(last)) = (g.points.first(), g.points.last()) else {
+    let mut path = Path::new();
+    for run in g.segments() {
+        let (Some(first), Some(last)) = (run.first(), run.last()) else {
+            continue;
+        };
+        if run.len() < 2 {
+            continue;
+        }
+        path.extend(&polyline(run));
+        path.line_to(Point::new(last.x, g.baseline));
+        path.line_to(Point::new(first.x, g.baseline));
+        path.close();
+    }
+    if path.is_empty() {
         return Ok(());
-    };
-    let mut path = polyline(&g.points);
-    path.line_to(Point::new(last.x, g.baseline));
-    path.line_to(Point::new(first.x, g.baseline));
-    path.close();
+    }
     let top = g.points.iter().map(|p| p.y).fold(plot.y1, f32::min);
     let c = g.color;
     let stops: Arc<[GradientStop]> = Arc::from([
@@ -192,6 +248,57 @@ fn area(scene: &mut VectorScene, g: &SeriesGeometry, plot: Rect, opacity: f32) -
     let mut gradient = LinearGradient::new(0.0, top, 0.0, g.baseline.max(top + 1.0), stops);
     gradient.opacity = g.opacity;
     fill(scene, path, Paint::LinearGradient(Box::new(gradient)))
+}
+
+/// Draws a pie or donut: one fill per slice (plus a rounding stroke when
+/// corners are rounded), inside a group layer when it is translucent, then
+/// the leader lines.
+fn pie_chart(scene: &mut VectorScene, pie: &PieGeometry, layout: &ChartLayout) -> Result<(), ChartError> {
+    let theme = &layout.theme;
+    let group = pie.opacity < 1.0;
+    if group {
+        scene.push_layer(LayerCommand::new(pie.opacity))?;
+    }
+    let full = pie.slices.iter().filter(|s| s.end > s.start).count() == 1;
+    for s in &pie.slices {
+        if full && s.end - s.start >= std::f32::consts::TAU - 1e-3 {
+            let path = polar::ring(pie.center, pie.inner, pie.outer);
+            scene.push_fill(FillCommand::new(
+                path,
+                Transform::IDENTITY,
+                s.color.into(),
+                FillRule::EvenOdd,
+            ))?;
+            continue;
+        }
+        let pad = if full { 0.0 } else { pie.pad };
+        let Some((path, rc)) =
+            polar::slice_outline(pie.center, pie.inner, pie.outer, s.start, s.end, pad, pie.corner_radius)
+        else {
+            continue;
+        };
+        if rc > 0.0 {
+            fill(scene, path.clone(), s.color.into())?;
+            let style = StrokeStyle::new(2.0 * rc).join(LineJoin::Round);
+            stroke(scene, path, s.color, style)?;
+        } else {
+            fill(scene, path, s.color.into())?;
+        }
+    }
+    if group {
+        scene.pop_layer()?;
+    }
+    let mut leaders = Path::new();
+    for [a, b, c] in pie.slices.iter().filter_map(|s| s.leader) {
+        leaders.move_to(a);
+        leaders.line_to(b);
+        leaders.line_to(c);
+    }
+    if !leaders.is_empty() {
+        let style = StrokeStyle::new(1.0).join(LineJoin::Round);
+        stroke(scene, leaders, theme.axis.with_opacity(pie.opacity), style)?;
+    }
+    Ok(())
 }
 
 /// A polyline through `points`.

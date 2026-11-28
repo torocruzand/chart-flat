@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use chart_flat::svg_flat::{
-    Color, GlyphOutliner, Path, Pixmap, Rasterizer, SceneCommand, SvgDocument, TextOutline, TextRequest, VectorScene,
+    Color, GlyphOutliner, Path, PathSegment, Pixmap, Rasterizer, SceneCommand, SvgDocument, TextOutline, TextRequest,
+    VectorScene,
 };
 use chart_flat::{
     AnimationState, Annotation, Axis, Chart, ChartError, ChartLimits, Easing, LegendMode, Mark, ScaleKind, Series,
@@ -253,4 +254,189 @@ fn dark_theme_renders() {
     let px = sample().theme(Theme::dark()).render_pixmap().unwrap();
     let bg = px.pixel(0, 0).unwrap();
     assert!(bg.r < 60 && bg.a == 255);
+}
+
+/// Number of subpaths (move-tos) in the first stroke of `scene` after the
+/// grid, i.e. the first series line.
+fn line_runs(chart: &Chart) -> Vec<usize> {
+    let layout = chart.layout().unwrap();
+    layout.series[0].segments().map(<[_]>::len).collect()
+}
+
+#[test]
+fn gaps_split_lines_in_layout_and_scene() {
+    let nan = f64::NAN;
+    // Leading, trailing, consecutive and single interior missing values.
+    let ys = vec![nan, 1.0, 2.0, nan, 3.0, nan, nan, 4.0, 5.0, nan];
+    assert_eq!(
+        line_runs(&Chart::new(300, 200).series(Series::line("l", ys.clone()))),
+        vec![2, 1, 2]
+    );
+    assert_eq!(
+        line_runs(&Chart::new(300, 200).series(Series::area("a", ys.clone()))),
+        vec![2, 1, 2]
+    );
+    assert_eq!(
+        line_runs(&Chart::new(300, 200).series(Series::line("s", ys.clone()).span_gaps(true))),
+        vec![5]
+    );
+    // The stroke has one subpath per run of two or more points; the single
+    // point is a dot.
+    let scene = Chart::new(300, 200).series(Series::line("l", ys)).to_scene().unwrap();
+    let strokes: Vec<usize> = scene
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            SceneCommand::Stroke(s) => Some(
+                s.path
+                    .segments()
+                    .iter()
+                    .filter(|p| matches!(p, PathSegment::MoveTo(_)))
+                    .count(),
+            ),
+            _ => None,
+        })
+        .collect();
+    // Grid, the series line, the axis.
+    assert!(strokes.contains(&2), "{strokes:?}");
+}
+
+#[test]
+fn log_scale_breaks_at_unshowable_values() {
+    let chart = Chart::new(300, 200)
+        .y_axis(Axis::new().kind(ScaleKind::Log))
+        .series(Series::line("l", vec![1.0, 10.0, 0.0, 100.0, 1000.0]));
+    assert_eq!(line_runs(&chart), vec![2, 2]);
+}
+
+#[test]
+fn pie_angles_follow_values_and_hit_test_in_polar_coordinates() {
+    let chart = Chart::new(400, 300)
+        .categories(["a", "b", "c"])
+        .series(Series::pie("p", vec![50.0, 30.0, 20.0]));
+    let layout = chart.layout().unwrap();
+    let pie = layout.pie.as_ref().unwrap();
+    assert!(layout.grid.is_empty() && layout.series.is_empty());
+    assert_eq!(layout.legend.len(), 3);
+    let tau = std::f32::consts::TAU;
+    let first = &pie.slices[0];
+    assert!(
+        (first.start + std::f32::consts::FRAC_PI_2).abs() < 1e-5,
+        "starts at 12 o'clock"
+    );
+    assert!((pie.slices[2].end - first.start - tau).abs() < 1e-4, "a full turn");
+    for (s, v) in pie.slices.iter().zip([0.5f64, 0.3, 0.2]) {
+        assert!((f64::from((s.end - s.start) / tau) - v).abs() < 1e-5);
+        assert!((s.fraction - v).abs() < 1e-12);
+    }
+    // At each slice's label anchor the hit test returns that slice.
+    for (k, s) in pie.slices.iter().enumerate() {
+        let mid = (s.start + s.end) / 2.0;
+        let r = pie.outer * 0.62;
+        let hit = chart
+            .hit_test(pie.center.x + r * mid.cos(), pie.center.y + r * mid.sin())
+            .unwrap();
+        assert_eq!((hit.index, hit.distance), (k, 0.0));
+    }
+    // Outside the pie, beyond the hit radius: nothing.
+    assert_eq!(chart.hit_test(pie.center.x, pie.center.y - pie.outer - 20.0), None);
+}
+
+#[test]
+fn donut_hole_does_not_hit() {
+    let chart = Chart::new(300, 300).series(Series::donut("d", vec![1.0, 1.0]));
+    let layout = chart.layout().unwrap();
+    let pie = layout.pie.as_ref().unwrap();
+    assert!((pie.inner / pie.outer - chart_flat::data::DONUT_INNER_RADIUS).abs() < 1e-5);
+    assert_eq!(chart.hit_test(pie.center.x, pie.center.y), None);
+}
+
+#[test]
+fn small_slices_get_outside_labels_without_overlap() {
+    let values = vec![70.0, 6.0, 5.0, 4.0, 3.0, 3.0, 2.5, 2.0, 1.5, 1.0, 1.0, 1.0];
+    let chart = Chart::new(480, 320)
+        .glyph_outliner(Arc::new(BoxFont))
+        .series(Series::pie("p", values));
+    let layout = chart.layout().unwrap();
+    let pie = layout.pie.as_ref().unwrap();
+    let outside: Vec<_> = pie.slices.iter().filter(|s| s.leader.is_some()).collect();
+    assert!(!outside.is_empty());
+    let lh = layout.theme.label_size * chart_flat::layout::LINE_HEIGHT;
+    for side in [true, false] {
+        let mut ys: Vec<f32> = outside
+            .iter()
+            .filter(|s| (s.leader.unwrap()[2].x > pie.center.x) == side)
+            .map(|s| layout.labels[s.label.unwrap()].y)
+            .collect();
+        ys.sort_by(f32::total_cmp);
+        for w in ys.windows(2) {
+            assert!(w[1] - w[0] >= lh - 1e-3, "{ys:?}");
+        }
+    }
+    // Every label stays on the canvas.
+    for l in &layout.labels {
+        assert!(l.bounds.x0 >= 0.0 && l.bounds.x1 <= 480.0, "{l:?}");
+    }
+}
+
+#[test]
+fn pie_sweeps_open_from_zero() {
+    let chart = Chart::new(300, 300).series(Series::pie("p", vec![2.0, 1.0, 1.0]));
+    let target = chart.state().unwrap();
+    let mut half = target.with_baseline(0.0);
+    half.lerp_into(&target.with_baseline(0.0), &target, 0.5);
+    let layout = chart.layout_with_state(&half).unwrap();
+    let pie = layout.pie.unwrap();
+    let swept = pie.slices.last().unwrap().end - pie.slices[0].start;
+    assert!((swept - std::f32::consts::PI).abs() < 1e-4, "half a turn at t = 0.5");
+}
+
+#[test]
+fn bubbles_scale_by_area_and_hit_as_circles() {
+    let chart = Chart::new(400, 300).series(Series::bubble("b", vec![1.0, 2.0, 3.0], vec![0.0, 25.0, 100.0]));
+    let layout = chart.layout().unwrap();
+    let g = &layout.series[0];
+    let t = &layout.theme;
+    assert_eq!(g.radii[0], t.bubble_min_radius);
+    assert_eq!(g.radii[2], t.bubble_max_radius);
+    let expect =
+        (t.bubble_min_radius.powi(2) + (t.bubble_max_radius.powi(2) - t.bubble_min_radius.powi(2)) * 0.25).sqrt();
+    assert!((g.radii[1] - expect).abs() < 1e-4);
+    // The largest bubble fits inside the plot.
+    let (p, r) = (g.points[2], g.radii[2]);
+    assert!(p.y - r >= layout.plot.y0 - 0.5 && p.x + r <= layout.plot.x1 + 0.5);
+    // Just inside the edge hits; the bounding-box corner beyond the hit radius does not.
+    let hit = chart.hit_test(p.x + r - 1.0, p.y).unwrap();
+    assert_eq!((hit.index, hit.distance), (2, 0.0));
+    let corner = r * 0.95;
+    let miss = chart.hit_test(p.x - corner, p.y + corner);
+    assert!(miss.is_none_or(|h| h.index != 2 || h.distance > 0.0));
+}
+
+#[test]
+fn sparkline_is_chrome_free() {
+    let chart = Chart::sparkline(120, 30)
+        .title("ignored")
+        .highlights(chart_flat::Highlights::ALL)
+        .series(Series::line("s", vec![3.0, 1.0, 4.0, 1.0, 5.0, 2.0]));
+    let layout = chart.layout().unwrap();
+    assert!(layout.labels.is_empty() && layout.grid.is_empty() && layout.legend.is_empty());
+    assert!(layout.plot.x0 <= 5.0 && layout.plot.x1 >= 115.0);
+    use chart_flat::layout::HighlightKind::{Last, Max, Min};
+    let kinds: Vec<_> = layout.highlights.iter().map(|d| d.kind).collect();
+    assert_eq!(kinds, vec![Min, Max, Last]);
+    let pts = &layout.series[0].points;
+    // Min is the first of the two 1.0 values; max is 5.0.
+    assert_eq!(layout.highlights[0].center, pts[1]);
+    assert_eq!(layout.highlights[1].center, pts[4]);
+    assert_eq!(layout.highlights[2].center, pts[5]);
+    // No background, axis or gridlines: a line and three dots (with rings,
+    // when the theme has a background).
+    let scene = chart.to_scene().unwrap();
+    let strokes = scene
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, SceneCommand::Stroke(_)))
+        .count();
+    assert_eq!(strokes, 1);
 }

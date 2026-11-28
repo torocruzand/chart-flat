@@ -155,3 +155,64 @@ fn hostile_labels() {
     assert!(layout.labels.iter().all(|l| l.text.chars().count() <= 201));
     assert!(chart.to_svg().is_ok());
 }
+
+#[test]
+fn hostile_pies() {
+    for values in [
+        vec![],
+        vec![f64::NAN, -1.0, 0.0],
+        vec![f64::MAX, f64::MAX, f64::MAX],
+        vec![1.0],
+        vec![1e-300, 1.0],
+        vec![1.0; 10_000],
+    ] {
+        let chart = Chart::new(240, 200).series(Series::pie("p", values.clone()));
+        assert_finite_scene(&chart);
+        let donut = Chart::new(240, 200).series(
+            Series::donut("d", values)
+                .pad_angle(f32::NAN)
+                .corner_radius(f32::INFINITY),
+        );
+        assert_finite_scene(&donut);
+    }
+    // Hostile radii and a state with non-finite and huge values.
+    let chart = Chart::new(200, 200).series(
+        Series::pie("p", vec![1.0, 2.0, 3.0])
+            .inner_radius(f32::NAN)
+            .pad_angle(1e9)
+            .corner_radius(-5.0),
+    );
+    assert_finite_scene(&chart);
+    let state = ChartState {
+        values: vec![vec![f64::NAN, f64::INFINITY, 1e308]],
+        opacity: vec![0.5],
+    };
+    let mut scene = chart.to_scene().unwrap();
+    chart.render_state_into(&state, &mut scene).unwrap();
+    // The cap on slices is the category cap.
+    let limits = ChartLimits::default().max_categories(4);
+    assert_eq!(sanitize(&Series::pie("p", vec![1.0; 100]), &limits).points.len(), 4);
+}
+
+#[test]
+fn hostile_bubbles_and_sparklines() {
+    let chart = Chart::new(240, 160).series(Series::bubble(
+        "b",
+        vec![1.0, 2.0, f64::MAX, 4.0],
+        vec![f64::MAX, f64::INFINITY, 1.0, -0.0],
+    ));
+    assert_finite_scene(&chart);
+    for s in [
+        Series::line("l", vec![f64::NAN; 5]),
+        Series::area("a", vec![1.0]),
+        Series::bar("b", vec![-f64::MAX, f64::MAX]),
+        Series::line("g", vec![1.0, f64::NAN, 2.0, f64::NAN, 3.0]),
+    ] {
+        assert_finite_scene(
+            &Chart::sparkline(40, 12)
+                .highlights(chart_flat::Highlights::ALL)
+                .series(s.clone()),
+        );
+        assert_finite_scene(&Chart::sparkline(1, 1).series(s));
+    }
+}

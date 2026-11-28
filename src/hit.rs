@@ -14,7 +14,13 @@
 //! * **Deterministic ties.** Among marks at the same distance, the lowest
 //!   series index wins, then the lowest point index. Results never depend
 //!   on hash order or memory addresses.
+//! * **Exact shapes.** Each mark is bucketed by its bounding box but
+//!   measured by its real shape: a rectangle (bars, small points), a circle
+//!   (bubbles) or an annular sector (pie and donut slices, tested in polar
+//!   coordinates).
 //! * **Hostile coordinates.** A non-finite query point returns `None`.
+
+use std::f32::consts::TAU;
 
 use svg_flat::{Point, Rect};
 
@@ -52,7 +58,83 @@ pub(crate) struct HitItem {
     pub x: f64,
     pub y: f64,
     pub anchor: Point,
+    /// Bounding box, used for bucketing.
     pub rect: Rect,
+    pub shape: HitShape,
+}
+
+/// The exact shape of a registered mark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum HitShape {
+    /// The bounding box itself.
+    Rect,
+    /// A disc.
+    Circle { center: Point, radius: f32 },
+    /// An annular sector between radii `inner..=outer` and angles
+    /// `start..=end` (radians, clockwise on screen, `end - start <= TAU`).
+    Sector {
+        center: Point,
+        inner: f32,
+        outer: f32,
+        start: f32,
+        end: f32,
+    },
+}
+
+impl HitShape {
+    /// Distance from `p` to the shape whose bounding box is `rect` (0 inside).
+    fn distance(&self, rect: &Rect, p: Point) -> f32 {
+        match *self {
+            HitShape::Rect => rect_distance(rect, p),
+            HitShape::Circle { center, radius } => (dist(center, p) - radius).max(0.0),
+            HitShape::Sector {
+                center,
+                inner,
+                outer,
+                start,
+                end,
+            } => sector_distance(center, inner, outer, start, end, p),
+        }
+    }
+}
+
+/// Euclidean distance.
+fn dist(a: Point, b: Point) -> f32 {
+    ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt()
+}
+
+/// Distance from `p` to an annular sector (0 inside). Inside the angular
+/// range the nearest point is radial; outside it, the nearest point lies
+/// on one of the two straight edges.
+fn sector_distance(c: Point, inner: f32, outer: f32, start: f32, end: f32, p: Point) -> f32 {
+    let (dx, dy) = (p.x - c.x, p.y - c.y);
+    let d = (dx * dx + dy * dy).sqrt();
+    let sweep = end - start;
+    let rel = (dy.atan2(dx) - start).rem_euclid(TAU);
+    if sweep >= TAU || rel <= sweep || d == 0.0 {
+        return (inner - d).max(d - outer).max(0.0);
+    }
+    let edge = |a: f32| {
+        let (s, co) = a.sin_cos();
+        segment_distance(
+            Point::new(c.x + inner * co, c.y + inner * s),
+            Point::new(c.x + outer * co, c.y + outer * s),
+            p,
+        )
+    };
+    edge(start).min(edge(end))
+}
+
+/// Distance from `p` to the segment `a..b`.
+fn segment_distance(a: Point, b: Point, p: Point) -> f32 {
+    let (vx, vy) = (b.x - a.x, b.y - a.y);
+    let len2 = vx * vx + vy * vy;
+    let t = if len2 > 0.0 {
+        clamp_f32(((p.x - a.x) * vx + (p.y - a.y) * vy) / len2, 0.0, 1.0)
+    } else {
+        0.0
+    };
+    dist(Point::new(a.x + t * vx, a.y + t * vy), p)
 }
 
 /// A uniform-grid spatial index over the plot area.
@@ -151,7 +233,7 @@ impl HitIndex {
         let mut best: Option<(f32, usize)> = None;
         let mut consider = |k: usize| {
             let Some(item) = self.items.get(k) else { return };
-            let d = rect_distance(&item.rect, p);
+            let d = item.shape.distance(&item.rect, p);
             if d > radius {
                 return;
             }
@@ -237,7 +319,36 @@ mod tests {
             y: f64::from(y),
             anchor: Point::new(x, y),
             rect: Rect::from_xywh(x - 1.0, y - 1.0, 2.0, 2.0),
+            shape: HitShape::Rect,
         }
+    }
+
+    #[test]
+    fn circles_and_sectors_are_exact() {
+        let c = Point::new(50.0, 50.0);
+        let disc = HitShape::Circle {
+            center: c,
+            radius: 10.0,
+        };
+        let bb = Rect::from_xywh(40.0, 40.0, 20.0, 20.0);
+        // The bounding box corner is outside the disc.
+        assert!(disc.distance(&bb, Point::new(41.0, 41.0)) > 0.0);
+        assert_eq!(disc.distance(&bb, Point::new(55.0, 50.0)), 0.0);
+        // A quarter ring from 12 o'clock to 3 o'clock (screen y down).
+        let q = HitShape::Sector {
+            center: c,
+            inner: 10.0,
+            outer: 20.0,
+            start: -std::f32::consts::FRAC_PI_2,
+            end: 0.0,
+        };
+        assert_eq!(q.distance(&bb, Point::new(60.0, 40.0)), 0.0);
+        assert!((q.distance(&bb, Point::new(50.0, 50.0)) - 10.0).abs() < 1e-4);
+        assert!((q.distance(&bb, Point::new(75.0, 50.0)) - 5.0).abs() < 1e-4);
+        // Just counter-clockwise of the start edge: distance to that edge.
+        assert!((q.distance(&bb, Point::new(47.0, 35.0)) - 3.0).abs() < 1e-4);
+        // Below the ring (6 o'clock) is far outside.
+        assert!(q.distance(&bb, Point::new(50.0, 65.0)) > 10.0);
     }
 
     #[test]
