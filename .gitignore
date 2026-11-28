@@ -3,3 +3,4 @@ Cargo.lock
 *.png
 .DS_Store
 /mutants.out*
+!/tests/golden/*.png
