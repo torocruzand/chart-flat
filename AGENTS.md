@@ -1,0 +1,165 @@
+# AGENTS.md — rules for AI coding agents (and humans) working on chart-flat
+
+This file is the canonical instruction set for automated contributors
+(Claude Code, Copilot, Cursor, Codex, Aider, …). `CLAUDE.md` and
+`.github/copilot-instructions.md` point here. Read it fully before changing
+anything.
+
+## What this project is
+
+`chart-flat` is a `#![forbid(unsafe_code)]` Rust charting library built on
+[svg-flat](https://github.com/torocruzand/svg-flat). It sanitizes data,
+computes scales, ticks and a collision-free layout, interpolates animation
+states, and emits an `svg_flat::VectorScene`. From that one draw list a
+host gets RGBA8 or PNG (svg-flat's CPU rasterizer), a GPU draw list, or an
+SVG string. Chart data must be assumed hostile: it can come from users,
+sensors or the network.
+
+## Priority order (non-negotiable)
+
+When goals conflict, decide in this order:
+
+1. **Correctness and safety.** No panics on any data (`NaN`, infinities,
+   empty series, mismatched lengths, extreme magnitudes, hostile labels and
+   themes). CPU and memory bounded by `ChartLimits` and documented module
+   constants. Cooperative cancellation through `Chart::cancel_flag`.
+2. **Visual craft and layout determinism.** No overlapping labels. The same
+   chart produces the same scene, command for command, on every platform
+   and backend; outputs differ only in each backend's anti-aliasing.
+3. **Frame performance.** A 60–120 FPS budget for interactive hosts:
+   reuse `VectorScene` and `Pixmap` buffers, keep per-frame allocation near
+   zero, downsample long series with LTTB, keep `PathId`/`GradientId`
+   identities stable where svg-flat allows it.
+4. **An ergonomic builder API.**
+
+A nicer API or a faster frame that weakens 1 or 2 is rejected.
+
+## Hard rules
+
+- **One runtime dependency.** `[dependencies]` is `svg-flat = "0.1"` and
+  nothing else; `[dev-dependencies]` stays empty. Do not add crates, build
+  scripts, proc macros or git submodules without a maintainer's approval
+  in the current conversation.
+- **No `unsafe`.** It is forbidden at the crate level; never relax this.
+- **No panics on data.** `unwrap`, `expect`, `panic!`, `unreachable!`,
+  `todo!` and `unimplemented!` are denied in library code, and
+  `clippy::indexing_slicing` is on: use `get`, iterators and pattern
+  matching. Guard divisions, clamp before `as` casts from floats (NaN must
+  be handled), and use `saturating_*` / `checked_*` for counts derived
+  from data. `f32::clamp` and `f64::clamp` panic on NaN bounds, so
+  `clippy.toml` bans them: use `crate::num::clamp_f32` / `clamp_f64`.
+- **Every loop, recursion and allocation driven by data is bounded** by a
+  `ChartLimits` field or a documented module constant (see "Resource
+  limits"). No recursion over data.
+- **Long work polls the cancel flag** (`data::is_cancelled`): per series,
+  and every `data::CANCEL_POLL_POINTS` points in point loops.
+- **Determinism.** No hash-order iteration in output paths, no time,
+  locale or environment lookups, no thread-count-dependent results.
+  Tie-breaks are by series index, then point index.
+- **Use only real svg-flat APIs.** Check names against the svg-flat source
+  or docs.rs before using them. If chart-flat needs something svg-flat
+  does not expose, record it as a proposed svg-flat change; do not work
+  around it with copies of svg-flat internals.
+- **wasm32-unknown-unknown must build.** No threads, file system, clocks
+  or processes in the library.
+- **No breaking changes to the public API** without a `CHANGELOG.md` entry
+  under "Changed" and a semver-appropriate version bump.
+- **Toolchain:** Rust 1.100 (`rust-toolchain.toml`), edition 2024. Use
+  `#[expect(…, reason = "…")]` instead of `#[allow]`.
+
+## Workflow
+
+- **Conventional Commits** (`feat:`, `fix:`, `docs:`, `test:`, `perf:`,
+  `refactor:`, `ci:`, `chore:`), imperative subject, body explaining why.
+- **One issue per branch**, one concern per pull request.
+- Never push, tag, publish to crates.io or change GitHub settings unless a
+  maintainer explicitly asks in the current conversation.
+
+## Repository map
+
+| Path | Purpose |
+|---|---|
+| `src/lib.rs` | `Chart` builder and outputs, `ChartError`, `ChartLimits`, `LegendMode`, `Annotation` |
+| `src/data.rs` | Stage 1: `Series`, `Mark`, sanitization, LTTB downsampling |
+| `src/scale.rs` | Stage 2: `Axis`, `Scale`, nice numbers, linear / log / time / categorical ticks |
+| `src/layout.rs` | Stage 3: text measurement, margins, x label rotation, legend, mark geometry, `ChartLayout` |
+| `src/anim.rs` | Stage 4: `Easing`, `ChartState`, `AnimationState` |
+| `src/scene.rs` | Stage 5: `VectorScene` emission and the SVG serializer |
+| `src/hit.rs` | Uniform-grid hit-test index, `HitResult` |
+| `src/theme.rs` | `Theme`: palettes, typography, spacing, proportions |
+| `src/num.rs` | Panic-free numeric helpers |
+| `tests/sanitization.rs` | Hostile data: NaN, infinities, empty, mismatched, extreme, 1M points |
+| `tests/api.rs` | Scene emission, PNG / SVG outputs, hit testing, animation, text, icons |
+| `docs/ARCHITECTURE.md` | The five-stage pipeline and its invariants |
+| `docs/DESIGN_SYSTEM.md` | Palettes, themes, typography, grid contrast, easing, proportions |
+| `docs/verification.md` | Test strategy, Miri, wasm32 and what each check covers |
+
+## Resource limits (where the bounds live)
+
+| Concern | Bound |
+|---|---|
+| Series per chart | `ChartLimits::max_series` (error past it) |
+| Input points read per series | `ChartLimits::max_points_per_series` (rest ignored, counted) |
+| Drawn points per line / area / scatter series | `ChartLimits::max_render_points` (LTTB) |
+| Bars per series, categories | `ChartLimits::max_categories` |
+| Ticks per axis | `ChartLimits::max_ticks`; tick loops also stop when the step no longer advances |
+| Label length | `ChartLimits::max_label_chars`; rotated x labels also capped by `layout::MAX_X_LABEL_SHARE` |
+| Annotations | `ChartLimits::max_annotations` (error past it) |
+| Legend | `layout::MAX_LEGEND_ROWS` rows |
+| Text measurements | bounded by the label counts above; widths cache `MAX_CACHED_WIDTHS` |
+| Icon markers | `layout::MAX_ICON_MARKERS` per series (circles beyond) |
+| Hit index | `hit::MAX_GRID`² cells, `hit::MAX_ENTRIES` entries, then linear scan |
+| Scene commands | `ChartLimits::max_scene_commands` for scenes chart-flat creates; the host scene's own `RenderLimits` otherwise |
+| SVG output | `ChartLimits::max_svg_bytes` |
+| Coordinates | scales pin pixel positions to ±1e6; domains to ±`scale::MAX_DOMAIN` |
+| Wall-clock time | `Chart::cancel_flag` (`AtomicBool`), polled in sanitization, layout, emission and rasterization |
+
+A new feature that iterates over data **must** hook into one of these, or
+add a new documented limit with a test.
+
+## Definition of done
+
+Run all of the following; every one must pass with zero warnings:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+cargo test --release --all-targets
+cargo test --doc
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+cargo build --target wasm32-unknown-unknown
+```
+
+Also:
+
+- **Attack your change.** For each new loop, allocation or recursion,
+  add a hostile case to `tests/sanitization.rs` (NaN, ±∞, empty, huge
+  counts, `f64::MAX`, mismatched lengths, hostile strings). Size inputs to
+  run in well under a second locally.
+- **Layout changes** need an analytic test: compute the expected positions
+  from the geometry (tick spacing, label widths, rotation) rather than
+  recording current output.
+- **Rendering changes** need a pixel test with values derived from
+  geometry. Golden images, once added, are for regression only.
+- **Docs:** update `CHANGELOG.md` (Unreleased), the README tables if
+  user-visible, and `docs/DESIGN_SYSTEM.md` with any change to `Theme`
+  defaults. Public items need doc comments (`missing_docs` is denied).
+
+## Style
+
+- Comments explain *why* (invariants, bounds, design reasoning).
+- Small functions; extract helpers rather than nesting deeply.
+- `f64` for data and scales, `f32` for pixel geometry (what svg-flat uses).
+- Plain, factual prose in docs and commit messages.
+
+## Things agents must not do
+
+- Do not push, tag, publish or edit GitHub settings without a maintainer's
+  explicit request in the current conversation.
+- Do not weaken, delete or "fix" tests to make them pass.
+- Do not raise default limits to make a hostile test pass.
+- Do not add telemetry, network access, file-system access, threads or
+  `std::process` use to the library.
+- Do not run cargo-mutants or any other open-ended, unbounded-memory tool
+  on a developer machine.

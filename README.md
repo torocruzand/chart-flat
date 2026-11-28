@@ -1,0 +1,120 @@
+# chart-flat
+
+Renderer-agnostic charts for Rust, built on
+[svg-flat](https://github.com/torocruzand/svg-flat). chart-flat sanitizes
+data, computes scales and a collision-free layout, interpolates animation
+states and emits one `svg_flat::VectorScene`. The same draw list becomes
+RGBA8 or PNG through svg-flat's CPU rasterizer, a GPU draw list for any
+Rust GUI host, or a standalone SVG string.
+
+- `#![forbid(unsafe_code)]`; one runtime dependency, `svg-flat`.
+- No panics on hostile data: `NaN`, infinities, empty series, mismatched
+  lengths and extreme magnitudes are sanitized, not trusted.
+- CPU and memory bounded by `ChartLimits`, with cooperative cancellation.
+- Deterministic layout: the same chart gives the same scene on every
+  platform, including `wasm32-unknown-unknown`.
+
+Status: 0.1.0 in development. The API below works today; see the chart
+type table for what is implemented.
+
+## What it does / what it does not
+
+| Does | Does not |
+|---|---|
+| Lays out axes, ticks, titles, legends and annotations with automatic margins | Bundle fonts or shape text: labels go through the host's `svg_flat::GlyphOutliner` |
+| Rotates or thins x labels so they never overlap | Open windows or own an event loop |
+| Draws line, area, bar (grouped and stacked) and scatter marks | Fetch data, read files or use the network |
+| Emits a `VectorScene` for CPU, GPU and SVG output | Depend on a GPU API: the host renders the scene |
+| Exports PNG (`Pixmap::encode_png`) and SVG strings | Draw labels when no font is provided (they are still laid out) |
+| Interpolates `ChartState` snapshots with cubic or spring easing | Run timers: the host calls `AnimationState::advance` per frame |
+| Hit-tests marks for hover and selection | Use threads, so it runs unchanged on wasm32 |
+| Embeds `SvgDocument` icons in legends, markers and annotations | Accept unbounded input: every loop has a limit |
+
+## Pipeline
+
+```text
+Data ──► sanitize ──► scales + ticks ──► ChartLayout ──► svg_flat::VectorScene ──┬──► CPU: Rasterizer → Pixmap → RGBA8 / PNG
+         (NaN/∞,      (nice numbers,     (margins,         (fills, strokes,       ├──► GPU: host walks the commands
+          LTTB)        log, time,         labels, legend,   gradients, layers,     └──► SVG string
+                       categories)        hit index)        text documents)
+                                ▲
+                  ChartState ───┘ (animation frames reuse the scales)
+```
+
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Quick start
+
+```toml
+[dependencies]
+chart-flat = "0.1"
+```
+
+```rust
+use chart_flat::{Axis, Chart, Series};
+
+let chart = Chart::new(640, 360)
+    .title("Requests")
+    .x_axis(Axis::new().title("hour"))
+    .series(Series::area("api", vec![3.0, 5.0, 4.0, 8.0, 6.0]))
+    .series(Series::line("web", vec![2.0, f64::NAN, 3.5, 4.0, 7.0]));
+
+let png: Vec<u8> = chart.to_png()?;   // headless PNG
+let svg: String = chart.to_svg()?;    // clean SVG string
+
+// Interactive hosts: refill one scene per frame and hit-test the pointer.
+let mut scene = chart_flat::svg_flat::VectorScene::default();
+chart.render_into(&mut scene)?;
+if let Some(hit) = chart.hit_test(320.0, 180.0) {
+    println!("series {} point {} = {}", hit.series, hit.index, hit.y);
+}
+```
+
+Labels are drawn when the chart has a text shaper:
+`Chart::glyph_outliner(Arc<dyn GlyphOutliner + Send + Sync>)`, the same
+trait svg-flat uses for `<text>` (see svg-flat's integration guide for
+cosmic-text and rustybuzz examples).
+
+Animation:
+
+```rust
+use chart_flat::{AnimationState, Easing};
+
+let target = chart.state()?;
+let mut anim = AnimationState::new(target.with_baseline(0.0), target, 0.4, Easing::SPRING);
+while anim.advance(1.0 / 120.0) {
+    chart.render_state_into(anim.state(), &mut scene)?;
+    // hand `scene` to the renderer
+}
+```
+
+## Chart types for v0.1
+
+| Type | Status |
+|---|---|
+| Line and area (gradient fill) | implemented |
+| Bar, grouped and stacked, rounded caps | implemented |
+| Scatter (circles or SVG icon markers) | implemented |
+| Bubble (size channel) | planned |
+| Pie and donut | planned |
+| Sparklines (no axes, inline sizes) | planned |
+
+## Limits
+
+`ChartLimits::default()` reads up to 10 million points per series, draws at
+most 4,096 points per line, area or scatter series (LTTB keeps the visual
+extremes), and caps series (64), categories (10,000), ticks (64), label
+length (200 characters), annotations (256), scene commands (100,000) and
+SVG output (64 MiB). Lower them for constrained hosts. See
+[SECURITY.md](SECURITY.md) for the threat model.
+
+## License
+
+Dual-licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Unless you explicitly state otherwise, any contribution
+you submit for inclusion is dual-licensed as above, without additional
+terms or conditions.

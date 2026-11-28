@@ -1,0 +1,94 @@
+# Pull requests run the fast Linux gates. A push to main also runs macOS,
+# Windows, Miri and AddressSanitizer.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+  # Nightly for Miri and AddressSanitizer.
+  NIGHTLY: nightly-2026-11-22
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    steps:
+      - uses: actions/checkout@v7
+      # rust-toolchain.toml pins Rust 1.100.0 (the MSRV).
+      - run: rustup show active-toolchain
+      - run: cargo test --all-targets
+      - run: cargo test --doc
+      - name: Release-mode tests (optimizer-sensitive numerics)
+        run: cargo test --release --all-targets
+
+  lint:
+    name: Clippy, rustfmt, docs, policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo doc --no-deps
+      - name: One runtime dependency (svg-flat), no dev-dependencies
+        run: |
+          deps=$(cargo tree --edges normal,dev,build --prefix none --format '{p}' | awk '{print $1}' | sort -u | tr '\n' ' ')
+          echo "dependency graph: $deps"
+          test "$deps" = "chart-flat svg-flat "
+      - name: unsafe stays forbidden
+        run: grep -q '^#!\[forbid(unsafe_code)\]' src/lib.rs && grep -q 'unsafe_code = "forbid"' Cargo.toml
+
+  wasm:
+    name: Build (wasm32)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo build --target wasm32-unknown-unknown
+      - run: cargo build --release --lib --target wasm32-unknown-unknown
+
+  miri:
+    name: Miri
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: ""
+      MIRIFLAGS: -Zmiri-strict-provenance
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+      - run: cargo "+$NIGHTLY" miri setup
+      # The unit tests and tests/api.rs; the one-million-point test in
+      # tests/sanitization.rs is too slow for the interpreter.
+      - run: cargo "+$NIGHTLY" miri test --lib --test api
+
+  sanitizer:
+    name: Sanitizer (address)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      # Sanitizer flags replace the workflow's -D warnings (lints run in `lint`).
+      RUSTFLAGS: -Zsanitizer=address
+      RUSTDOCFLAGS: -Zsanitizer=address
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal --component rust-src
+      - run: cargo "+$NIGHTLY" test -Zbuild-std --target x86_64-unknown-linux-gnu --lib --tests

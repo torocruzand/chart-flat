@@ -1,0 +1,607 @@
+//! Stage 5: scene emission and output.
+//!
+//! The emitter writes a [`ChartLayout`] into a [`VectorScene`], the
+//! renderer-agnostic draw list svg-flat defines. From there a host can
+//! rasterize it on the CPU ([`svg_flat::Rasterizer::render_into`], then
+//! [`Pixmap::encode_png`](svg_flat::Pixmap::encode_png)), hand it to a GPU
+//! renderer, or serialize it with [`to_svg`]. Invariants:
+//!
+//! * **One draw list for every backend.** PNG, RGBA8, GPU and SVG output
+//!   all come from the same commands, so what differs between backends is
+//!   only their anti-aliasing, never the geometry.
+//! * **Few, cacheable commands.** Gridlines are one stroke, each bar
+//!   series one fill, each scatter series one fill. Text is one document
+//!   pushed with [`VectorScene::push_document`]. The scene is cleared and
+//!   refilled in place, so a host redrawing every frame reuses its memory.
+//! * **Marks are clipped to the plot.** Series are drawn inside a layer
+//!   clipped to the plot rectangle, so data pinned to the coordinate limit
+//!   never spills over labels.
+//! * **Bounded.** Every push goes through the scene's own
+//!   [`RenderLimits::max_scene_commands`](svg_flat::RenderLimits) and layer
+//!   nesting checks; [`to_svg`] stops at
+//!   [`ChartLimits::max_svg_bytes`](crate::ChartLimits::max_svg_bytes).
+//! * **Text needs a host font.** Without a [`GlyphOutliner`] labels are
+//!   laid out (margins still fit them) but not drawn, the same rule
+//!   svg-flat applies to `<text>`.
+//!
+//! [`GlyphOutliner`]: svg_flat::GlyphOutliner
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use svg_flat::{
+    ClipPath, ClipShape, Color, FillCommand, FillRule, GlyphOutliner, GradientStop, LayerCommand, LineCap, LineJoin,
+    LinearGradient, Paint, Path, PathSegment, Point, Rect, RenderOptions, SceneCommand, StrokeCommand, StrokeStyle,
+    SvgDocument, Transform, VectorScene,
+};
+
+use crate::ChartError;
+use crate::data::Mark;
+use crate::layout::{ChartLayout, SWATCH, SeriesGeometry, num};
+
+/// Writes `layout` into `scene`, replacing its contents.
+pub(crate) fn emit(
+    layout: &ChartLayout,
+    scene: &mut VectorScene,
+    outliner: Option<&dyn GlyphOutliner>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), ChartError> {
+    scene.clear();
+    scene.width = layout.width;
+    scene.height = layout.height;
+    let theme = &layout.theme;
+    let opts = RenderOptions::default()
+        .glyph_outliner(outliner)
+        .limits(scene.limits())
+        .cancel(cancel);
+    let (w, h) = (layout.width as f32, layout.height as f32);
+
+    if theme.background.a > 0 {
+        fill(scene, Path::rect(0.0, 0.0, w, h, 0.0, 0.0), theme.background.into())?;
+    }
+    if !layout.grid.is_empty() {
+        let mut grid = Path::new();
+        for &(a, b) in &layout.grid {
+            grid.move_to(a);
+            grid.line_to(b);
+        }
+        stroke(scene, grid, theme.grid, StrokeStyle::new(theme.grid_width))?;
+    }
+
+    // Marks, clipped to the plot.
+    let mut clip = LayerCommand::new(1.0);
+    let p = layout.plot;
+    clip.clip = Some(ClipPath::new(vec![ClipShape::new(
+        Path::rect(p.x0, p.y0, p.width(), p.height(), 0.0, 0.0),
+        Transform::IDENTITY,
+        FillRule::NonZero,
+    )]));
+    scene.push_layer(clip)?;
+    for g in &layout.series {
+        if crate::data::is_cancelled(cancel) {
+            return Err(ChartError::Cancelled);
+        }
+        series(scene, g, layout, &opts)?;
+    }
+    scene.pop_layer()?;
+
+    let (a, b) = layout.baseline;
+    let mut axis = Path::new();
+    axis.move_to(a);
+    axis.line_to(b);
+    stroke(scene, axis, theme.axis, StrokeStyle::new(theme.grid_width))?;
+
+    for entry in &layout.legend {
+        match &entry.icon {
+            Some(icon) => icon_at(scene, icon, entry.swatch, &opts)?,
+            None => {
+                let s = entry.swatch;
+                fill(
+                    scene,
+                    Path::rect(s.x0, s.y0, s.width(), s.height(), 2.0, 2.0),
+                    entry.color.into(),
+                )?;
+            }
+        }
+    }
+    for a in &layout.annotations {
+        match &a.icon {
+            Some(icon) => icon_at(
+                scene,
+                icon,
+                Rect::from_xywh(a.anchor.x - 8.0, a.anchor.y - 8.0, 16.0, 16.0),
+                &opts,
+            )?,
+            None => fill(scene, Path::circle(a.anchor.x, a.anchor.y, 3.0), theme.text.into())?,
+        }
+    }
+    if let (Some(doc), Some(_)) = (&layout.label_doc, outliner) {
+        scene.push_document(doc, Transform::IDENTITY, theme.text, &opts)?;
+    }
+    Ok(())
+}
+
+/// Draws one series.
+fn series(
+    scene: &mut VectorScene,
+    g: &SeriesGeometry,
+    layout: &ChartLayout,
+    opts: &RenderOptions<'_>,
+) -> Result<(), ChartError> {
+    let theme = &layout.theme;
+    let color = g.color.with_opacity(g.opacity);
+    match g.mark {
+        Mark::Line | Mark::Area => {
+            if g.mark == Mark::Area && g.points.len() >= 2 {
+                area(scene, g, layout.plot, theme.area_opacity)?;
+            }
+            if g.points.len() >= 2 {
+                let style = StrokeStyle::new(theme.line_width)
+                    .cap(LineCap::Round)
+                    .join(LineJoin::Round);
+                stroke(scene, polyline(&g.points), color, style)?;
+            } else if let [p] = g.points.as_slice() {
+                fill(scene, Path::circle(p.x, p.y, theme.point_radius), color.into())?;
+            }
+        }
+        Mark::Scatter => match &g.icon {
+            Some(icon) => {
+                let r = theme.point_radius * 2.0;
+                for p in &g.points {
+                    icon_at(scene, icon, Rect::from_xywh(p.x - r, p.y - r, 2.0 * r, 2.0 * r), opts)?;
+                }
+            }
+            None if !g.points.is_empty() => {
+                let mut path = Path::new();
+                for p in &g.points {
+                    path.extend(&Path::circle(p.x, p.y, theme.point_radius));
+                }
+                fill(scene, path, color.into())?;
+            }
+            None => {}
+        },
+        Mark::Bar => {
+            if !g.bars.is_empty() {
+                let mut path = Path::new();
+                for (r, &neg) in g.bars.iter().zip(&g.bar_negative) {
+                    rounded_bar(&mut path, r, theme.bar_radius, neg);
+                }
+                fill(scene, path, color.into())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The gradient-filled area under a line.
+fn area(scene: &mut VectorScene, g: &SeriesGeometry, plot: Rect, opacity: f32) -> Result<(), ChartError> {
+    let (Some(first), Some(last)) = (g.points.first(), g.points.last()) else {
+        return Ok(());
+    };
+    let mut path = polyline(&g.points);
+    path.line_to(Point::new(last.x, g.baseline));
+    path.line_to(Point::new(first.x, g.baseline));
+    path.close();
+    let top = g.points.iter().map(|p| p.y).fold(plot.y1, f32::min);
+    let c = g.color;
+    let stops: Arc<[GradientStop]> = Arc::from([
+        GradientStop::new(0.0, c.with_opacity(opacity)),
+        GradientStop::new(1.0, c.with_opacity(0.0)),
+    ]);
+    let mut gradient = LinearGradient::new(0.0, top, 0.0, g.baseline.max(top + 1.0), stops);
+    gradient.opacity = g.opacity;
+    fill(scene, path, Paint::LinearGradient(Box::new(gradient)))
+}
+
+/// A polyline through `points`.
+fn polyline(points: &[Point]) -> Path {
+    let mut path = Path::new();
+    for (i, &p) in points.iter().enumerate() {
+        if i == 0 {
+            path.move_to(p);
+        } else {
+            path.line_to(p);
+        }
+    }
+    path
+}
+
+/// Appends a bar with the end away from the baseline rounded (radius
+/// capped at half the bar's width and height).
+fn rounded_bar(path: &mut Path, r: &Rect, radius: f32, negative: bool) {
+    let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
+    // Cubic approximation of a quarter circle.
+    let k = rad * 0.552_284_8;
+    let (x0, x1, y0, y1) = (r.x0, r.x1, r.y0, r.y1);
+    if negative {
+        path.move_to(Point::new(x0, y0));
+        path.line_to(Point::new(x1, y0));
+        path.line_to(Point::new(x1, y1 - rad));
+        path.cubic_to(
+            Point::new(x1, y1 - rad + k),
+            Point::new(x1 - rad + k, y1),
+            Point::new(x1 - rad, y1),
+        );
+        path.line_to(Point::new(x0 + rad, y1));
+        path.cubic_to(
+            Point::new(x0 + rad - k, y1),
+            Point::new(x0, y1 - rad + k),
+            Point::new(x0, y1 - rad),
+        );
+    } else {
+        path.move_to(Point::new(x0, y1));
+        path.line_to(Point::new(x0, y0 + rad));
+        path.cubic_to(
+            Point::new(x0, y0 + rad - k),
+            Point::new(x0 + rad - k, y0),
+            Point::new(x0 + rad, y0),
+        );
+        path.line_to(Point::new(x1 - rad, y0));
+        path.cubic_to(
+            Point::new(x1 - rad + k, y0),
+            Point::new(x1, y0 + rad - k),
+            Point::new(x1, y0 + rad),
+        );
+        path.line_to(Point::new(x1, y1));
+    }
+    path.close();
+}
+
+/// Draws `icon` scaled to fit `bx`, centered.
+fn icon_at(scene: &mut VectorScene, icon: &SvgDocument, bx: Rect, opts: &RenderOptions<'_>) -> Result<(), ChartError> {
+    let (iw, ih) = icon.size();
+    let side = iw.max(ih);
+    if !side.is_finite() || side <= 0.0 {
+        return Ok(());
+    }
+    let s = (bx.width().min(bx.height()) / side).max(0.0);
+    let (ox, oy) = (
+        bx.x0 + (bx.width() - iw * s) / 2.0,
+        bx.y0 + (bx.height() - ih * s) / 2.0,
+    );
+    let t = Transform::translate(ox, oy) * Transform::scale(s, s);
+    scene.push_document(icon, t, Color::BLACK, opts)?;
+    Ok(())
+}
+
+/// Pushes an anti-aliased non-zero fill in device space.
+fn fill(scene: &mut VectorScene, path: Path, paint: Paint) -> Result<(), ChartError> {
+    scene.push_fill(FillCommand::new(path, Transform::IDENTITY, paint, FillRule::NonZero))?;
+    Ok(())
+}
+
+/// Pushes a solid stroke in device space.
+fn stroke(scene: &mut VectorScene, path: Path, color: Color, style: StrokeStyle) -> Result<(), ChartError> {
+    scene.push_stroke(StrokeCommand::new(path, Transform::IDENTITY, color.into(), style))?;
+    Ok(())
+}
+
+/// Legend swatch size, re-exported for hosts that draw their own legend.
+pub const LEGEND_SWATCH: f32 = SWATCH;
+
+/// Serializes `scene` as a standalone SVG document of at most `max_bytes`.
+///
+/// Fills, strokes, linear and radial gradients, layers with opacity and
+/// clips, and images (as PNG `data:` URIs) are written. Pattern paints,
+/// masks, filters, blend modes and nested clips are not: chart-flat never
+/// emits them, and an embedded icon that uses them is written without
+/// them.
+///
+/// # Errors
+///
+/// [`ChartError::LimitExceeded`] when the document would exceed
+/// `max_bytes`.
+pub fn to_svg(scene: &VectorScene, max_bytes: usize) -> Result<String, ChartError> {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#,
+        w = scene.width,
+        h = scene.height
+    );
+    let mut ids = 0usize;
+    let mut depth = 0usize;
+    for cmd in scene.commands() {
+        match cmd {
+            SceneCommand::Fill(f) => {
+                let paint = paint_attr(&mut out, &f.paint, &mut ids);
+                let _ = write!(
+                    out,
+                    r#"<path d="{}"{}"#,
+                    path_data(&f.path),
+                    transform_attr(&f.transform)
+                );
+                let _ = write!(out, r#" fill={paint}"#);
+                if f.rule == FillRule::EvenOdd {
+                    out.push_str(r#" fill-rule="evenodd""#);
+                }
+                out.push_str("/>");
+            }
+            SceneCommand::Stroke(s) => {
+                let paint = paint_attr(&mut out, &s.paint, &mut ids);
+                let _ = write!(
+                    out,
+                    r#"<path d="{}"{}"#,
+                    path_data(&s.path),
+                    transform_attr(&s.transform)
+                );
+                let st = &s.style;
+                let _ = write!(
+                    out,
+                    r#" fill="none" stroke={paint} stroke-width="{}" stroke-linecap="{}" stroke-linejoin="{}" stroke-miterlimit="{}""#,
+                    num(st.width),
+                    match st.cap {
+                        LineCap::Butt => "butt",
+                        LineCap::Round => "round",
+                        LineCap::Square => "square",
+                    },
+                    match st.join {
+                        LineJoin::Round => "round",
+                        LineJoin::Bevel => "bevel",
+                        _ => "miter",
+                    },
+                    num(st.miter_limit)
+                );
+                if !st.dash_array.is_empty() {
+                    let dashes: Vec<String> = st.dash_array.iter().map(|&d| num(d)).collect();
+                    let _ = write!(
+                        out,
+                        r#" stroke-dasharray="{}" stroke-dashoffset="{}""#,
+                        dashes.join(" "),
+                        num(st.dash_offset)
+                    );
+                }
+                out.push_str("/>");
+            }
+            SceneCommand::PushLayer(l) => {
+                depth += 1;
+                let clip = l.clip.as_ref().map(|c| {
+                    ids += 1;
+                    let id = format!("c{ids}");
+                    let _ = write!(out, r#"<clipPath id="{id}">"#);
+                    for shape in &c.shapes {
+                        let _ = write!(
+                            out,
+                            r#"<path d="{}"{}"#,
+                            path_data(&shape.path),
+                            transform_attr(&shape.transform)
+                        );
+                        if shape.rule == FillRule::EvenOdd {
+                            out.push_str(r#" clip-rule="evenodd""#);
+                        }
+                        out.push_str("/>");
+                    }
+                    out.push_str("</clipPath>");
+                    id
+                });
+                out.push_str("<g");
+                if l.opacity < 1.0 {
+                    let _ = write!(out, r#" opacity="{}""#, num(l.opacity.max(0.0)));
+                }
+                if let Some(id) = clip {
+                    let _ = write!(out, r#" clip-path="url(#{id})""#);
+                }
+                out.push('>');
+            }
+            SceneCommand::PopLayer => {
+                if depth > 0 {
+                    depth -= 1;
+                    out.push_str("</g>");
+                }
+            }
+            SceneCommand::Image(img) => {
+                let png = img.image.encode_png();
+                let _ = write!(
+                    out,
+                    r#"<image width="{}" height="{}"{} href="data:image/png;base64,{}"/>"#,
+                    img.image.width(),
+                    img.image.height(),
+                    transform_attr(&img.transform),
+                    base64(&png)
+                );
+            }
+            _ => {}
+        }
+        if out.len() > max_bytes {
+            return Err(ChartError::LimitExceeded {
+                what: "SVG bytes",
+                limit: max_bytes,
+            });
+        }
+    }
+    for _ in 0..depth {
+        out.push_str("</g>");
+    }
+    out.push_str("</svg>");
+    if out.len() > max_bytes {
+        return Err(ChartError::LimitExceeded {
+            what: "SVG bytes",
+            limit: max_bytes,
+        });
+    }
+    Ok(out)
+}
+
+/// Writes a gradient definition if needed and returns the quoted paint value.
+fn paint_attr(out: &mut String, paint: &Paint, ids: &mut usize) -> String {
+    match paint {
+        Paint::Solid(c) => color_attr(*c),
+        Paint::LinearGradient(g) => {
+            *ids += 1;
+            let _ = write!(
+                out,
+                r#"<defs><linearGradient id="g{ids}" gradientUnits="userSpaceOnUse" x1="{}" y1="{}" x2="{}" y2="{}"{}>"#,
+                num(g.x1),
+                num(g.y1),
+                num(g.x2),
+                num(g.y2),
+                gradient_transform(&g.transform)
+            );
+            stops(out, &g.stops, g.opacity);
+            out.push_str("</linearGradient></defs>");
+            format!(r#""url(#g{ids})""#)
+        }
+        Paint::RadialGradient(g) => {
+            *ids += 1;
+            let _ = write!(
+                out,
+                r#"<defs><radialGradient id="g{ids}" gradientUnits="userSpaceOnUse" cx="{}" cy="{}" r="{}" fx="{}" fy="{}" fr="{}"{}>"#,
+                num(g.cx),
+                num(g.cy),
+                num(g.r),
+                num(g.fx),
+                num(g.fy),
+                num(g.fr),
+                gradient_transform(&g.transform)
+            );
+            stops(out, &g.stops, g.opacity);
+            out.push_str("</radialGradient></defs>");
+            format!(r#""url(#g{ids})""#)
+        }
+        _ => r#""none""#.to_owned(),
+    }
+}
+
+/// Writes gradient stops with `opacity` folded in.
+fn stops(out: &mut String, stops: &[GradientStop], opacity: f32) {
+    let opacity = if opacity.is_finite() {
+        crate::num::clamp_f32(opacity, 0.0, 1.0)
+    } else {
+        1.0
+    };
+    for s in stops {
+        let c = s.color;
+        let _ = write!(
+            out,
+            r#"<stop offset="{}" stop-color="rgb({},{},{})" stop-opacity="{}"/>"#,
+            num(s.offset),
+            c.r,
+            c.g,
+            c.b,
+            num(f32::from(c.a) / 255.0 * opacity)
+        );
+    }
+}
+
+/// A quoted color value with an opacity attribute when translucent.
+fn color_attr(c: Color) -> String {
+    if c.a == 255 {
+        format!(r#""rgb({},{},{})""#, c.r, c.g, c.b)
+    } else {
+        format!(r#""rgba({},{},{},{})""#, c.r, c.g, c.b, num(f32::from(c.a) / 255.0))
+    }
+}
+
+/// ` transform="matrix(…)"`, or nothing for the identity.
+fn transform_attr(t: &Transform) -> String {
+    if t.is_identity() {
+        String::new()
+    } else {
+        format!(r#" transform="{}""#, matrix(t))
+    }
+}
+
+/// ` gradientTransform="matrix(…)"`, or nothing for the identity.
+fn gradient_transform(t: &Transform) -> String {
+    if t.is_identity() {
+        String::new()
+    } else {
+        format!(r#" gradientTransform="{}""#, matrix(t))
+    }
+}
+
+/// `matrix(a b c d e f)`.
+fn matrix(t: &Transform) -> String {
+    let f = |v: f64| num(crate::num::to_px(v));
+    format!(
+        "matrix({} {} {} {} {} {})",
+        f(t.a),
+        f(t.b),
+        f(t.c),
+        f(t.d),
+        f(t.e),
+        f(t.f)
+    )
+}
+
+/// SVG path data for `path`.
+fn path_data(path: &Path) -> String {
+    let mut d = String::with_capacity(path.segments().len() * 16);
+    let p = |pt: Point| format!("{} {}", num(pt.x), num(pt.y));
+    for seg in path.segments() {
+        if !d.is_empty() {
+            d.push(' ');
+        }
+        match *seg {
+            PathSegment::MoveTo(a) => {
+                d.push('M');
+                d.push_str(&p(a));
+            }
+            PathSegment::LineTo(a) => {
+                d.push('L');
+                d.push_str(&p(a));
+            }
+            PathSegment::QuadTo(a, b) => {
+                let _ = write!(d, "Q{} {}", p(a), p(b));
+            }
+            PathSegment::CubicTo(a, b, c) => {
+                let _ = write!(d, "C{} {} {}", p(a), p(b), p(c));
+            }
+            PathSegment::Close => d.push('Z'),
+        }
+    }
+    d
+}
+
+/// Standard base64 with padding.
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let sym = |i: u32| char::from(T.get((i & 63) as usize).copied().unwrap_or(b'A'));
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = |i: usize| u32::from(chunk.get(i).copied().unwrap_or(0));
+        let n = (b(0) << 16) | (b(1) << 8) | b(2);
+        out.push(sym(n >> 18));
+        out.push(sym(n >> 12));
+        out.push(if chunk.len() > 1 { sym(n >> 6) } else { '=' });
+        out.push(if chunk.len() > 2 { sym(n) } else { '=' });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_rfc4648() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn rounded_bar_caps_radius() {
+        let mut p = Path::new();
+        rounded_bar(&mut p, &Rect::from_xywh(0.0, 0.0, 4.0, 100.0), 50.0, false);
+        let b = p.bounds().unwrap();
+        assert_eq!((b.x0, b.x1, b.y0, b.y1), (0.0, 4.0, 0.0, 100.0));
+    }
+
+    #[test]
+    fn svg_output_is_bounded() {
+        let mut scene = VectorScene::new(10, 10, Vec::new());
+        scene
+            .push_fill(FillCommand::new(
+                Path::rect(0.0, 0.0, 5.0, 5.0, 0.0, 0.0),
+                Transform::IDENTITY,
+                Color::BLACK.into(),
+                FillRule::NonZero,
+            ))
+            .unwrap();
+        assert!(to_svg(&scene, 1 << 20).unwrap().contains("<path"));
+        assert!(matches!(to_svg(&scene, 10), Err(ChartError::LimitExceeded { .. })));
+    }
+}

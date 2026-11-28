@@ -1,0 +1,129 @@
+# Architecture
+
+```text
+Chart ──► 1. data ──► 2. scale ──► 3. layout ──► 4. anim ──► 5. scene ──► VectorScene ──► Pixmap / PNG, GPU, SVG
+          sanitize,    domains,     margins,      ChartState   commands,
+          LTTB         ticks        labels,       tweening     text doc,
+                                    legend, hits               serializer
+```
+
+A `Chart` is plain data (series, axes, theme, limits). Laying it out is a
+pure function of that data, cached in the chart until a builder method
+changes it. Emission writes the layout into a `VectorScene` the host owns.
+Every stage is bounded by `ChartLimits` or a module constant, and the
+stages that loop over points poll the chart's cancel flag.
+
+## 1. Data ingestion and sanitization (`src/data.rs`)
+
+* A `Series` stores its values as given; construction never fails.
+* `sanitize` reads at most `max_points_per_series` pairs (bars:
+  `max_categories`), truncates mismatched x / y vectors to the shorter
+  one, and drops every pair with a non-finite x or y. A `SanitizeReport`
+  counts what was removed, so hosts can surface it.
+* Each `DataPoint` keeps its original index; hit results refer to the
+  caller's vectors after filtering and downsampling.
+* Line, area and scatter series longer than `max_render_points` are
+  reduced with Largest-Triangle-Three-Buckets (linear time, keeps the
+  first, last and visually dominant points). Bars are never downsampled:
+  every bar is drawn, so they are capped instead.
+* Averages are computed with pre-divided terms so `f64::MAX` inputs cannot
+  overflow.
+
+## 2. Scales and ticks (`src/scale.rs`)
+
+* `Scale::new` repairs any domain: non-finite bounds, inverted bounds,
+  zero spans and magnitudes past `MAX_DOMAIN` (1e300) are fixed before
+  mapping, so `max - min` is always finite and non-zero.
+* `Scale::map` pins pixel positions to ±1e6, the coordinate limit for
+  everything chart-flat emits. Log scales return `None` for values ≤ 0.
+* Powers of ten come from Rust's correctly rounded float parser
+  (`num::pow10`, and `num::floor_log10` corrected against it) rather than
+  `powf` / `log10`, whose results can differ in the last bit between
+  platforms; Miri's float model
+  exposed the difference as `20.000000000000007` ticks.
+* Linear ticks use Heckbert's nice numbers (1, 2, 5 × 10ⁿ). The y domain
+  is expanded to whole steps, the simple case of Wilkinson's extended
+  labeling. Tick loops are capped at `max_ticks` and stop when adding the
+  step no longer changes the value (huge magnitude, tiny span).
+* Log ticks fall on decades, thinned to `max_ticks`. Time ticks use a table
+  of calendar steps (seconds to years) and format dates in UTC with a
+  civil-from-days conversion: no clock, time zone or locale is read.
+  Categorical scales place one band per category; bar charts select them
+  automatically.
+
+## 3. Layout and collision solving (`src/layout.rs`)
+
+* **Text measurement.** svg-flat's `TextRequest` has no public
+  constructor, so chart-flat does not call `GlyphOutliner::outline`
+  directly. It measures a label by flattening a one-`<text>` SVG document
+  through `RenderOptions::glyph_outliner` and taking the ink bounds of the
+  resulting fills (`SceneCommand::device_bounds`). Widths are cached per
+  layout. Without an outliner a fixed per-character estimate is used.
+  Line height is always 1.2 em, so margins depend only on widths.
+* **Margins.** Top: padding, title, legend rows. Left: the widest y tick
+  label and the y title. Bottom: x labels at their final rotation and the
+  x title. Right: padding or half the last unrotated x label. Y tick
+  values depend only on the domain, so the layout is one deterministic
+  pass with no iteration to a fixed point.
+* **X label collisions.** For stride 1, 2, … the solver tries 0°, −45°,
+  −90° and keeps the first that fits. Rotated labels are parallel, so two
+  labels `d` pixels apart do not overlap when `d · sin θ ≥ line height +
+  gap`. Labels longer than the bottom margin cap (35% of the canvas
+  height) are shortened with an ellipsis.
+* **Legend.** Entries flow left to right under the title and wrap, up to
+  `MAX_LEGEND_ROWS` rows. A series icon replaces its swatch.
+* **Mark geometry.** Points are mapped through both scales; bars are
+  placed in category bands (grouped slots or stacked accumulators, with
+  separate positive and negative stacks). When a `ChartState` is drawn, its
+  values replace the data values but the scales are still built from the
+  data, so axes stay still during transitions.
+* **Hit index.** Every mark is registered in a uniform grid of at most
+  64 × 64 cells over the plot (`src/hit.rs`). Queries visit the cells
+  within the hit radius; ties go to the lowest series, then point index.
+  Past `MAX_ENTRIES` entries the index answers by linear scan.
+* **Labels for drawing.** With an outliner, all placed labels go into one
+  SVG document (escaped, control characters removed), parsed once per
+  layout and pushed into the scene each frame.
+
+## 4. Animation and state interpolation (`src/anim.rs`)
+
+* `ChartState` holds one value per drawn point and one opacity per series.
+  `Chart::state()` is the target; `with_baseline` builds the usual entry
+  start.
+* `AnimationState::advance(dt)` interpolates into a snapshot it owns,
+  reusing its buffers: in steady state a frame allocates nothing in the
+  animation itself.
+* Easing: linear, cubic in / out / in-out, and a damped spring (closed-form
+  step response, corrected to land exactly on 1 at the end). Outputs are
+  finite and clamped to −1..=2; non-finite frame times are ignored.
+* `retarget` starts a new transition from the current values, for data
+  that changes mid-animation.
+
+## 5. Scene emission and output (`src/scene.rs`)
+
+* `Chart::render_into(&mut VectorScene)` clears the scene (svg-flat keeps
+  its capacity within `retained_commands`) and refills it: background,
+  one stroke for all gridlines, a clip layer around the marks, the axis,
+  legend swatches or icons, annotations, and the label document via
+  `VectorScene::push_document`.
+* Marks: an area is a fill with a vertical `LinearGradient` fading to the
+  baseline, then a round-joined stroke; each bar series is one fill of
+  rounded-end bars; each scatter series is one fill of circles, or one
+  `push_document` per point for icon markers (up to `MAX_ICON_MARKERS`).
+* CPU output: `Rasterizer::render_into` with a reused `Pixmap`
+  (`Chart::render_pixmap_into`), then `Pixmap::encode_png`. GPU hosts walk
+  `VectorScene::commands()` and can key caches by `PathId` / `GradientId`
+  for shared geometry (svg-flat's icon documents keep stable ids;
+  chart-flat's own marks are rebuilt each layout).
+* SVG output: `scene::to_svg` serializes the same commands (paths,
+  gradients, layers with opacity and clips, PNG images), bounded by
+  `max_svg_bytes`.
+
+## Proposed svg-flat additions
+
+Recorded here rather than worked around:
+
+* A public `TextRequest` constructor, so labels can be measured and
+  outlined without a document round trip.
+* A way to keep a document's built commands between frames
+  (`push_document` rebuilds them on every call).

@@ -1,0 +1,57 @@
+[package]
+name = "chart-flat"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Renderer-agnostic, 100% safe Rust charts built on svg-flat: statistical layout, animation and hit testing with PNG and SVG export."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/torocruzand/chart-flat"
+documentation = "https://docs.rs/chart-flat"
+readme = "README.md"
+keywords = ["chart", "plot", "visualization", "svg", "graphics"]
+categories = ["visualization", "graphics", "rendering"]
+include = ["/src/", "/tests/", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
+
+[dependencies]
+# The only runtime dependency. Adding another one needs maintainer approval
+# (see AGENTS.md).
+svg-flat = "0.1"
+
+[dev-dependencies]
+# Intentionally empty.
+
+[profile.test]
+opt-level = 2
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+missing_debug_implementations = "warn"
+unused_must_use = "deny"
+unused_qualifications = "warn"
+trivial_casts = "warn"
+
+[lints.clippy]
+# Robustness: library code must never panic on data.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "warn"
+# Hygiene.
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "warn"
+mem_forget = "deny"
+large_stack_arrays = "warn"
+large_types_passed_by_value = "warn"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+semicolon_if_nothing_returned = "warn"
+manual_let_else = "warn"
+# API: a pure function whose result is dropped is a bug at the call site.
+must_use_candidate = "warn"
+return_self_not_must_use = "warn"
+missing_errors_doc = "warn"
