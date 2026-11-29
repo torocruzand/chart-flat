@@ -89,16 +89,45 @@ pub(crate) fn layout_pie(
     theme: Theme,
     text: &mut TextEngine<'_>,
 ) -> Result<ChartLayout, ChartError> {
+    // The frame (legend, radius, center, label sides) always comes from
+    // the data, so an animation frame never resizes or moves the pie: only
+    // the slices and their labels move.
     let legend = chart.legend == LegendMode::Show;
-    let (layout, unnamed) = pie_pass(chart, pie, clean, reports.clone(), state, theme.clone(), text, legend)?;
-    if unnamed && chart.legend == LegendMode::Auto {
-        return Ok(pie_pass(chart, pie, clean, reports, state, theme, text, true)?.0);
+    let (mut data, unnamed, mut sides) = pie_pass(
+        chart,
+        pie,
+        clean,
+        reports.clone(),
+        None,
+        theme.clone(),
+        text,
+        legend,
+        None,
+    )?;
+    let with_legend = legend || (unnamed && chart.legend == LegendMode::Auto);
+    if with_legend != legend {
+        (data, _, sides) = pie_pass(
+            chart,
+            pie,
+            clean,
+            reports.clone(),
+            None,
+            theme.clone(),
+            text,
+            true,
+            None,
+        )?;
     }
-    Ok(layout)
+    match state {
+        None => Ok(data),
+        Some(_) => Ok(pie_pass(chart, pie, clean, reports, state, theme, text, with_legend, Some(sides))?.0),
+    }
 }
 
 /// One layout of the pie, with or without a legend; also returns whether
-/// a slice that should be named got no outside label.
+/// a slice that should be named got no outside label, and which sides
+/// (right, left) have room for outside labels. `fixed_sides` reuses the
+/// sides of the data's layout for an animation frame.
 #[expect(clippy::too_many_arguments, reason = "a private stage of the pie layout")]
 #[expect(clippy::too_many_lines, reason = "one linear pass over the slices")]
 fn pie_pass(
@@ -110,7 +139,8 @@ fn pie_pass(
     theme: Theme,
     text: &mut TextEngine<'_>,
     with_legend: bool,
-) -> Result<(ChartLayout, bool), ChartError> {
+    fixed_sides: Option<[bool; 2]>,
+) -> Result<(ChartLayout, bool, [bool; 2]), ChartError> {
     let (width, height) = (chart.width, chart.height);
     let (w, h) = (width as f32, height as f32);
     let empty = CleanSeries::default();
@@ -215,7 +245,9 @@ fn pie_pass(
         .iter()
         .zip(&names)
         .map(|(s, name)| {
-            (s.fraction >= MIN_LABEL_FRACTION && s.end > s.start).then(|| {
+            // From the data's share, so the room for labels (and the
+            // radius) does not change while slices animate.
+            (s.fraction >= MIN_LABEL_FRACTION).then(|| {
                 let pct = percent(s.fraction);
                 let pct_w = text.width(&pct, in_size, 600);
                 let full = format!("{name} {pct}");
@@ -260,6 +292,7 @@ fn pie_pass(
             }
         }
     }
+    let sides = fixed_sides.unwrap_or(sides);
     let room = |on: bool| if on { h_room } else { 0.0 };
     let [right_side, left_side] = sides;
     let (left, right) = (room(left_side), room(right_side));
@@ -280,7 +313,10 @@ fn pie_pass(
     let mut unnamed = false;
     let mut outside: [Vec<Outside>; 2] = [Vec::new(), Vec::new()];
     for (k, (s, t)) in slices.iter_mut().zip(texts).enumerate() {
-        let Some(t) = t else { continue };
+        // A slice not drawn yet (an animation at its start) has no label.
+        let Some(t) = t.filter(|_| s.end > s.start) else {
+            continue;
+        };
         let mid = (s.start + s.end) / 2.0;
         let (sin, cos) = mid.sin_cos();
         let inside = fits(outer, s, t.pct_w);
@@ -307,7 +343,13 @@ fn pie_pass(
             continue;
         }
         let (text, width) = if inside { (t.name, t.name_w) } else { (t.full, t.full_w) };
-        if let Some(list) = outside.get_mut(usize::from(cos < 0.0)) {
+        let side = usize::from(cos < 0.0);
+        // An animated slice can swing to a side the data left no room on.
+        if !sides.get(side).copied().unwrap_or(false) {
+            unnamed = true;
+            continue;
+        }
+        if let Some(list) = outside.get_mut(side) {
             list.push(Outside {
                 slice: k,
                 mid,
@@ -481,7 +523,7 @@ fn pie_pass(
         theme,
         hit,
     };
-    Ok((layout, unnamed))
+    Ok((layout, unnamed, sides))
 }
 
 /// The label texts of one slice and their widths.

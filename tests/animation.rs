@@ -452,3 +452,46 @@ fn hostile_states_never_break_geometry() {
     assert!(out.marker_scale.iter().flatten().all(|m| (0.0..=2.0).contains(m)));
     assert!((0.0..=1.0).contains(&out.reveal));
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "renders many frames; too slow under Miri")]
+fn pie_frame_stays_put_while_slices_move() {
+    // Early in the sweep only right-hand slices are drawn; the pie must not
+    // grow into the room the left-hand labels need, and no legend may
+    // appear mid-animation.
+    let old = Chart::new(360, 240)
+        .categories(["Video", "Images", "Docs", "Code", "Logs"])
+        .series(Series::pie("p", vec![5.0, 5.0, 10.0, 30.0, 50.0]));
+    let new = Chart::new(360, 240)
+        .categories(["Video", "Images", "Docs", "Code", "Logs"])
+        .series(Series::pie("p", vec![46.0, 27.0, 14.0, 9.0, 4.0]));
+    let to = new.state().unwrap();
+    let data = new.layout().unwrap();
+    let frame = data.pie.as_ref().unwrap();
+    for from in [
+        new.entry_state().unwrap(),
+        to.with_reveal(0.0),
+        new.transition_from(&old).unwrap(),
+    ] {
+        for t in STEPS {
+            let s = frame_at(&from, &to, t);
+            let l = new.layout_with_state(&s).unwrap();
+            let pie = l.pie.as_ref().unwrap();
+            assert_eq!(
+                (pie.center, pie.outer, pie.inner),
+                (frame.center, frame.outer, frame.inner),
+                "t {t}"
+            );
+            assert_eq!(l.legend.len(), data.legend.len(), "t {t}");
+            // Labels never leave the canvas.
+            for label in &l.labels {
+                assert!(label.bounds.x0 >= -0.5 && label.bounds.x1 <= 360.5, "t {t}: {label:?}");
+            }
+        }
+    }
+}
+
+/// [`frame`] with the default easing.
+fn frame_at(from: &ChartState, to: &ChartState, t: f32) -> ChartState {
+    frame(from, to, Easing::CubicInOut, t)
+}
