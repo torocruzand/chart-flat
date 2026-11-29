@@ -5,11 +5,11 @@
 //! geometry of every mark and the hit-test index. Invariants:
 //!
 //! * **Text is measured, not guessed, when a font is available.** With a
-//!   host [`GlyphOutliner`], label widths come from flattening the label
-//!   through svg-flat (`<text>` in a small document, rendered with
-//!   [`RenderOptions::glyph_outliner`]) and taking the ink bounds. Without
-//!   one, a fixed per-character estimate ([`estimate_width`]) is used; it
-//!   is deterministic, so layouts are identical on every host.
+//!   host [`GlyphOutliner`], label widths are the ink bounds of the label
+//!   laid out by svg-flat ([`TextRequest::layout`], the same layout as a
+//!   `<text>` element, with no document built or parsed). Without one, a
+//!   fixed per-character estimate ([`estimate_width`]) is used; it is
+//!   deterministic, so layouts are identical on every host.
 //! * **Line height is font-independent.** Label heights are
 //!   `1.2 × font size` whatever the font, so margins depend only on widths.
 //! * **Margins come from content.** The left margin fits the widest y tick
@@ -46,10 +46,9 @@
 //! [`ChartLimits::max_label_chars`]: crate::ChartLimits::max_label_chars
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::sync::Arc;
 
-use svg_flat::{Color, GlyphOutliner, Point, Rect, RenderOptions, SvgDocument};
+use svg_flat::{Color, GlyphOutliner, Point, Rect, SvgDocument, TextAnchor, TextRequest};
 
 use crate::anim::ChartState;
 use crate::data::{self, CleanSeries, Mark, SanitizeReport};
@@ -385,7 +384,6 @@ pub struct ChartLayout {
     /// The theme the layout was computed with (sanitized).
     pub theme: Theme,
     pub(crate) hit: HitIndex,
-    pub(crate) label_doc: Option<Arc<SvgDocument>>,
 }
 
 impl ChartLayout {
@@ -463,49 +461,29 @@ impl<'a> TextEngine<'a> {
     }
 }
 
-/// Ink extent (from the origin to the right edge) of `text` drawn by
+/// Ink extent (from the origin to the right edge) of `text` laid out by
 /// svg-flat through `outliner`; `None` when nothing was drawn.
 fn measure_with(outliner: &dyn GlyphOutliner, family: &str, text: &str, size: f32, weight: u16) -> Option<f32> {
     if text.trim().is_empty() {
         return Some(estimate_width(text, size));
     }
-    let w = (estimate_width(text, size) * 3.0 + size * 2.0).min(16_384.0).ceil();
-    let h = (size * 3.0).min(4096.0).ceil();
-    let mut svg = String::with_capacity(text.len() + 256);
-    let _ = write!(
-        svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><text x="0" y="{size}" font-family="{}" font-size="{size}" font-weight="{weight}">"#,
-        escape(family)
-    );
-    svg.push_str(&escape(text));
-    svg.push_str("</text></svg>");
-    let doc = SvgDocument::parse(&svg).ok()?;
-    let opts = RenderOptions::default().glyph_outliner(Some(outliner));
-    let scene = doc.flatten_with_options(w as u32, h as u32, Color::BLACK, &opts);
-    let right = scene
-        .commands()
-        .iter()
-        .filter_map(svg_flat::SceneCommand::device_bounds)
-        .map(|r| r.x1)
-        .fold(None, |acc: Option<f32>, x| Some(acc.map_or(x, |a| a.max(x))))?;
+    let line = TextRequest::new(text, family, size)
+        .weight(weight)
+        .layout(outliner, TextAnchor::Start)
+        .ok()?;
+    let right = line.path.bounds()?.x1;
     right.is_finite().then_some(right.max(0.0))
 }
 
-/// XML-escapes `s` and replaces characters XML 1.0 does not allow.
-pub(crate) fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            c if (c < ' ' && c != '\t') || c == '\u{FFFE}' || c == '\u{FFFF}' => out.push(' '),
-            c => out.push(c),
+impl Anchor {
+    /// The matching svg-flat anchor.
+    pub(crate) fn text_anchor(self) -> TextAnchor {
+        match self {
+            Anchor::Start => TextAnchor::Start,
+            Anchor::Middle => TextAnchor::Middle,
+            Anchor::End => TextAnchor::End,
         }
     }
-    out
 }
 
 /// The first `max` characters of `s`.
@@ -875,7 +853,6 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         });
     }
 
-    let label_doc = label_doc(outliner, &labels, width, height, &theme)?;
     Ok(ChartLayout {
         width,
         height,
@@ -897,21 +874,6 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         reports,
         theme,
         hit,
-        label_doc,
-    })
-}
-
-/// The shared label document, when there is an outliner to draw it.
-pub(crate) fn label_doc(
-    outliner: Option<&dyn GlyphOutliner>,
-    labels: &[PlacedLabel],
-    width: u32,
-    height: u32,
-    theme: &Theme,
-) -> Result<Option<Arc<SvgDocument>>, ChartError> {
-    Ok(match outliner {
-        Some(_) if !labels.is_empty() => Some(Arc::new(label_document(labels, width, height, &theme.font_family)?)),
-        _ => None,
     })
 }
 
@@ -1686,46 +1648,6 @@ pub fn bubble_radius(size: f64, max_size: f64, theme: &Theme) -> f32 {
     clamp_f32(hi * t.sqrt(), lo, hi)
 }
 
-/// One SVG document holding every label, drawn through the host outliner.
-fn label_document(labels: &[PlacedLabel], width: u32, height: u32, family: &str) -> Result<SvgDocument, ChartError> {
-    let mut svg = String::with_capacity(256 + labels.len() * 128);
-    let _ = write!(
-        svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" font-family="{}">"#,
-        escape(family)
-    );
-    for l in labels {
-        let c = l.color;
-        let _ = write!(
-            svg,
-            r#"<text x="{}" y="{}" font-size="{}" font-weight="{}" text-anchor="{}" fill="rgb({},{},{})" fill-opacity="{}""#,
-            num(l.x),
-            num(l.y),
-            num(l.size),
-            l.weight,
-            l.anchor.keyword(),
-            c.r,
-            c.g,
-            c.b,
-            num(f32::from(c.a) / 255.0)
-        );
-        if l.rotation != 0.0 {
-            let _ = write!(
-                svg,
-                r#" transform="rotate({} {} {})""#,
-                num(l.rotation),
-                num(l.x),
-                num(l.y)
-            );
-        }
-        svg.push('>');
-        svg.push_str(&escape(&l.text));
-        svg.push_str("</text>");
-    }
-    svg.push_str("</svg>");
-    Ok(SvgDocument::parse(&svg)?)
-}
-
 /// Formats a finite coordinate compactly (non-finite gives `0`).
 pub(crate) fn num(v: f32) -> String {
     if !v.is_finite() {
@@ -1755,11 +1677,6 @@ mod tests {
         assert_eq!(solve_rotation(1.0, 80.0, 13.0, 8.0, 500), (0.0, 88));
         assert_eq!(solve_rotation(0.5, 80.0, 13.0, 8.0, 5000), (0.0, 176));
         assert_eq!(solve_rotation(f32::NAN, 80.0, 13.0, 8.0, 10), (0.0, 1));
-    }
-
-    #[test]
-    fn escape_handles_markup_and_controls() {
-        assert_eq!(escape("<a&\u{1}>"), "&lt;a&amp; &gt;");
     }
 
     #[test]

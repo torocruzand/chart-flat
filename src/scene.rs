@@ -12,9 +12,10 @@
 //! * **Few, cacheable commands.** Gridlines are one stroke and each bar
 //!   series one fill. Scatter points and bubbles get one surface ring and
 //!   one fill each, so overlapping marks stay apart (scatter series past
-//!   [`MAX_RINGED_MARKERS`] points batch their rings). Text is one document
-//!   pushed with [`VectorScene::push_document`]. The scene is cleared and
-//!   refilled in place, so a host redrawing every frame reuses its memory.
+//!   [`MAX_RINGED_MARKERS`] points batch their rings). Each label is
+//!   pushed with [`VectorScene::push_text`] (one fill per shaped run), with
+//!   no SVG document built or parsed. The scene is cleared and refilled in
+//!   place, so a host redrawing every frame reuses its memory.
 //! * **Marks are clipped to the plot.** Series are drawn inside a layer
 //!   clipped to the plot rectangle, so data pinned to the coordinate limit
 //!   never spills over labels.
@@ -40,7 +41,7 @@ use std::sync::atomic::AtomicBool;
 use svg_flat::{
     ClipPath, ClipShape, Color, FillCommand, FillRule, GlyphOutliner, GradientStop, LayerCommand, LineCap, LineJoin,
     LinearGradient, Paint, Path, PathSegment, Point, Rect, RenderOptions, SceneCommand, StrokeCommand, StrokeStyle,
-    SvgDocument, Transform, VectorScene,
+    SvgDocument, TextRequest, Transform, VectorScene,
 };
 
 use crate::ChartError;
@@ -148,8 +149,37 @@ pub(crate) fn emit(
             None => fill(scene, Path::circle(a.anchor.x, a.anchor.y, 3.0), theme.text.into())?,
         }
     }
-    if let (Some(doc), Some(_)) = (&layout.label_doc, outliner) {
-        scene.push_document(doc, Transform::IDENTITY, theme.text, &opts)?;
+    if let Some(outliner) = outliner {
+        labels(scene, layout, outliner, cancel)?;
+    }
+    Ok(())
+}
+
+/// Draws every placed label through the host outliner, each with
+/// [`VectorScene::push_text`]: the fills a `<text>` element at the label's
+/// anchor would emit, without building or parsing a document.
+fn labels(
+    scene: &mut VectorScene,
+    layout: &ChartLayout,
+    outliner: &dyn GlyphOutliner,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), ChartError> {
+    let family = layout.theme.font_family.as_str();
+    for l in &layout.labels {
+        if crate::data::is_cancelled(cancel) {
+            return Err(ChartError::Cancelled);
+        }
+        // The layout places labels at finite points; skip anything else
+        // rather than draw it at a NaN transform.
+        if !(l.x.is_finite() && l.y.is_finite()) {
+            continue;
+        }
+        let mut at = Transform::translate(l.x, l.y);
+        if l.rotation != 0.0 && l.rotation.is_finite() {
+            at = at * Transform::rotate(l.rotation);
+        }
+        let request = TextRequest::new(&l.text, family, l.size).weight(l.weight);
+        scene.push_text(outliner, &request, l.anchor.text_anchor(), at, l.color.into())?;
     }
     Ok(())
 }

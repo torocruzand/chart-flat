@@ -65,12 +65,12 @@ stages that loop over points poll the chart's cancel flag.
 
 ## 3. Layout and collision solving (`src/layout.rs`)
 
-* **Text measurement.** svg-flat's `TextRequest` has no public
-  constructor, so chart-flat does not call `GlyphOutliner::outline`
-  directly. It measures a label by flattening a one-`<text>` SVG document
-  through `RenderOptions::glyph_outliner` and taking the ink bounds of the
-  resulting fills (`SceneCommand::device_bounds`). Widths are cached per
-  layout. Without an outliner a fixed per-character estimate is used.
+* **Text measurement.** A label is laid out with svg-flat's
+  `TextRequest::new(..).weight(..).layout(outliner, TextAnchor::Start)`,
+  the same layout a `<text>` element gets, and its width is the right edge
+  of the outline's ink bounds. No document is built or parsed. Widths are
+  cached per layout. Without an outliner a fixed per-character estimate is
+  used.
   Line height is always 1.2 em, so margins depend only on widths.
 * **Margins.** Top: padding, title, legend rows. Left: the widest y tick
   label and the y title. Bottom: x labels at their final rotation and the
@@ -122,9 +122,9 @@ stages that loop over points poll the chart's cancel flag.
   rectangle, circle (bubbles) or annular sector (slices, in polar
   coordinates); ties go to the lowest series, then point index.
   Past `MAX_ENTRIES` entries the index answers by linear scan.
-* **Labels for drawing.** With an outliner, all placed labels go into one
-  SVG document (escaped, control characters removed), parsed once per
-  layout and pushed into the scene each frame.
+* **Labels for drawing.** The layout keeps each placed label's text,
+  anchor point, size, weight, rotation, anchor and color; the emitter
+  draws them directly (stage 5).
 
 ## 4. Animation and state interpolation (`src/anim.rs`)
 
@@ -145,8 +145,9 @@ stages that loop over points poll the chart's cancel flag.
 * `Chart::render_into(&mut VectorScene)` clears the scene (svg-flat keeps
   its capacity within `retained_commands`) and refills it: background,
   one stroke for all gridlines, a clip layer around the marks, the axis,
-  legend swatches or icons, annotations, and the label document via
-  `VectorScene::push_document`.
+  legend swatches or icons, annotations, and every label via
+  `VectorScene::push_text` (translated to its anchor point and rotated
+  about it; one fill per shaped run).
 * Gaps: a line with breaks is one stroke with one subpath per run, its
   area one fill with each run closed to the baseline; single-point runs
   become dots.
@@ -173,7 +174,5 @@ stages that loop over points poll the chart's cancel flag.
 
 Recorded here rather than worked around:
 
-* A public `TextRequest` constructor, so labels can be measured and
-  outlined without a document round trip.
 * A way to keep a document's built commands between frames
   (`push_document` rebuilds them on every call).

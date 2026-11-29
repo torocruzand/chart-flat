@@ -42,7 +42,7 @@ use crate::data::{CleanSeries, SanitizeReport};
 use crate::hit::{HitIndex, HitItem, HitShape};
 use crate::layout::{
     ASCENT, Anchor, ChartLayout, LINE_HEIGHT, LegendItem, PieGeometry, SliceGeometry, SwatchShape, TextEngine, label,
-    label_doc, legend_block, title_label, truncate_chars,
+    legend_block, title_label, truncate_chars,
 };
 use crate::num::clamp_f32;
 use crate::scale::{Scale, ScaleKind};
@@ -445,7 +445,6 @@ fn pie_pass(
         slices,
         center_labels,
     };
-    let label_doc = label_doc(chart.outliner_ref(), &labels, width, height, &theme)?;
     let x_scale = Scale::new(ScaleKind::Linear, (0.0, 1.0), (f64::from(plot.x0), f64::from(plot.x1)));
     let y_scale = Scale::new(ScaleKind::Linear, (0.0, 1.0), (f64::from(plot.y1), f64::from(plot.y0)));
     let base = Point::new(plot.x0, plot.y1);
@@ -470,7 +469,6 @@ fn pie_pass(
         reports,
         theme,
         hit,
-        label_doc,
     };
     Ok((layout, unnamed))
 }

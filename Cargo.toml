@@ -15,7 +15,11 @@ include = ["/src/", "/tests/", "/examples/", "/Cargo.toml", "/README.md", "/CHAN
 [dependencies]
 # The only runtime dependency. Adding another one needs maintainer approval
 # (see AGENTS.md).
-svg-flat = "0.1"
+#
+# Pinned to the svg-flat `main` commit that merged its direct text API
+# (svg-flat#25, PR #26) until that API ships on crates.io. Switch back to a
+# crates.io version requirement before chart-flat is released.
+svg-flat = { git = "https://github.com/torocruzand/svg-flat", rev = "ef28e98d41d1dd590f5453ef3596a7482e9a3025" }
 
 [dev-dependencies]
 # Intentionally empty.
