@@ -77,6 +77,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     rescaled so the pie stays a full circle.
   - `Easing::QuartOut` (Chart.js's `easeOutQuart`) and
     `ChartState::from_values`.
+- Keyframe goldens (`tests/golden/keyframes/`): line and area, stacked
+  bars, bubbles and donut at progress 0, 0.25, 0.5, 0.75 and 1, the last
+  frame checked equal to the static chart.
+- `animation_showcase` example: frame strips of every chart type's entry
+  and update animations; `animated_transition` now morphs into a longer
+  dataset with `Chart::transition_from` and writes frame strips.
 
 ### Changed
 
@@ -112,6 +118,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The plot no longer changes width while direct end-value labels animate
   (the label room came from the frame's value text, so every x position
   moved during a transition).
+- A pie or donut no longer changes radius, moves, or gains a legend
+  while it sweeps or morphs: its frame comes from the data, and only the
+  slices and their labels move.
 - A stacked segment of zero height (a bar growing from 0, or a value
   morphing through 0) no longer takes the rounded cap from the visible
   segment below it.

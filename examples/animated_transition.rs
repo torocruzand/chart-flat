@@ -1,50 +1,61 @@
-//! A frame loop: the chart animates from one dataset to another at 120 FPS
+//! A frame loop: an area chart morphs into a longer dataset at 120 FPS
 //! with `render_state_into`, reusing one scene, one rasterizer and one
-//! pixmap for every frame, then a donut sweeps open.
+//! pixmap for every frame; then a donut sweeps open at 60 FPS.
 //!
 //! ```sh
 //! cargo run --release --example animated_transition -- [output directory]
 //! ```
+//!
+//! Writes a frame strip of each transition (progress 0, 0.25, 0.5, 0.75
+//! and 1) and the final frame of the morph.
 
 #![expect(clippy::print_stdout, reason = "the example reports timings and files")]
 
 #[path = "../tests/support/vector_font.rs"]
 mod vector_font;
 
+#[path = "support/frames.rs"]
+#[expect(dead_code, reason = "this example uses some of the shared helpers")]
+mod frames;
+
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use chart_flat::svg_flat::{Pixmap, RasterOptions, Rasterizer, VectorScene};
 use chart_flat::{AnimationState, Chart, ChartState, Easing, Series};
+use frames::{Frames, strip};
 
-/// Plays `anim` on `chart` at `fps`, rendering every frame into reused
-/// buffers; returns the number of frames and writes the middle frame.
-fn play(chart: &Chart, mut anim: AnimationState, fps: f32, middle: &std::path::Path) -> Result<usize, Box<dyn Error>> {
-    let mut scene = VectorScene::default();
-    let mut rasterizer = Rasterizer::new();
-    let mut pixmap = Pixmap::empty();
-    let mut frames = 0;
-    let mut wrote = false;
+/// Plays `from → chart.state()` on `chart` at `fps` with `easing`,
+/// rendering every frame into reused buffers, and writes the transition's
+/// frame strip to `strip_path`. Returns the number of frames played.
+fn play(
+    chart: &Chart,
+    from: &ChartState,
+    duration: f32,
+    easing: Easing,
+    fps: f32,
+    strip_path: &Path,
+) -> Result<usize, Box<dyn Error>> {
+    let to = chart.state()?;
+    let mut frames = Frames::new();
+    let mut anim = AnimationState::new(from.clone(), to.clone(), duration, easing);
+    let mut count = 0;
     let start = Instant::now();
     loop {
         let running = anim.advance(1.0 / fps);
         // Layout, emission and rasterization; the buffers keep their memory.
-        chart.render_state_into(anim.state(), &mut scene)?;
-        rasterizer.render_into(&scene, &mut pixmap, &RasterOptions::default())?;
-        frames += 1;
-        if !wrote && anim.progress() >= 0.5 {
-            std::fs::write(middle, pixmap.encode_png())?;
-            wrote = true;
-        }
+        frames.draw(chart, anim.state())?;
+        count += 1;
         if !running {
             break;
         }
     }
-    let per_frame = start.elapsed().as_secs_f64() * 1000.0 / frames as f64;
-    println!("{frames} frames, {per_frame:.2} ms per frame (CPU raster included)");
-    Ok(frames)
+    let per_frame = start.elapsed().as_secs_f64() * 1000.0 / count as f64;
+    println!("{count} frames, {per_frame:.2} ms per frame (CPU raster included)");
+    let keyframes = frames.keyframes(chart, from, &to, easing)?;
+    std::fs::write(strip_path, strip(&keyframes).ok_or("frame sizes differ")?.encode_png())?;
+    Ok(count)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -53,31 +64,43 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map_or_else(std::env::temp_dir, PathBuf::from);
     let font = Arc::new(vector_font::VectorFont::new());
 
-    // Data changes from `before` to `after`; the axes come from `after`.
-    let before = vec![12.0, 18.0, 15.0, 22.0, 19.0, 25.0, 21.0];
-    let after = vec![20.0, 14.0, 24.0, 17.0, 28.0, 23.0, 30.0];
-    let chart = Chart::new(480, 280)
+    // A week of data becomes ten days with a missing day; the axes come
+    // from the new data, and the old curve is resampled at the new x
+    // values, so nothing jumps.
+    let before = Chart::new(480, 280)
         .glyph_outliner(font.clone())
-        .title("Weekly active users")
-        .series(Series::area("users", after));
-    let from = ChartState {
-        values: vec![before],
-        opacity: vec![1.0],
-        ..ChartState::default()
-    };
-    let anim = AnimationState::new(from, chart.state()?, 0.3, Easing::SPRING);
-    play(&chart, anim, 120.0, &out.join("chart-flat-transition-mid.png"))?;
-    std::fs::write(out.join("chart-flat-transition-end.png"), chart.to_png()?)?;
+        .title("Daily active users")
+        .series(Series::area("users", vec![12.0, 18.0, 15.0, 22.0, 19.0, 25.0, 21.0]));
+    let after = Chart::new(480, 280)
+        .glyph_outliner(font.clone())
+        .title("Daily active users")
+        .series(Series::area(
+            "users",
+            vec![20.0, 14.0, 24.0, 17.0, 28.0, f64::NAN, 23.0, 30.0, 26.0, 31.0],
+        ));
+    play(
+        &after,
+        &after.transition_from(&before)?,
+        0.3,
+        Easing::SPRING,
+        120.0,
+        &out.join("chart-flat-transition-strip.png"),
+    )?;
+    std::fs::write(out.join("chart-flat-transition-end.png"), after.to_png()?)?;
 
-    // A donut sweeping open: every value grows from 0 against the data's
-    // total, so the ring fills clockwise from 12 o'clock.
+    // A donut sweeping open clockwise from 12 o'clock.
     let donut = Chart::new(320, 280)
         .glyph_outliner(font)
         .categories(["A", "B", "C", "D"])
         .series(Series::donut("share", vec![40.0, 30.0, 20.0, 10.0]));
-    let target = donut.state()?;
-    let anim = AnimationState::new(target.with_baseline(0.0), target, 0.6, Easing::CubicOut);
-    play(&donut, anim, 60.0, &out.join("chart-flat-donut-sweep-mid.png"))?;
-    println!("wrote frames to {}", out.display());
+    play(
+        &donut,
+        &donut.entry_state()?,
+        0.6,
+        Easing::CubicOut,
+        60.0,
+        &out.join("chart-flat-donut-sweep-strip.png"),
+    )?;
+    println!("wrote frame strips to {}", out.display());
     Ok(())
 }

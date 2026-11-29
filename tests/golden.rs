@@ -6,6 +6,10 @@
 //! comparison allows small anti-aliasing differences (std's `sin` / `cos`
 //! can differ in the last bit between platforms), not changed geometry.
 //!
+//! The `keyframes_*` tests render transitions at progress 0, 0.25, 0.5,
+//! 0.75 and 1 (`tests/golden/keyframes/<chart>_t<ttt>.png`) and check that
+//! the last frame is the static chart.
+//!
 //! To regenerate after an intentional, visually checked rendering change:
 //!
 //! ```sh
@@ -19,7 +23,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chart_flat::svg_flat::image::decode_png;
-use chart_flat::{Annotation, Axis, Chart, Highlights, Series, Theme};
+use chart_flat::svg_flat::{Pixmap, RasterOptions, Rasterizer, VectorScene};
+use chart_flat::{AnimationState, Annotation, Axis, Chart, ChartState, Easing, Highlights, Series, Theme};
 use vector_font::VectorFont;
 
 /// Largest per-channel difference that counts as anti-aliasing noise.
@@ -34,19 +39,24 @@ fn font() -> Arc<VectorFont> {
 
 /// Renders `chart` and compares it with `tests/golden/<name>.png`.
 fn check(name: &str, chart: &Chart) {
-    let png = chart.to_png().expect("render");
+    compare(name, &chart.to_png().expect("render"));
+}
+
+/// Compares `png` with `tests/golden/<name>.png` (or writes it when
+/// blessing).
+fn compare(name: &str, png: &[u8]) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(format!("{name}.png"));
     if std::env::var_os("CHART_FLAT_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &png).unwrap();
+        std::fs::write(&path, png).unwrap();
         return;
     }
     let expected = std::fs::read(&path)
         .unwrap_or_else(|e| panic!("{}: {e}; run with CHART_FLAT_BLESS=1 to create it", path.display()));
     let want = decode_png(&expected).expect("golden PNG decodes");
-    let got = decode_png(&png).expect("rendered PNG decodes");
+    let got = decode_png(png).expect("rendered PNG decodes");
     assert_eq!(
         (got.width(), got.height()),
         (want.width(), want.height()),
@@ -65,6 +75,40 @@ fn check(name: &str, chart: &Chart) {
         bad * 1_000_000 <= pixels * MAX_BAD_PPM,
         "{name}: {bad} of {pixels} pixels differ; if the change is intended, inspect it and re-bless"
     );
+}
+
+/// Progress values of the keyframe goldens.
+const KEYFRAMES: [(f32, &str); 5] = [(0.0, "000"), (0.25, "025"), (0.5, "050"), (0.75, "075"), (1.0, "100")];
+
+/// Renders `chart` drawing `state` to PNG bytes.
+fn state_png(chart: &Chart, state: &ChartState) -> Vec<u8> {
+    let mut scene = VectorScene::default();
+    chart.render_state_into(state, &mut scene).expect("frame");
+    let mut pixmap = Pixmap::empty();
+    Rasterizer::new()
+        .render_into(&scene, &mut pixmap, &RasterOptions::default())
+        .expect("raster");
+    pixmap.encode_png()
+}
+
+/// Checks the frames of `from → chart.state()` with `easing` at every
+/// keyframe against `tests/golden/keyframes/<name>_t<ttt>.png`, and that
+/// the last frame equals the static chart.
+fn check_keyframes(name: &str, chart: &Chart, from: &ChartState, easing: Easing) {
+    let to = chart.state().expect("state");
+    for (t, tag) in KEYFRAMES {
+        let mut anim = AnimationState::new(from.clone(), to.clone(), 1.0, easing);
+        anim.advance(t);
+        let png = state_png(chart, anim.state());
+        compare(&format!("keyframes/{name}_t{tag}"), &png);
+        if t == 1.0 {
+            assert_eq!(
+                png,
+                chart.to_png().expect("render"),
+                "{name}: the last frame is the chart"
+            );
+        }
+    }
 }
 
 fn quarters() -> Vec<&'static str> {
@@ -280,4 +324,47 @@ fn sparklines() {
             })
             .series(Series::bar("req", data)),
     );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn keyframes_line_area() {
+    // Rising from the baseline while drawing from left to right.
+    let chart = requests(Theme::light());
+    let from = chart.entry_state().expect("entry").with_reveal(0.0);
+    check_keyframes("line_area", &chart, &from, Easing::CubicOut);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn keyframes_stacked_bars() {
+    // Positive stacks grow up and the negative one down, from zero.
+    let chart = Chart::new(360, 240)
+        .glyph_outliner(font())
+        .title("Net revenue (stacked)")
+        .stacked(true)
+        .categories(quarters())
+        .series(Series::bar("New", vec![8.0, 10.0, 12.0, 9.0]))
+        .series(Series::bar("Expansion", vec![4.0, 5.0, 3.0, 6.0]))
+        .series(Series::bar("Churn", vec![-3.0, -2.0, -4.0, -2.0]));
+    let from = chart.entry_state().expect("entry");
+    check_keyframes("bars_stacked", &chart, &from, Easing::QuartOut);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn keyframes_bubbles() {
+    // Radii grow from 0 with their surface rings.
+    let chart = traffic(Theme::light());
+    let from = chart.entry_state().expect("entry");
+    check_keyframes("bubbles", &chart, &from, Easing::CubicOut);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn keyframes_donut() {
+    // A clockwise sweep from 12 o'clock.
+    let chart = hours(Theme::light());
+    let from = chart.entry_state().expect("entry");
+    check_keyframes("donut", &chart, &from, Easing::CubicOut);
 }
