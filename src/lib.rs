@@ -312,6 +312,7 @@ pub struct Chart {
     pub(crate) highlights: Highlights,
     pub(crate) direct_labels: bool,
     cache: OnceLock<Result<Arc<ChartLayout>, ChartError>>,
+    clean: OnceLock<Result<Arc<[data::CleanSeries]>, ChartError>>,
 }
 
 impl fmt::Debug for Chart {
@@ -356,6 +357,7 @@ impl Chart {
             highlights: Highlights::NONE,
             direct_labels: true,
             cache: OnceLock::new(),
+            clean: OnceLock::new(),
         }
     }
 
@@ -402,10 +404,34 @@ impl Chart {
         self.touch()
     }
 
-    /// Resets the cached layout (called by every builder method).
+    /// Resets the cached layout and sanitized data (called by every
+    /// builder method).
     fn touch(mut self) -> Self {
         self.cache = OnceLock::new();
+        self.clean = OnceLock::new();
         self
+    }
+
+    /// The sanitized series (computed once, then cached), shared by the
+    /// cached layout, every animation frame and [`state`](Self::state), so
+    /// a frame never re-reads the caller's input.
+    fn clean_series(&self) -> Result<Arc<[data::CleanSeries]>, ChartError> {
+        self.clean
+            .get_or_init(|| {
+                if self.series.len() > self.limits.max_series {
+                    return Err(ChartError::LimitExceeded {
+                        what: "series",
+                        limit: self.limits.max_series,
+                    });
+                }
+                let cancel = self.cancel.as_deref();
+                let mut clean = Vec::with_capacity(self.series.len());
+                for s in &self.series {
+                    clean.push(data::sanitize_with_cancel(s, &self.limits, cancel)?);
+                }
+                Ok(Arc::from(clean))
+            })
+            .clone()
     }
 
     /// Sets the canvas size.
@@ -526,7 +552,7 @@ impl Chart {
     /// many series or annotations, or [`ChartError::Cancelled`].
     pub fn layout(&self) -> Result<Arc<ChartLayout>, ChartError> {
         self.cache
-            .get_or_init(|| layout::compute(self, None).map(Arc::new))
+            .get_or_init(|| layout::compute(self, &self.clean_series()?, None).map(Arc::new))
             .clone()
     }
 
@@ -536,23 +562,125 @@ impl Chart {
     ///
     /// As for [`layout`](Self::layout).
     pub fn layout_with_state(&self, state: &ChartState) -> Result<ChartLayout, ChartError> {
-        layout::compute(self, Some(state))
+        layout::compute(self, &self.clean_series()?, Some(state))
     }
 
-    /// A snapshot of the drawn values, the target of a transition.
+    /// A snapshot of the drawn chart, the target of a transition: every
+    /// drawn point's y and x values, marker scale 1 for scatter and bubble
+    /// points, full opacity, fully revealed.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(300, 200).series(Series::line("a", vec![1.0, f64::NAN, 3.0]));
+    /// let state = chart.state()?;
+    /// // The NaN is not a drawn point.
+    /// assert_eq!(state.values, vec![vec![1.0, 3.0]]);
+    /// assert_eq!(state.xs, vec![vec![0.0, 2.0]]);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
     ///
     /// # Errors
     ///
     /// As for [`layout`](Self::layout).
     pub fn state(&self) -> Result<ChartState, ChartError> {
-        let cancel = self.cancel.as_deref();
-        let mut values = Vec::with_capacity(self.series.len().min(self.limits.max_series));
-        for s in self.series.iter().take(self.limits.max_series) {
-            let clean = data::sanitize_with_cancel(s, &self.limits, cancel)?;
-            values.push(clean.points.iter().map(|p| p.y).collect());
+        let clean = self.clean_series()?;
+        let mut state = ChartState::default();
+        for (s, c) in self.series.iter().zip(clean.iter()) {
+            state.values.push(c.points.iter().map(|p| p.y).collect());
+            state.xs.push(c.points.iter().map(|p| p.x).collect());
+            let markers = matches!(s.mark(), Mark::Scatter | Mark::Bubble);
+            state
+                .marker_scale
+                .push(if markers { vec![1.0; c.points.len()] } else { Vec::new() });
+            state.opacity.push(1.0);
         }
-        let opacity = vec![1.0; values.len()];
-        Ok(ChartState { values, opacity })
+        Ok(state)
+    }
+
+    /// The start of the default entry animation, Chart.js style: line,
+    /// area and bar values at the drawn baseline (zero, or the bottom of
+    /// the y domain when zero is not in it, as on a log scale), scatter
+    /// points and bubbles at radius 0, pie slices at 0 (a sweep from 12
+    /// o'clock).
+    ///
+    /// ```
+    /// use chart_flat::{AnimationState, Chart, Easing, Series};
+    ///
+    /// let chart = Chart::new(300, 200).series(Series::bar("b", vec![3.0, -2.0, 5.0]));
+    /// let mut anim = AnimationState::new(chart.entry_state()?, chart.state()?, 0.4, Easing::QuartOut);
+    /// assert_eq!(anim.state().values, vec![vec![0.0; 3]]);
+    /// anim.advance(1.0);
+    /// assert_eq!(anim.state(), &chart.state()?);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As for [`layout`](Self::layout).
+    pub fn entry_state(&self) -> Result<ChartState, ChartError> {
+        let layout = self.layout()?;
+        let (lo, hi) = layout.y_scale.domain();
+        let base = if layout.y_scale.kind() == ScaleKind::Log {
+            lo
+        } else {
+            num::clamp_f64(0.0, lo, hi)
+        };
+        let mut state = self.state()?;
+        for ((s, values), scales) in self.series.iter().zip(&mut state.values).zip(&mut state.marker_scale) {
+            match s.mark() {
+                Mark::Scatter | Mark::Bubble => scales.iter_mut().for_each(|m| *m = 0.0),
+                Mark::Pie => values.iter_mut().for_each(|v| *v = 0.0),
+                _ => values.iter_mut().for_each(|v| *v = base),
+            }
+        }
+        Ok(state)
+    }
+
+    /// The start of a transition from `previous` to this chart: a snapshot
+    /// in this chart's shape that draws `previous`, so
+    /// `AnimationState::new(chart.transition_from(&old)?, chart.state()?, …)`
+    /// morphs one dataset into the other without a jump, even when the
+    /// series change length. Series are matched by index:
+    ///
+    /// * **Lines and areas** are resampled along x: each new point starts
+    ///   on the previous curve at its own x (interpolated between the
+    ///   previous points, so previous gaps are bridged; held flat past the
+    ///   previous ends). Previous series with unsorted x are matched by
+    ///   index.
+    /// * **Bars** are matched by index; new bars grow from the baseline.
+    /// * **Scatter points and bubbles** are matched by index and move from
+    ///   their previous position; new points grow from radius 0.
+    /// * **Pie slices** are matched by index and rescaled to the new total,
+    ///   so the pie stays a full circle while slice weights morph; new
+    ///   slices grow from 0.
+    /// * A series that is new, empty before, or drawn with a different mark
+    ///   starts from [`entry_state`](Self::entry_state).
+    ///
+    /// The scales are this chart's; gaps are this chart's from the first
+    /// frame.
+    ///
+    /// ```
+    /// use chart_flat::{AnimationState, Chart, Easing, Series};
+    ///
+    /// let old = Chart::new(300, 200).series(Series::line("a", vec![0.0, 10.0]));
+    /// let new = Chart::new(300, 200).series(Series::line("a", vec![0.0, 4.0, 8.0, 2.0, 0.0]));
+    /// let from = new.transition_from(&old)?;
+    /// // The old line evaluated at the new x values 0..=4 (held past x = 1).
+    /// assert_eq!(from.values, vec![vec![0.0, 10.0, 10.0, 10.0, 10.0]]);
+    /// let anim = AnimationState::new(from, new.state()?, 0.4, Easing::CubicInOut);
+    /// # let _ = anim;
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As for [`layout`](Self::layout), for either chart.
+    pub fn transition_from(&self, previous: &Chart) -> Result<ChartState, ChartError> {
+        let entry = self.entry_state()?;
+        let (prev, next) = (previous.clean_series()?, self.clean_series()?);
+        let (pv, nv) = (series_view(previous, &prev), series_view(self, &next));
+        Ok(anim::morph_source(&pv, &nv, &entry))
     }
 
     /// The mark under or nearest to pixel `(x, y)`, within the theme's
@@ -659,4 +787,17 @@ impl Chart {
         }
         self.outliner.as_deref().map(upcast)
     }
+}
+
+/// The marks and drawn points of `chart`'s series, for the morph alignment.
+fn series_view<'a>(chart: &Chart, clean: &'a [data::CleanSeries]) -> Vec<anim::SeriesData<'a>> {
+    chart
+        .series
+        .iter()
+        .zip(clean)
+        .map(|(s, c)| anim::SeriesData {
+            mark: s.mark(),
+            points: &c.points,
+        })
+        .collect()
 }

@@ -221,32 +221,47 @@ fn series(
         }
         Mark::Bubble | Mark::Pie => {}
         Mark::Scatter => {
-            // Icons sit in a box one ring wider than the circle marker.
-            let r = theme.point_radius + theme.marker_ring / 2.0;
-            let ring = (theme.background.a > 0).then(|| theme.background.with_opacity(g.opacity));
+            let ring =
+                (theme.background.a > 0 && theme.marker_ring > 0.0).then(|| theme.background.with_opacity(g.opacity));
+            // Markers at scale 0 are not drawn; every other one keeps the
+            // full ring width, however small it is.
+            let marks = g
+                .points
+                .iter()
+                .zip(&g.radii)
+                .filter(|&(_, &r)| r > 0.0 && r.is_finite());
             match &g.icon {
                 Some(icon) => {
-                    for p in &g.points {
+                    for (p, &r) in marks {
+                        // Icons sit in a box one ring wider than the circle.
+                        let half = r + theme.marker_ring / 2.0;
                         if let Some(bg) = ring {
-                            fill(scene, Path::circle(p.x, p.y, r + theme.marker_ring), bg.into())?;
+                            fill(scene, Path::circle(p.x, p.y, half + theme.marker_ring), bg.into())?;
                         }
-                        icon_at(scene, icon, Rect::from_xywh(p.x - r, p.y - r, 2.0 * r, 2.0 * r), opts)?;
+                        icon_at(
+                            scene,
+                            icon,
+                            Rect::from_xywh(p.x - half, p.y - half, 2.0 * half, 2.0 * half),
+                            opts,
+                        )?;
                     }
                 }
                 None if g.points.len() <= MAX_RINGED_MARKERS => {
-                    for p in &g.points {
+                    for (p, &r) in marks {
                         if let Some(bg) = ring {
-                            let outer = theme.point_radius + theme.marker_ring;
-                            fill(scene, Path::circle(p.x, p.y, outer), bg.into())?;
+                            fill(scene, Path::circle(p.x, p.y, r + theme.marker_ring), bg.into())?;
                         }
-                        fill(scene, Path::circle(p.x, p.y, theme.point_radius), color.into())?;
+                        fill(scene, Path::circle(p.x, p.y, r), color.into())?;
                     }
                 }
                 None => {
                     let (mut rings, mut dots) = (Path::new(), Path::new());
-                    for p in &g.points {
-                        rings.extend(&Path::circle(p.x, p.y, theme.point_radius + theme.marker_ring));
-                        dots.extend(&Path::circle(p.x, p.y, theme.point_radius));
+                    for (p, &r) in marks {
+                        rings.extend(&Path::circle(p.x, p.y, r + theme.marker_ring));
+                        dots.extend(&Path::circle(p.x, p.y, r));
+                    }
+                    if dots.is_empty() {
+                        return Ok(());
                     }
                     if let Some(bg) = ring {
                         fill(scene, rings, bg.into())?;
@@ -278,6 +293,10 @@ fn bubbles(scene: &mut VectorScene, layout: &ChartLayout) -> Result<(), ChartErr
         let (Some(p), Some(&r)) = (g.points.get(pi), g.radii.get(pi)) else {
             continue;
         };
+        // A bubble at scale 0 is not drawn; any other keeps its full ring.
+        if !(r > 0.0 && r.is_finite()) {
+            continue;
+        }
         if theme.background.a > 0 && theme.marker_ring > 0.0 {
             let ring = theme.background.with_opacity(g.opacity);
             fill(scene, Path::circle(p.x, p.y, r + theme.marker_ring), ring.into())?;

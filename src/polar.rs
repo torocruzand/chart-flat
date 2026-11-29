@@ -12,6 +12,9 @@
 //!   growing every value from 0 sweeps the pie open from 12 o'clock. If
 //!   the interpolated values add up to more than the data, they are
 //!   normalized by their own sum and never exceed a full turn.
+//!   [`ChartState::reveal`] below 1 scales every angle alike, another way
+//!   to sweep the pie open with each slice keeping its share. Labels use
+//!   the data's shares; slices at angle 0 get none.
 //! * **Slices are named outside.** Every slice with at least
 //!   [`MIN_LABEL_FRACTION`] of the total gets a label outside the pie on a
 //!   leader line: on a pie, its category, with the percentage drawn
@@ -171,10 +174,18 @@ fn pie_pass(
         .collect();
     let drawn_total: f64 = drawn_values.iter().sum();
     let denom = data_total.max(drawn_total);
+    // A partial reveal sweeps the whole pie: every angle shrinks alike.
+    let reveal = state.map_or(1.0, |st| {
+        if st.reveal.is_finite() {
+            f64::from(clamp_f32(st.reveal, 0.0, 1.0))
+        } else {
+            1.0
+        }
+    });
     let mut slices = Vec::with_capacity(c.points.len());
     let mut angle = f64::from(-FRAC_PI_2);
     for (p, &v) in c.points.iter().zip(&drawn_values) {
-        let share = if denom > 0.0 { v / denom } else { 0.0 };
+        let share = if denom > 0.0 { v / denom * reveal } else { 0.0 };
         let start = angle;
         angle += share * f64::from(TAU);
         slices.push(SliceGeometry {

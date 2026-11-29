@@ -50,7 +50,7 @@ use std::sync::Arc;
 
 use svg_flat::{Color, GlyphOutliner, Point, Rect, SvgDocument, TextAnchor, TextRequest};
 
-use crate::anim::ChartState;
+use crate::anim::{ChartState, MAX_MARKER_SCALE};
 use crate::data::{self, CleanSeries, Mark, SanitizeReport};
 use crate::hit::{HitIndex, HitItem, HitResult, HitShape};
 use crate::num::{clamp_f32, clamp_f64};
@@ -205,7 +205,9 @@ pub struct SeriesGeometry {
     /// Indices into [`points`](Self::points) where a new run of a line or
     /// area starts (sorted, never 0); see [`segments`](Self::segments).
     pub breaks: Vec<usize>,
-    /// Bubble radii in pixels, one per point (bubble series only).
+    /// Marker radii in pixels, one per point (scatter and bubble series),
+    /// with the drawn state's marker scale applied; 0 for a marker that is
+    /// not drawn.
     pub radii: Vec<f32>,
     /// Bar rectangles.
     pub bars: Vec<Rect>,
@@ -492,7 +494,11 @@ pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
 }
 
 /// Lays out `chart`, drawing `state` instead of the data values when given.
-pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<ChartLayout, ChartError> {
+pub(crate) fn compute(
+    chart: &Chart,
+    clean: &[CleanSeries],
+    state: Option<&ChartState>,
+) -> Result<ChartLayout, ChartError> {
     let (width, height) = (chart.width, chart.height);
     let pixels = u64::from(width) * u64::from(height);
     if pixels == 0 || pixels > svg_flat::raster::MAX_PIXELS {
@@ -511,12 +517,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
             limit: limits.max_annotations,
         });
     }
-    let cancel = chart.cancel.as_deref();
     let theme = chart.theme.sanitized();
-    let mut clean = Vec::with_capacity(chart.series.len());
-    for s in &chart.series {
-        clean.push(data::sanitize_with_cancel(s, limits, cancel)?);
-    }
     let reports = clean.iter().map(|c| c.report).collect();
     let (w, h) = (width as f32, height as f32);
     let outliner = chart.outliner_ref();
@@ -525,7 +526,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     let max_chars = limits.max_label_chars;
     let max_ticks = limits.max_ticks.max(2);
     if let Some(pie) = chart.series.iter().position(|s| s.mark() == Mark::Pie) {
-        return crate::polar::layout_pie(chart, pie, &clean, reports, state, theme, &mut text);
+        return crate::polar::layout_pie(chart, pie, clean, reports, state, theme, &mut text);
     }
     let spark = chart.sparkline;
     let colors = series_colors(chart, &theme);
@@ -542,9 +543,9 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         .take(limits.max_categories)
         .map(|c| truncate_chars(c, max_chars))
         .collect();
-    let x_domain = x_domain(chart, &clean, x_kind, categories.len());
+    let x_domain = x_domain(chart, clean, x_kind, categories.len());
     let stacks = if chart.stacked && has_bars {
-        Some(stack_extents(chart, &clean, limits.max_categories))
+        Some(stack_extents(chart, clean, limits.max_categories))
     } else {
         None
     };
@@ -584,7 +585,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     // Y ticks: values depend only on the domain.
     let est_plot_h = (h - top - theme.padding - 3.0 * theme.tick_size * LINE_HEIGHT).max(1.0);
     let y_hint = clamp_f32(est_plot_h / 26.0, 2.0, chart.y_axis.tick_hint().max(2) as f32) as usize;
-    let (y_domain, y_step_nice) = y_domain(chart, &clean, stacks.as_ref(), y_kind, y_hint);
+    let (y_domain, y_step_nice) = y_domain(chart, clean, stacks.as_ref(), y_kind, y_hint);
     let y_probe = Scale::new(y_kind, y_domain, (0.0, 1.0));
     let y_ticks = match y_step_nice {
         _ if spark => Vec::new(),
@@ -673,8 +674,23 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
             _ => None,
         })
         .unwrap_or_else(|| (y_domain.1 - y_domain.0).abs() / 5.0);
-    let end_texts = end_label_texts(chart, &clean, state, spark, y_step, &theme, &mut text);
-    let end_w = end_texts.iter().flatten().map(|e| e.2).fold(0.0, f32::max);
+    let end_texts = end_label_texts(chart, clean, state, spark, y_step, &theme, &mut text);
+    // The room comes from the data and the domain's ends, never from an
+    // animation frame's values, so the plot (and every x position) stays
+    // put while the labels count up.
+    let end_w = if end_texts.iter().any(Option::is_some) {
+        let data_w = end_label_texts(chart, clean, None, spark, y_step, &theme, &mut text)
+            .iter()
+            .flatten()
+            .map(|e| e.2)
+            .fold(0.0, f32::max);
+        [y_domain.0, y_domain.1]
+            .iter()
+            .map(|&v| text.width(&value_text(v, y_step), theme.data_label_size, 600))
+            .fold(data_w, f32::max)
+    } else {
+        0.0
+    };
     let end_room = if end_w > 0.0 {
         theme.end_dot_radius + END_LABEL_GAP + end_w + theme.padding / 2.0
     } else {
@@ -815,7 +831,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     let baseline = (Point::new(plot.x0, base_y), Point::new(plot.x1, base_y));
 
     // Marks.
-    let (series, items) = mark_geometry(chart, &clean, state, &theme, &colors, &x_scale, &y_scale, plot)?;
+    let (series, items) = mark_geometry(chart, clean, state, &theme, &colors, &x_scale, &y_scale, plot)?;
     let hit = HitIndex::build(plot, items);
     let mut highlights = highlight_dots(chart.highlights, &series, &theme);
     end_labels(&series, end_texts, plot, &theme, &mut labels, &mut highlights);
@@ -1467,14 +1483,18 @@ fn mark_geometry(
             c.points.iter().filter_map(move |p| sizes.get(p.index).copied())
         })
         .fold(0.0f64, f64::max);
+    let reveal = Reveal::new(state, plot);
     let mut out = Vec::with_capacity(clean.len());
     let mut items = Vec::new();
     for (i, (s, c)) in chart.series.iter().zip(clean).enumerate() {
         if data::is_cancelled(cancel) {
             return Err(ChartError::Cancelled);
         }
-        let override_values = state
-            .and_then(|st| st.values.get(i))
+        let n_points = c.points.len();
+        let override_values = state.and_then(|st| st.values.get(i)).filter(|v| v.len() == n_points);
+        let override_xs = state.and_then(|st| st.xs.get(i)).filter(|v| v.len() == n_points);
+        let scales = state
+            .and_then(|st| st.marker_scale.get(i))
             .filter(|v| v.len() == c.points.len());
         let opacity = state
             .and_then(|st| st.opacity.get(i))
@@ -1486,6 +1506,19 @@ fn mark_geometry(
                 .copied()
                 .filter(|v| v.is_finite())
                 .unwrap_or(y)
+        };
+        let x_value = |j: usize, x: f64| {
+            override_xs
+                .and_then(|v| v.get(j))
+                .copied()
+                .filter(|v| v.is_finite())
+                .unwrap_or(x)
+        };
+        let marker_scale = |j: usize| {
+            scales
+                .and_then(|v| v.get(j))
+                .copied()
+                .map_or(1.0, |m| clamp_f32(m, 0.0, MAX_MARKER_SCALE))
         };
         let mut g = SeriesGeometry {
             series: i,
@@ -1507,6 +1540,9 @@ fn mark_geometry(
             let offset = if chart.stacked { 0 } else { k };
             for (j, p) in c.points.iter().enumerate() {
                 let Some(cx) = x_scale.map(p.x.floor()) else { continue };
+                if !reveal.shows(cx) {
+                    continue;
+                }
                 let v = value(j, p.y);
                 let slot = category_slot(p.x, stack_slots);
                 let (from, to) = match slot {
@@ -1555,7 +1591,10 @@ fn mark_geometry(
                     rect,
                     shape: HitShape::Rect,
                 });
-                if let Some(slot_i) = slot {
+                // A segment of zero height (a bar growing from 0, or a value
+                // morphing through 0) is invisible: it must not take the
+                // rounded cap from the visible segment below it.
+                if let Some(slot_i) = slot.filter(|_| to != from) {
                     let tops = if negative { &mut neg_top } else { &mut pos_top };
                     if let Some(t) = tops.get_mut(slot_i) {
                         *t = Some((out.len(), g.bars.len()));
@@ -1570,6 +1609,7 @@ fn mark_geometry(
             let point_r = theme.point_radius.max(theme.line_width);
             let sizes = s.sizes().unwrap_or(&[]);
             let splits = s.mark().is_line() && !s.spans_gaps();
+            let markers = matches!(s.mark(), Mark::Scatter | Mark::Bubble);
             let mut next_break = c.breaks.iter().copied().peekable();
             let mut need_break = false;
             for (j, p) in c.points.iter().enumerate() {
@@ -1577,26 +1617,40 @@ fn mark_geometry(
                     need_break = true;
                 }
                 let v = value(j, p.y);
-                let (Some(px), Some(py)) = (x_scale.map(p.x), y_scale.map(v)) else {
+                let x = x_value(j, p.x);
+                let (Some(px), Some(py)) = (x_scale.map(x), y_scale.map(v)) else {
                     // A point the scale cannot show (log of a value <= 0).
                     need_break = true;
                     continue;
                 };
+                if markers && !reveal.shows(px) {
+                    continue;
+                }
                 if splits && need_break && !g.points.is_empty() {
                     g.breaks.push(g.points.len());
                 }
                 need_break = false;
                 g.points.push(Point::new(px, py));
                 g.values.push(v);
-                let (r, shape) = if s.mark() == Mark::Bubble {
-                    let size = sizes.get(p.index).copied().unwrap_or(0.0);
-                    let r = bubble_radius(size, max_size, theme);
-                    g.radii.push(r);
-                    let center = Point::new(px, py);
-                    (r, HitShape::Circle { center, radius: r })
-                } else {
-                    (point_r, HitShape::Rect)
+                let scale = if markers { marker_scale(j) } else { 1.0 };
+                let (r, shape) = match s.mark() {
+                    Mark::Bubble => {
+                        let size = sizes.get(p.index).copied().unwrap_or(0.0);
+                        let r = bubble_radius(size, max_size, theme) * scale;
+                        g.radii.push(r);
+                        let center = Point::new(px, py);
+                        (r, HitShape::Circle { center, radius: r })
+                    }
+                    Mark::Scatter => {
+                        g.radii.push(theme.point_radius * scale);
+                        (point_r * scale, HitShape::Rect)
+                    }
+                    _ => (point_r, HitShape::Rect),
                 };
+                // Invisible marks (scale 0, or not yet revealed) cannot be hit.
+                if r <= 0.0 || !reveal.shows(px) {
+                    continue;
+                }
                 items.push(HitItem {
                     series: i,
                     index: p.index,
@@ -1606,6 +1660,9 @@ fn mark_geometry(
                     rect: Rect::from_xywh(px - r, py - r, 2.0 * r, 2.0 * r),
                     shape,
                 });
+            }
+            if s.mark().is_line() && reveal.cutting() {
+                reveal_cut(&mut g, &reveal);
             }
             if s.mark() == Mark::Scatter && g.points.len() <= MAX_ICON_MARKERS {
                 g.icon = s.icon_document().cloned();
@@ -1620,6 +1677,87 @@ fn mark_geometry(
         }
     }
     Ok((out, items))
+}
+
+/// The left-to-right cut of [`ChartState::reveal`].
+struct Reveal {
+    /// The revealed share, `0..=1`.
+    share: f32,
+    /// Pixel x of the cut.
+    edge: f32,
+}
+
+impl Reveal {
+    /// The cut for `state` over `plot` (none without a state).
+    fn new(state: Option<&ChartState>, plot: Rect) -> Self {
+        let share = state.map_or(1.0, |s| {
+            if s.reveal.is_finite() {
+                clamp_f32(s.reveal, 0.0, 1.0)
+            } else {
+                1.0
+            }
+        });
+        Reveal {
+            share,
+            edge: plot.x0 + share * plot.width(),
+        }
+    }
+
+    /// `true` when part of the plot is hidden.
+    fn cutting(&self) -> bool {
+        self.share < 1.0
+    }
+
+    /// `true` when pixel column `x` is revealed (nothing is at share 0).
+    fn shows(&self, x: f32) -> bool {
+        !self.cutting() || (self.share > 0.0 && x <= self.edge)
+    }
+}
+
+/// Cuts a line or area at the reveal edge: what lies left of the cut is
+/// kept, and every run that crosses the cut ends (or starts) on an
+/// interpolated point exactly on it, so the line draws itself from left to
+/// right. Works for unsorted x too (each crossing is cut). Linear in the
+/// points.
+fn reveal_cut(g: &mut SeriesGeometry, reveal: &Reveal) {
+    let points = std::mem::take(&mut g.points);
+    let values = std::mem::take(&mut g.values);
+    let breaks = std::mem::take(&mut g.breaks);
+    let mut next_break = breaks.into_iter().peekable();
+    // The previous input point of the current run, and whether the last
+    // kept point continues that run.
+    let mut prev: Option<(Point, f64, bool)> = None;
+    let mut open = false;
+    for (j, (p, v)) in points.into_iter().zip(values).enumerate() {
+        if next_break.next_if(|&b| b <= j).is_some() {
+            prev = None;
+            open = false;
+        }
+        let inside = reveal.shows(p.x);
+        if let Some((q, qv, q_in)) = prev
+            && q_in != inside
+            && reveal.share > 0.0
+        {
+            // One end on each side of the cut, so `p.x != q.x`.
+            let t = clamp_f32((reveal.edge - q.x) / (p.x - q.x), 0.0, 1.0);
+            let cut = Point::new(reveal.edge, q.y + (p.y - q.y) * t);
+            if !q_in && !g.points.is_empty() {
+                g.breaks.push(g.points.len());
+            }
+            g.points.push(cut);
+            g.values.push(qv * (1.0 - f64::from(t)) + v * f64::from(t));
+            open = !q_in;
+        }
+        if inside {
+            if !open && !g.points.is_empty() {
+                g.breaks.push(g.points.len());
+            }
+            g.points.push(p);
+            g.values.push(v);
+            open = true;
+        }
+        prev = Some((p, v, inside));
+    }
 }
 
 /// Radius of a bubble of `size` when the largest size is `max_size`:

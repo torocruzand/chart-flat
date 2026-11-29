@@ -63,6 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let from = ChartState {
         values: vec![before],
         opacity: vec![1.0],
+        ..ChartState::default()
     };
     let anim = AnimationState::new(from, chart.state()?, 0.3, Easing::SPRING);
     play(&chart, anim, 120.0, &out.join("chart-flat-transition-mid.png"))?;

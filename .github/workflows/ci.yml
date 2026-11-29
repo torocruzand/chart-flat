@@ -76,9 +76,10 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
       - run: cargo "+$NIGHTLY" miri setup
-      # The unit tests and tests/api.rs; the one-million-point test in
+      # The unit tests, tests/api.rs and tests/animation.rs (its frame-heavy
+      # tests are ignored under Miri); the one-million-point test in
       # tests/sanitization.rs is too slow for the interpreter.
-      - run: cargo "+$NIGHTLY" miri test --lib --test api
+      - run: cargo "+$NIGHTLY" miri test --lib --test api --test animation
 
   sanitizer:
     name: Sanitizer (address)

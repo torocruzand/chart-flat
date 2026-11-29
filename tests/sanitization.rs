@@ -99,6 +99,7 @@ fn hostile_axis_bounds_and_state() {
     let state = ChartState {
         values: vec![vec![f64::NAN, f64::INFINITY, 1e308]],
         opacity: vec![f32::NAN],
+        ..ChartState::default()
     };
     let mut scene = chart.to_scene().unwrap();
     chart.render_state_into(&state, &mut scene).unwrap();
@@ -186,6 +187,7 @@ fn hostile_pies() {
     let state = ChartState {
         values: vec![vec![f64::NAN, f64::INFINITY, 1e308]],
         opacity: vec![0.5],
+        ..ChartState::default()
     };
     let mut scene = chart.to_scene().unwrap();
     chart.render_state_into(&state, &mut scene).unwrap();

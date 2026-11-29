@@ -60,8 +60,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `HighlightDot::radius` / `ring`.
 - The monoline vector test font (`tests/support/vector_font.rs`) replaces
   the 5 × 7 pixel font.
+- Animation for every chart type (`tests/animation.rs`):
+  - `ChartState::reveal` draws line and area series from left to right,
+    ending on an interpolated point at the cut, with highlight dots
+    following, and sweeps a pie by a share of a full turn;
+    `ChartState::with_reveal`.
+  - `ChartState::marker_scale` grows scatter points and bubbles from
+    radius 0 with their 2 px ring intact (`ChartState::with_marker_scale`,
+    `anim::MAX_MARKER_SCALE`).
+  - `ChartState::xs` moves points along x.
+  - `Chart::entry_state` is the default entry animation's start (values at
+    the drawn baseline, markers at radius 0, pie slices at 0).
+  - `Chart::transition_from` morphs one dataset into another without a
+    jump: lines resampled along x when their length changes (gaps bridged),
+    bars and markers matched by index (new ones grow in), pie weights
+    rescaled so the pie stays a full circle.
+  - `Easing::QuartOut` (Chart.js's `easeOutQuart`) and
+    `ChartState::from_values`.
 
 ### Changed
+
+- `ChartState` has new public fields (`xs`, `marker_scale`, `reveal`) and
+  a hand-written `Default` (`reveal` is 1); struct literals need
+  `..ChartState::default()`.
+- `SeriesGeometry::radii` now holds a radius for scatter points too.
+- Animation frames reuse the chart's cached sanitized data instead of
+  sanitizing the input again on every `render_state_into`; `Chart::state`
+  reports `ChartError::LimitExceeded` past `max_series` like the layout,
+  instead of ignoring the extra series.
 
 - Labels are measured with svg-flat's `TextRequest::layout` and drawn with
   `VectorScene::push_text` instead of generating, escaping and parsing
@@ -80,5 +106,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Theme::slice_pad_angle` is replaced by `Theme::slice_gap`;
   `polar::MIN_LABEL_FRACTION` is 2%; percentages are whole numbers.
 - Bubble padding no longer moves axis bounds the caller fixed.
+
+### Fixed
+
+- The plot no longer changes width while direct end-value labels animate
+  (the label room came from the frame's value text, so every x position
+  moved during a transition).
+- A stacked segment of zero height (a bar growing from 0, or a value
+  morphing through 0) no longer takes the rounded cap from the visible
+  segment below it.
 - Governance and design documents, and CI (fmt, clippy, tests in debug and
   release, docs, wasm32, Miri, AddressSanitizer).
