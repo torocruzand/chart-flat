@@ -49,8 +49,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Legend swatches follow the mark (`layout::SwatchShape`).
 - Bars at most 24 px wide with 2 px gaps; stacked segments separated by
   2 px with only the outer end rounded (`SeriesGeometry::bar_round`).
-- Scatter points and bubbles get a 2 px surface ring; bubbles are drawn
-  largest first (`ChartLayout::bubble_order`) at 78% opacity.
+- Scatter points get a 2 px surface ring. Bubbles are drawn largest first
+  (`ChartLayout::bubble_order`) with a translucent fill
+  (`Theme::bubble_opacity`, 70%) and a 1.5 px border in the series color
+  (`Theme::bubble_border_width`), so overlapping bubbles blend and the
+  ones underneath stay readable, as in Chart.js.
 - Pie and donut: exact slice outlines with per-corner arcs and a 2 px
   straight gap (`Theme::slice_gap`), apex rounding that shrinks with the
   slice angle, slices named outside on leader lines with percentages
@@ -66,8 +69,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     following, and sweeps a pie by a share of a full turn;
     `ChartState::with_reveal`.
   - `ChartState::marker_scale` grows scatter points and bubbles from
-    radius 0 with their 2 px ring intact (`ChartState::with_marker_scale`,
-    `anim::MAX_MARKER_SCALE`).
+    radius 0 with their ring or border intact
+    (`ChartState::with_marker_scale`, `anim::MAX_MARKER_SCALE`).
   - `ChartState::xs` moves points along x.
   - `Chart::entry_state` is the default entry animation's start (values at
     the drawn baseline, markers at radius 0, pie slices at 0).
@@ -89,12 +92,83 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `animation_showcase` example: frame strips of every chart type's entry
   and update animations; `animated_transition` now morphs into a longer
   dataset with `Chart::transition_from` and writes frame strips.
+- Partial pie and donut arcs, Chart.js style: `Series::rotation_deg`
+  (start angle, default −90°, 12 o'clock) and `Series::circumference_deg`
+  (default 360°; negative runs counter-clockwise), both clamped to
+  ±360°, with `rotation_degrees` / `circumference_degrees`,
+  `data::DEFAULT_ROTATION` and `data::FULL_CIRCLE`. A partial arc is sized
+  and centered by its own bounding box, so half donuts and gauges fill the
+  plot.
+- Interactive legend: `HitTarget` (`Mark` or `LegendItem`),
+  `Chart::hit_target` and `ChartLayout::hit_target` (legend boxes on every
+  row, then marks), `LegendEntry::bounds`, and `Chart::toggled` to flip
+  the series or slice behind a legend click.
+- Hidden series and slices: `Chart::hidden_series`, `Chart::hidden_slices`,
+  `is_series_hidden`, `is_slice_hidden`, `hidden_series_list`,
+  `hidden_slices_list`. A hidden series stays in the legend, muted
+  (`layout::HIDDEN_LEGEND_OPACITY`) and struck through
+  (`LegendEntry::hidden`), and is left out of the axis domains, bar groups,
+  stacks, direct labels, highlight dots, marks and hit testing; hidden
+  slices count as 0 and the others share the arc and the percentages.
+- Animated legend toggles and layout changes: `ChartState::visibility`
+  (a fading series narrows out of its bar group and its stacked segments
+  shrink), `ChartState::y_domain` / `x_domain` and `ChartState::plot`,
+  set by `Chart::state` and started from the previous chart by
+  `Chart::transition_from`, so axes, gridlines, tick labels, margins and
+  marks slide together instead of snapping.
+- Tooltips: `Chart::tooltip_at` (keeps the cached layout, so it is cheap
+  per pointer move), `Chart::tooltip`, the `tooltip` module (`Tooltip`,
+  `TooltipMode`, `MIN_PADDING`, `EDGE_MARGIN`, `MAX_FIT_ROUNDS`) and
+  `Theme::tooltip` (`TooltipStyle`). The card is compact and translucent
+  (`rgba(24, 24, 27, 0.82)` light, `rgba(38, 38, 42, 0.86)` with a
+  `rgba(255, 255, 255, 0.14)` border dark; 8 × 11 px padding, 6 px
+  corners, 11 px type), lists one row per mark (swatch, name, value), and
+  is placed 10 px from the mark away from the title, legend, donut callout
+  and slice labels, clamped so it never leaves the canvas; drawn by
+  `render_into`, `render_state_into`, PNG and SVG alike.
+- `TooltipMode` and `Chart::tooltip_mode`: `Auto` (default) uses index
+  mode on line, area and bar charts (every shown series at the hovered x
+  in one card, Chart.js `mode: 'index'`) and nearest mode elsewhere.
+- Hover emphasis: `Chart::hover_at`, `Chart::pointer_at`, the `hover`
+  module, `Theme::hover` (`HoverStyle`), `Theme::crosshair` and
+  `theme::lighten`. A hovered point grows from 4 to 6 px inside a 4 px
+  halo at 22%, a bubble gets the halo, a bar lightens by 8% OKLCH
+  lightness, a slice pops out 4 px, and a 1 px crosshair marks a hovered
+  point's x. `ChartState::hover` (`Hover`, `anim::MAX_HOVER_MARKS`)
+  carries it, so hover animates in and out.
+- A fixed draw order on every chart type (`scene` module docs, "Layers"):
+  surface, gridlines and zero baseline, area washes, bars and lines,
+  scatter and bubbles, dots and plot labels, legend and title, hover,
+  tooltip.
+- Goldens for a half-donut gauge, a 270° donut, a counter-clockwise half
+  pie, hidden series and slices in the legend, tooltips at edges, corners
+  and on a tiny canvas, hover states (index mode on lines and bars, donut
+  pop-out, bubble halo), and keyframes of a legend toggle and of hover
+  moving between points; `animation_showcase` gains gauge, legend-toggle
+  and hover strips.
 
 ### Changed
 
-- `ChartState` has new public fields (`xs`, `marker_scale`, `reveal`) and
-  a hand-written `Default` (`reveal` is 1); struct literals need
+- `ChartState` has new public fields (`xs`, `marker_scale`, `reveal`,
+  `visibility`, `y_domain`, `x_domain`, `plot`, `hover`) and a hand-written
+  `Default` (`reveal` is 1); struct literals need
   `..ChartState::default()`.
+- `Theme` has new public fields (`bubble_border_width`, `tooltip`,
+  `hover`, `crosshair`), `TooltipStyle` splits `padding` into
+  `padding_x` / `padding_y`, `Tooltip` lists `targets` and `swatches`,
+  and `LegendEntry` has new fields (`hidden`, `bounds`); struct literals need the
+  new fields (or `..Theme::light()`).
+- `Chart::state` now lays the chart out (it fills the axis domains and
+  the plot rectangle), so it reports layout errors such as
+  `ChartError::InvalidSize` too.
+- A transition from `Chart::transition_from` now starts on the previous
+  chart's axis domains and plot rectangle instead of snapping to the new
+  ones on the first frame; margins and tick values are still the
+  target's, and ticks an animated domain moves off the plot are left out.
+- Label widths measured through the outliner are cached per chart
+  (`layout::MAX_CACHED_WIDTHS`), shared by the layout, animation frames
+  and tooltips, and reset by every builder method; a pie animation frame
+  reuses the data pass of the cached layout instead of repeating it.
 - `SeriesGeometry::radii` now holds a radius for scatter points too.
 - Animation frames reuse the chart's cached sanitized data instead of
   sanitizing the input again on every `render_state_into`; `Chart::state`
@@ -117,7 +191,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Donut inner radius is 60%; `Theme::bar_gap` is now a gap in pixels;
   `Theme::slice_pad_angle` is replaced by `Theme::slice_gap`;
   `polar::MIN_LABEL_FRACTION` is 2%; percentages are whole numbers.
-- Bubble padding no longer moves axis bounds the caller fixed.
+- Bubble padding no longer moves axis bounds the caller fixed; at a fixed
+  end the scale's range is inset instead, so edge bubbles stay inside the
+  plot.
+- The axis baseline is drawn under the marks (with the gridlines) and the
+  title and legend over the plot's labels; a scatter series is drawn over
+  every line and bar series instead of in series order.
 
 ### Fixed
 
@@ -127,8 +206,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Y tick labels no longer stack on top of each other when the plot is
   too short for all of them (a 120 × 80 canvas with a title and legend):
   labels closer than a line height to the previous one are left out.
-- Bubble padding includes the 2 px surface ring, so the largest bubble's
-  ring is no longer clipped at the edge of an auto-ranged plot.
+- Bubble padding includes what is drawn outside the bubble (now the outer
+  half of its border), so the largest bubble is no longer clipped at the
+  edge of an auto-ranged plot.
+- Overlapping bubbles no longer hide each other: the near-opaque fill and
+  the surface ring knocked out the marks underneath.
+- The animation keyframe goldens (`tests/golden/keyframes/`) are now
+  committed: `.gitignore` re-included only `tests/golden/*.png`, so a fresh
+  checkout failed every keyframe test.
 - A hit test inside both a small bubble and the larger bubble under it
   returns the small one, which is drawn on top (it returned the lower
   series index).

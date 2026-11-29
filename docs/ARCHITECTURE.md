@@ -97,19 +97,32 @@ stages that loop over points poll the chart's cancel flag.
   it); labels are spread vertically so they never overlap. A grouped bar
   chart labels its tallest bar at the tip.
 * **Legend.** Entries flow left to right under the title and wrap, up to
-  `MAX_LEGEND_ROWS` rows. A series icon replaces its swatch.
+  `MAX_LEGEND_ROWS` rows. A series icon replaces its swatch. Each entry
+  keeps a clickable box (`LegendEntry::bounds`: swatch and text, one row
+  tall) for `hit_target`. A hidden series (`Chart::hidden_series`) or pie
+  slice (`Chart::hidden_slices`) keeps its entry, muted to
+  `HIDDEN_LEGEND_OPACITY`, with its text struck through.
+* **Hidden series.** A hidden series keeps its palette slot and legend
+  entry and nothing else: it is left out of both axis domains, the bar
+  groups, the stacks, direct labels, highlight dots and the hit index,
+  and gets empty geometry (so `ChartLayout::series` stays in series
+  order). Hiding every series draws the empty axes.
 * **Mark geometry.** Points are mapped through both scales; bars are
   placed in category bands (grouped slots or stacked accumulators, with
   separate positive and negative stacks; only the outer visible segment
-  of each stack is rounded). When a `ChartState` is drawn, its values, x
-  values, marker scales and reveal replace the data's but the scales are
-  still built from the data, so axes stay still during transitions.
+  of each stack is rounded). Grouped bars take a slot in proportion to
+  their series' presence (1 shown, 0 hidden, in between while a toggle
+  animates). When a `ChartState` is drawn, its values, x values, marker
+  scales, visibility and reveal replace the data's; margins and tick
+  values still come from the data, and only the state's domains and plot
+  rectangle (a transition between two charts) move the axes.
 * **Gaps and bubbles.** Line and area geometry carries `breaks`, extended
   with points a log scale cannot show; `SeriesGeometry::segments` yields
   the runs. Bubble radii grow with the square root of size between the
   theme's minimum and maximum radius, with the largest size over all
   bubble series at the maximum; linear domains the caller did not fix are
-  widened so the largest bubble and its surface ring fit inside the plot.
+  widened so the largest bubble and the outer half of its border fit
+  inside the plot.
 * **Sparklines.** `Chart::sparkline` skips the title, legend, ticks, axis
   titles and gridlines; the plot fills the canvas minus the highlight dot
   radius, and the y domain fits the data (zero only for bars).
@@ -117,7 +130,11 @@ stages that loop over points poll the chart's cancel flag.
   any chart.
 * **Pie and donut (`src/polar.rs`).** A chart with a pie series is laid
   out in polar coordinates: title and a per-slice legend on top, then the
-  largest pie that fits. Each slice's percentage label goes inside when it
+  largest pie that fits. Slices share the series' arc
+  (`Series::rotation_deg`, `Series::circumference_deg`; a full turn from
+  12 o'clock by default, a negative arc counter-clockwise), and a partial
+  arc is sized and centered by its own bounding box, so a half donut
+  fills the plot. Each slice's percentage label goes inside when it
   fits the chord at the label radius; otherwise outside with a leader
   line, after reserving room only on the sides that need it. Outside
   labels are spread vertically per side (sorted, pushed down, then back
@@ -125,7 +142,8 @@ stages that loop over points poll the chart's cancel flag.
   drawn values are divided by the data's total, and `ChartState::reveal`
   scales every angle. The frame (legend, radius, center, label sides)
   always comes from a pass over the data, so frames never resize or move
-  the pie.
+  the pie; the cached layout keeps it (`pie_frame`), so a frame lays the
+  pie out once instead of two or three times. Hidden slices count as 0.
 * **Hit index.** Every mark is registered in a uniform grid of at most
   64 × 64 cells over the plot (`src/hit.rs`). Queries visit the cells
   within the hit radius and measures each mark by its exact shape:
@@ -133,6 +151,27 @@ stages that loop over points poll the chart's cancel flag.
   coordinates); ties go to the smaller bubble (drawn on top), then the
   lowest series, then point index.
   Past `MAX_ENTRIES` entries the index answers by linear scan.
+* **Legend and tooltip targets.** `ChartLayout::hit_target` checks the
+  legend boxes first, then the hit index; `Chart::toggled` flips the
+  series or slice behind a legend target.
+* **Pointer, hover and tooltip (`src/hover.rs`, `src/tooltip.rs`).** A
+  pointer resolves to marks with the chart's `TooltipMode`: the nearest
+  hit, plus (index mode) the matching-x item of every other shown line,
+  area and bar series, found in one pass over the hit items. Both the
+  hover emphasis and the tooltip are computed from the cached layout at
+  emission time, so pointer moves never re-lay the chart out. The card
+  tries eight places around the mark, each clamped inside the canvas, and
+  keeps the first that covers neither the mark, the header (title and
+  legend), a donut's callout nor a slice label (else the least-covering
+  one); padding, rows and text shrink to fit or the card is left out.
+  `Chart::state` carries the pointer's hover at full strength
+  (`ChartState::hover`), so animations fade emphasis in and out.
+* **Bubble edges.** At an axis end the caller fixed, a bubble chart's
+  scale range is inset by the largest radius plus half the border
+  instead of widening the domain.
+* **Text widths.** Widths measured through the outliner are cached per
+  chart (`MAX_CACHED_WIDTHS`), shared by the layout, every animation
+  frame and the tooltip, and reset by every builder method.
 * **Labels for drawing.** The layout keeps each placed label's text,
   anchor point, size, weight, rotation, anchor and color; the emitter
   draws them directly (stage 5).
@@ -140,8 +179,10 @@ stages that loop over points poll the chart's cancel flag.
 ## 4. Animation and state interpolation (`src/anim.rs`)
 
 * `ChartState` holds per drawn point a y value, an x value and a marker
-  scale, per series an opacity, and a global `reveal`. A missing or
-  wrongly sized entry draws the data. `Chart::state()` is the target.
+  scale, per series an opacity and a visibility, a global `reveal`, and
+  optionally the axis domains and the plot rectangle. A missing, wrongly
+  sized or invalid entry draws the chart's own. `Chart::state()` is the
+  target (hidden series at visibility 0, hidden slices at 0).
 * Entry starts: `Chart::entry_state()` (values at the drawn baseline,
   markers at radius 0, pie slices at 0), `with_baseline`, `with_reveal`
   and `with_marker_scale`.
@@ -149,14 +190,18 @@ stages that loop over points poll the chart's cancel flag.
   shape: lines resampled along x by binary search (previous gaps bridged,
   held flat past the ends; unsorted x matched by index), bars and markers
   matched by index with new ones growing in, pie values rescaled to the
-  new total so the pie stays full. Linear in the drawn points plus a
-  logarithmic search per resampled point.
+  new total so the pie keeps its arc. Visibility, axis domains (same
+  linear, log or time scale) and the plot rectangle (same canvas) start
+  at the previous chart's, so a legend toggle fades the series, narrows
+  or shrinks its bars and slides the axes and margins together. Linear in
+  the drawn points plus a logarithmic search per resampled point.
 * The layout applies `reveal` by cutting lines and areas at
   `plot.x0 + reveal × width` on an interpolated point (unsorted x is cut
   at every crossing) and leaving out markers and bars right of the cut;
   highlight dots are computed from the cut geometry. Marker scales
   multiply scatter and bubble radii; a marker at 0 is neither drawn nor
-  hit, any other keeps its full surface ring.
+  hit, any other keeps its full surface ring or border. Ticks an animated
+  domain moves off the plot are left out.
 * `AnimationState::advance(dt)` interpolates into a snapshot it owns,
   reusing its buffers: in steady state the animation itself allocates
   nothing (`tests/animation.rs` checks that the buffers never move).
@@ -170,16 +215,25 @@ stages that loop over points poll the chart's cancel flag.
 ## 5. Scene emission and output (`src/scene.rs`)
 
 * `Chart::render_into(&mut VectorScene)` clears the scene (svg-flat keeps
-  its capacity within `retained_commands`) and refills it: background,
-  one stroke for all gridlines, a clip layer around the marks, the axis,
-  legend swatches or icons, annotations, and every label via
-  `VectorScene::push_text` (translated to its anchor point and rotated
-  about it; one fill per shaped run).
+  its capacity within `retained_commands`) and refills it in nine fixed
+  layers: the surface; one stroke for all gridlines and the zero
+  baseline; a clip layer around the marks with every area wash, then bars
+  and line strokes (a hovered bar redrawn lighter), then scatter points,
+  then bubbles; the pie (a hovered slice translated out); dots,
+  annotation markers and the plot's labels via `VectorScene::push_text`
+  (translated to the anchor point and rotated about it; one fill per
+  shaped run); the legend (muted for hidden series, with a strike line
+  through the text) and the title; the crosshair and hover halos (even-odd
+  rings, so they never tint the mark); and last the tooltip card: a
+  translucent rounded fill, its border stroked inside the card, one
+  swatch and label per row.
 * Gaps: a line with breaks is one stroke with one subpath per run, its
   area one fill with each run closed to the baseline; single-point runs
   become dots.
-* Bubbles: largest first, each a surface-colored ring 2 px wider than the
-  bubble, then the translucent bubble fill.
+* Bubbles: largest first, each a translucent fill (`Theme::bubble_opacity`,
+  70%) and a stroke of `Theme::bubble_border_width` (1.5 px) in the series
+  color, so overlapping bubbles blend and the ones underneath stay
+  visible.
 * Slices: each slice is one exact outline (`polar::slice_outline`):
   straight edges moved in by half the gap so gaps keep a constant width,
   every corner a circular arc, and the apex of narrow wedges rounded in

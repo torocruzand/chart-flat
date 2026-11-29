@@ -11,9 +11,9 @@ heavier tool runs in CI or in a standalone, unpublished crate.
 | `tests/sanitization.rs` | hostile data through the whole pipeline (see below) | every PR, debug and release |
 | `tests/api.rs` | scene emission, PNG / RGBA8 / SVG outputs, frame reuse, hit testing, stacking, animation, text through a mock outliner, icons, limits, cancellation, gaps, bubbles, pie geometry and labels, sparklines | every PR, debug and release |
 | `tests/animation.rs` | every chart type's entry and update transitions at many progress values, against geometry derived from the target layout; buffer reuse; hostile timing and states | every PR, debug and release |
-| `tests/parity.rs` | Chart.js behavioral parity on known-convention datasets per chart type, axes and hit testing | every PR, debug and release |
-| `tests/destructive.rs` | every builder and output attacked with hostile numbers, canvases, limits, strings, sizes and timings; every scene finite and inside the coordinate limit | every PR, debug and release |
-| `tests/golden.rs` | golden PNGs of every chart type in both themes, and animation keyframes, text drawn with the vector font | every PR, debug and release (not under Miri) |
+| `tests/parity.rs` | Chart.js behavioral parity on known-convention datasets per chart type, axes, hit testing, bubble translucency, partial pie arcs, legend hit targets and hidden series, legend-toggle animation, tooltips (index and nearest mode, translucency, placement off the header and donut callout), hover emphasis and its animation, layer order, fixed-axis bubble insets | every PR, debug and release |
+| `tests/destructive.rs` | every builder and output attacked with hostile numbers, canvases, limits, strings, sizes, timings, arcs, hidden sets, tooltip positions and styles, hover on degenerate charts and hostile hover entries; every scene finite and inside the coordinate limit, every tooltip card inside the canvas | every PR, debug and release |
+| `tests/golden.rs` | golden PNGs of every chart type in both themes, partial arcs, hidden series in the legend, tooltips at edges and corners, hover states (index mode on lines and bars, donut pop-out, bubble halo), and animation keyframes, text drawn with the vector font | every PR, debug and release (not under Miri) |
 | Examples | `examples/*.rs` build with `--all-targets` | every PR |
 | Doctests | examples in the API docs | every PR |
 | rustdoc with `-D warnings` | broken links, missing docs | every PR |
@@ -56,15 +56,61 @@ current output:
   8 px apart.
 * Bubbles: radii follow `r_max · √(size / size_max)` clamped to the theme
   range, bubbles are ordered largest first, and a hit just inside a large
-  bubble's edge hits while the bounding-box corner does not.
+  bubble's edge hits while the bounding-box corner does not. Each bubble
+  is a fill at the theme's 70% opacity and a 1.5 px series-colored
+  border, with no surface fill; the pixel at a small bubble over a large
+  one shows the large one through it (its red channel drops by the
+  computed blend), and the pointer reaches the large bubble around the
+  small one.
+* Arcs: a default pie spans `2π` from `−π/2`; 90°, 180°, 270° and −180°
+  arcs sweep exactly that angle; a negative arc ends its first slice at
+  the start angle; NaN, infinite and out-of-range angles clamp or fall
+  back to the defaults; a 0° arc draws and hits nothing; a half donut on a
+  wide canvas is drawn more than 1.3 times larger than the full circle
+  and stays inside the plot.
+* Legend and hidden series: the center of every legend box, on every row
+  of a wrapped legend, is that series' `HitTarget::LegendItem`; a hidden
+  series leaves the y domain, the bar group (the others land exactly where
+  a chart without it puts them), the stacks and the hit index, and keeps a
+  muted legend entry; hiding every series draws the empty axes; a toggle
+  animates both ways with no bar moving more than 6 px between 1/40 steps,
+  starting exactly on the old layout and ending exactly on the new one.
+* Tooltips: the title and body name the mark (`Q1` / `North: 12.5`,
+  `Docs` / `storage: 1 (25%)`); at each corner of the plot the card goes
+  right unless that would leave the canvas and above unless that would,
+  and every label stays inside it; 50,000-character names are bounded and
+  shortened with an ellipsis; without a font the card adds exactly three
+  commands (fill, border, swatch); the SVG and PNG outputs carry the card
+  (its pixel over white is the 82% blend of `rgba(24, 24, 27)`), and
+  setting the pointer keeps the cached layout. Index mode lists every
+  shown series at the hovered x in series order (`North: 18`,
+  `South: 14`, `West: 8`), drops hidden series and series with a gap
+  there, and falls back to one row on scatter and pie charts; for every
+  slice of a donut the card avoids the callout and the title, and a point
+  under the legend gets a card that covers no legend entry.
+* Hover: a hovered scatter point is a 6 px dot directly after its 4 px
+  halo at 22% opacity, with a 1 px crosshair at its x the full plot tall;
+  a hovered bar is redrawn at exactly `lighten(color, 0.08)` with no
+  crosshair; a hovered slice is the only fill with a transform, `4 px`
+  along its middle angle; hidden series are never hovered; a hover moving
+  between points is at 0.5 on both at mid-transition and fades out
+  completely when the pointer leaves.
+* Layers: grid < baseline < area wash < line < scatter dot < bubble <
+  legend swatch < crosshair < tooltip card in the command list, and only
+  the card's own parts follow it.
+* Bubble edges: bubbles at the corners of fixed `0..=100` axes keep the
+  caller's domains and stay inside the plot, border included.
 
 * Animation (`tests/animation.rs`): a rising line sits at
   `base + (target − base) · t`; a revealed line keeps every point left of
   the cut and ends on the crossing segment at the cut; bubble radii are
-  `target · t` with each ring exactly 2 px wider; stacked bars keep their
+  `target · t`, each body followed by its 1.5 px border on the same
+  circle; stacked bars keep their
   direction and only the outer segment is rounded at every `t`; a donut's
   swept angle is `t · 2π` from 12 o'clock; a pie morph stays a full turn;
-  the pie's center, radius and legend never change during a transition.
+  the pie's center, radius and legend never change during a transition; a
+  morph between two charts starts on the old axis domains and ends
+  exactly on the new layout.
 
 ## Golden pixel tests
 
@@ -72,10 +118,16 @@ current output:
 manual's own examples (line and area, line and area with gaps, grouped and
 stacked bars, scatter with bubbles, a bubble chart, pie, donut with a
 center callout, rotated and thinned x labels, three sparklines; line,
-bars, bubbles and donut in both themes; keyframes at progress 0, 0.25,
-0.5, 0.75 and 1 of the line and area entry, stacked bars growing, bubbles
-growing and the donut sweep, whose last frame must equal the static
-chart) and compares each with
+bars, bubbles and donut in both themes; a half-donut gauge, a 270° donut
+and a counter-clockwise half pie; grouped bars with a hidden series (both
+themes) and a pie with a hidden slice; tooltips on a bar, at the right
+edge (dark), at the plot's top-left corner, on a donut slice and on a
+140 × 90 canvas; keyframes at progress 0, 0.25, 0.5, 0.75 and 1 of the
+line and area entry, stacked bars growing, bubbles growing, the donut
+sweep, a legend toggle hiding the tallest bar series and hover moving
+between two points, whose last frame must equal the static chart; hover
+states on lines in both themes, grouped bars, a donut and bubbles) and
+compares each with
 `tests/golden/<name>.png` (keyframes under `tests/golden/keyframes/`). Text is drawn with the monoline vector font in
 `tests/support/vector_font.rs`, which needs no font files and gives the
 same outlines everywhere.
@@ -116,8 +168,18 @@ SVG, and asserts that every emitted coordinate is finite:
 `tests/destructive.rs` extends this to every public builder and output:
 subnormals and `f64::MIN`, 100,000 × 100,000 canvases (a clean
 `InvalidSize`), zero and `usize::MAX` limits, a million points per mark,
-50,000-character labels, hostile states, themes and series options, and
-animation `dt` of −1, NaN and 1e9.
+50,000-character labels, hostile states (including visibility, domains
+and plot rectangles), themes and series options, animation `dt` of −1,
+NaN and 1e9, every rotation and circumference from the hostile set and
+the edge angles, a million hidden-series and hidden-slice indices, and
+tooltips at a grid of points over canvases from 1 × 1 to 300 × 200, with
+and without a font, 50,000-character names and a hostile tooltip style.
+Every attacked chart also hit-tests and hovers its legend boxes, plot
+corners and marks, and animates a legend toggle both ways. Hover and
+every tooltip mode run over a 7 × 7 grid of pointers on empty, all-NaN,
+zero-slice, single-slice, 0° arc, zero-span and 3 × 3 charts, animated in
+and out; a state with a thousand hostile hover entries and a hostile
+hover style render finite scenes.
 
 Add a case here for every new loop, allocation or input.
 

@@ -90,6 +90,11 @@ Inter, with tabular figures for tick labels.
 | Legend item gap | 16 | `layout::LEGEND_ITEM_GAP` |
 | Bar and stack gap | 2 | `Theme::bar_gap` |
 | Marker ring | 2 | `Theme::marker_ring` |
+| Bubble border | 1.5 | `Theme::bubble_border_width` |
+| Tooltip padding (vertical × horizontal) / corner / border | 8 × 11 / 6 / 1 | `TooltipStyle::padding_y`, `padding_x`, `corner_radius`, `border_width` |
+| Tooltip offset from the mark | 10 | `TooltipStyle::offset` |
+| Hover point growth / halo | 2 (4 → 6 px) / 4 at 22% | `HoverStyle::point_grow`, `halo`, `halo_opacity` |
+| Hover slice pop-out | 4 | `HoverStyle::slice_offset` |
 
 ## Layout
 
@@ -109,7 +114,10 @@ Layout is computed, never fixed:
    `layout::MAX_LEGEND_ROWS`. Swatches follow the mark: a short line for
    lines and areas, a dot for scatter and bubble, a rounded square for bars
    and slices. With the default `LegendMode::Auto` it appears for two or
-   more series, and on a pie only when some slice is left unnamed.
+   more series, and on a pie only when some slice is left unnamed. A
+   hidden series or slice keeps its entry at 45% opacity
+   (`layout::HIDDEN_LEGEND_OPACITY`), its text struck through, so a click
+   brings it back.
 
 Y ticks use nice steps (1, 2, 5 × 10ⁿ) about every 26 px of plot height;
 the domain is rounded to the same step, so the top and bottom gridlines
@@ -128,8 +136,8 @@ are labeled. The y axis has gridlines and the x axis does not, unless
 | Grouped bars | 2 px surface gap between adjacent bars; 20% of each band left around the group; the tallest bar's value at its tip |
 | Stacked bars | positive and negative stacks kept apart on either side of zero; 2 px surface gap between segments; only the outer end of each stack rounded |
 | Scatter | circles of radius 4 (8 px across) with a 2 px surface ring; an icon marker fits a 10 px box with the same ring |
-| Bubble | `r = r_max · √(size / size_max)` clamped to 4..=28 px, so area is proportional to size; 78% fill opacity with a 2 px surface ring; drawn largest first, ties by series then point |
-| Pie / donut | starts at 12 o'clock, clockwise in data order; 2 px straight gap between slices (constant width, not an angle); 3 px corner radius; donut inner radius 60% |
+| Bubble | `r = r_max · √(size / size_max)` clamped to 4..=28 px, so area is proportional to size; 70% fill opacity and a 1.5 px border in the series color (no surface ring), so overlapping bubbles blend and stay readable; drawn largest first, ties by series then point; auto domains are padded and fixed axis ends inset so every bubble stays inside the plot |
+| Pie / donut | a full circle from 12 o'clock, clockwise in data order; `Series::rotation_deg` and `circumference_deg` give half donuts and gauges (a partial arc is sized by its own bounds); 2 px straight gap between slices (constant width, not an angle); 3 px corner radius; donut inner radius 60% |
 | Gridlines | 1 px, snapped to pixel centers so they render crisp |
 | Axis line | 1 px in the axis tone, at zero when the domain spans it, else along the bottom |
 | Sparkline | 1.5 px line; no title, axes, gridlines, legend or background; y fits the data (bars include zero) |
@@ -137,6 +145,65 @@ are labeled. The y axis has gridlines and the x axis does not, unless
 
 When the surface is transparent, rings and surface gaps between touching
 marks are left out (there is no surface color to cut with).
+
+### Tooltip
+
+A compact, translucent card over the hovered mark (`Chart::tooltip_at`):
+the title (category, x value or slice name) at 11 px / 600, then one row
+per mark, a 9 px swatch in the series color and `Series: value` at 11 px
+(slices add their share), 3 px between lines, 8 × 11 px padding, 6 px
+corners. The light theme's card is `rgba(24, 24, 27, 0.82)` with a faint
+`rgba(255, 255, 255, 0.10)` border, the dark theme's
+`rgba(38, 38, 42, 0.86)` with a `rgba(255, 255, 255, 0.14)` border, both
+with light text: the data under the card stays faintly visible.
+
+* **Modes.** `TooltipMode::Auto` (the default) lists every shown line,
+  area and bar series at the hovered x in one card on line, area and bar
+  charts (Chart.js `mode: 'index'`), and the nearest mark on scatter,
+  bubble, pie and mixed charts (`mode: 'nearest'`); `Chart::tooltip_mode`
+  forces either.
+* **Placement.** 10 px right of and above the mark first, then left,
+  below, beside and centered; the first place that covers neither the
+  mark, the title and legend rows, a donut's center callout nor a slice's
+  outside label wins, else the one covering least. The card is clamped
+  2 px inside the canvas; on small canvases the padding shrinks to 4 px,
+  rows that do not fit are dropped (the hovered one stays) and long text
+  is shortened with an ellipsis.
+
+### Hover
+
+`Chart::hover_at` (or `Chart::pointer_at`, with the tooltip) emphasizes
+the marks the pointer selects, in the same mode as the tooltip:
+
+| Mark | Hovered |
+|---|---|
+| Line, area, scatter point | grows from 4 to 6 px inside a 4 px halo of its series color at 22% opacity |
+| Bubble | the same halo around its border |
+| Bar | redrawn 8% lighter in OKLCH (`theme::lighten`), hue and chroma kept |
+| Pie / donut slice | moves 4 px out from the center along its middle angle |
+| Crosshair | cartesian charts with a hovered point: 1 px vertical line at its x, the full plot tall, in `Theme::crosshair` (`rgba(25, 25, 25, 0.22)` light, `rgba(239, 239, 239, 0.22)` dark); none for bars |
+
+Every emphasis scales with its `ChartState::hover` amount, so retargeting
+an animation to the new pointer's state fades the old mark out while the
+new one grows in.
+
+### Layers
+
+Every chart type draws in the same order, so marks never cover axes,
+titles or the legend, and the tooltip is always on top:
+
+1. the surface;
+2. gridlines and the zero baseline;
+3. area gradient washes;
+4. bars and line strokes (a hovered bar redrawn lighter);
+5. scatter points, then bubbles (3–5 clipped to the plot; bubbles at an
+   axis end the caller fixed are kept inside by insetting the scale);
+6. highlight and end dots, annotation markers, tick labels, axis titles,
+   direct labels, slice labels and a donut's callout (pies draw their
+   slices just before);
+7. the legend and the title;
+8. the hover crosshair and halos;
+9. the tooltip card.
 
 ### Slice geometry
 
@@ -176,19 +243,22 @@ data, expanded to nice tick steps.
 |---|---|---|
 | Data update (`Chart::transition_from`) | cubic in-out (`Theme::easing`) | 250–400 ms |
 | Entry (`Chart::entry_state`, `with_reveal`) | quartic out, cubic out, or `Easing::SPRING` | 400–600 ms |
-| Hover highlight (drawn by the host) | cubic out | 120–150 ms |
+| Hover emphasis (`ChartState::hover`, retarget on pointer moves) | cubic out | 120–150 ms |
 
 `Theme::easing` is a suggestion the host passes to `AnimationState::new`;
 chart-flat does not apply it by itself.
 
 `Easing::SPRING` is 1.2 oscillations over the duration with a damping
-ratio of 0.55: one small overshoot, settled by the end. Axes do not
-animate: transitions keep the scales of the target data, so only marks
-move. A pie grows from zero by sweeping open from 12 o'clock, and its
-size and position never change during a transition. Lines and areas can
-draw themselves from left to right, with highlight dots following;
-scatter points and bubbles grow from radius 0 with their 2 px ring at full
-width. Hosts that
+ratio of 0.55: one small overshoot, settled by the end. Margins and tick
+values come from the target data, so nothing drifts while values count
+up; a transition between two charts slides the axis ranges and the plot
+rectangle with the marks. A pie grows from zero by sweeping open from its
+start angle, and its size and position never change during a transition.
+Lines and areas can draw themselves from left to right, with highlight
+dots following; scatter points and bubbles grow from radius 0 with their
+2 px ring or 1.5 px border at full width. Toggling a series from the
+legend fades it while its bars narrow out of their group (or its stacked
+segments shrink) and the axes follow. Hosts that
 respect a reduced-motion preference should pass a duration of zero, which
 jumps to the target.
 
@@ -199,3 +269,8 @@ jumps to the target.
 * Ties go to the smaller bubble (the one drawn on top), then the lowest
   series index, then the lowest point index, so hover results never
   flicker between equal candidates.
+* Legend entries are click targets (`Chart::hit_target`), each a box
+  around its swatch and text one legend row tall; `Chart::toggled` hides
+  or shows the series (or pie slice), as in Chart.js.
+* Hovered marks are emphasized and listed in the tooltip as described
+  under "Hover" and "Tooltip"; hidden series are never hovered.

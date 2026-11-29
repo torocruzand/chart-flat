@@ -102,20 +102,22 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 
 | Path | Purpose |
 |---|---|
-| `src/lib.rs` | `Chart` builder and outputs, `ChartError`, `ChartLimits`, `LegendMode`, `Annotation` |
+| `src/lib.rs` | `Chart` builder and outputs, hidden series and legend toggles, `ChartError`, `ChartLimits`, `LegendMode`, `Annotation` |
 | `src/data.rs` | Stage 1: `Series`, `Mark`, sanitization, LTTB downsampling |
 | `src/scale.rs` | Stage 2: `Axis`, `Scale`, nice numbers, linear / log / time / categorical ticks |
-| `src/layout.rs` | Stage 3: text measurement, margins, x label rotation, legend, mark geometry, `ChartLayout` |
-| `src/anim.rs` | Stage 4: `Easing`, `ChartState` (values, x, marker scale, opacity, reveal), `AnimationState`, morph alignment |
+| `src/layout.rs` | Stage 3: text measurement (with the per-chart width cache), margins, x label rotation, legend, mark geometry, `ChartLayout`, `hit_target` |
+| `src/anim.rs` | Stage 4: `Easing`, `ChartState` (values, x, marker scale, opacity, visibility, reveal, domains, plot), `AnimationState`, morph alignment |
 | `src/scene.rs` | Stage 5: `VectorScene` emission and the SVG serializer |
-| `src/polar.rs` | Pie and donut layout: shares, label placement, slice outlines |
-| `src/hit.rs` | Uniform-grid hit-test index (rectangles, circles, sectors), `HitResult` |
-| `src/theme.rs` | `Theme`: palettes, typography, spacing, proportions |
+| `src/polar.rs` | Pie and donut layout: shares, arcs (rotation, circumference), label placement, slice outlines |
+| `src/hit.rs` | Uniform-grid hit-test index (rectangles, circles, sectors), `HitResult`, `HitTarget` |
+| `src/hover.rs` | Pointer targets (nearest and index mode) and hover emphasis: halos, lighter bars, slice pop-out, crosshair |
+| `src/tooltip.rs` | The tooltip card: `TooltipMode`, rows, placement inside the canvas, `Tooltip` |
+| `src/theme.rs` | `Theme`, `TooltipStyle`, `HoverStyle`, `lighten`: palettes, typography, spacing, proportions |
 | `src/num.rs` | Panic-free numeric helpers |
 | `tests/sanitization.rs` | Hostile data: NaN, infinities, empty, mismatched, extreme, 1M points |
 | `tests/api.rs` | Scene emission, PNG / SVG outputs, hit testing, animation, text, icons, gaps, pie, bubble, sparkline |
 | `tests/animation.rs` | Every chart type's entry and update transitions, checked at many progress values |
-| `tests/parity.rs` | Chart.js behavioral parity per chart type |
+| `tests/parity.rs` | Chart.js behavioral parity per chart type, legend interaction, tooltips, hover, layer order |
 | `tests/destructive.rs` | Every builder and output attacked with hostile input |
 | `tests/golden.rs`, `tests/golden/` | Golden PNG regression images, animation keyframes under `keyframes/` (`CHART_FLAT_BLESS=1` regenerates) |
 | `tests/support/vector_font.rs` | Deterministic monoline vector `GlyphOutliner` for golden tests and examples |
@@ -140,7 +142,11 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 | Label length | `ChartLimits::max_label_chars`; rotated x labels also capped by `layout::MAX_X_LABEL_SHARE` |
 | Annotations | `ChartLimits::max_annotations` (error past it) |
 | Legend | `layout::MAX_LEGEND_ROWS` rows |
-| Text measurements | bounded by the label counts above; widths cache `MAX_CACHED_WIDTHS` |
+| Hidden series / slices | at most `ChartLimits::max_series` / `max_categories` indices read |
+| Pie arcs | rotation and circumference clamped to ±360°; the arc's unit box at least `polar` `MIN_ARC_BOX` on each side |
+| Tooltip | one hit-test query plus one pass over the hit items (index mode); at most one row per series; text truncated to `max_label_chars`, shortened in at most `tooltip::MAX_FIT_ROUNDS` measurements per line |
+| Hover | at most `anim::MAX_HOVER_MARKS` entries per state (and per lerp side); each looked up linearly in the hit items |
+| Text measurements | bounded by the label counts above; widths cache `layout::MAX_CACHED_WIDTHS` per chart, shared by frames and tooltips |
 | Animation | per-frame work bounded by the drawn points above; morph alignment linear in them (plus a binary search per resampled point); marker scales clamped to `anim::MAX_MARKER_SCALE` |
 | Icon markers | `layout::MAX_ICON_MARKERS` per series (circles beyond) |
 | Hit index | `hit::MAX_GRID`² cells, `hit::MAX_ENTRIES` entries, then linear scan |

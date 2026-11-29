@@ -35,7 +35,7 @@ type table for what is implemented.
 | Emits a `VectorScene` for CPU, GPU and SVG output | Depend on a GPU API: the host renders the scene |
 | Exports PNG (`Pixmap::encode_png`) and SVG strings | Draw labels when no font is provided (they are still laid out) |
 | Animates every chart type: rise, left-to-right reveal, marker growth, pie sweep, and morphs between datasets of different lengths | Run timers: the host calls `AnimationState::advance` per frame |
-| Hit-tests marks for hover and selection | Use threads, so it runs unchanged on wasm32 |
+| Hit-tests marks and legend items, draws Chart.js-style hover emphasis and translucent tooltips (nearest or index mode), toggles series from the legend | Use threads, so it runs unchanged on wasm32 |
 | Embeds `SvgDocument` icons in legends, markers and annotations | Accept unbounded input: every loop has a limit |
 
 ## Pipeline
@@ -76,6 +76,22 @@ chart.render_into(&mut scene)?;
 if let Some(hit) = chart.hit_test(320.0, 180.0) {
     println!("series {} point {} = {}", hit.series, hit.index, hit.y);
 }
+
+// Hover: the marks under the pointer grow inside a halo (bars lighten,
+// slices pop out, a crosshair follows) and a translucent tooltip lists
+// every series at that x (index mode) or the nearest mark, kept inside
+// the canvas and off the title, legend and donut callout. The cached
+// layout is kept, so this is cheap per pointer move; animate the emphasis
+// by retargeting to `hovered.state()?`.
+let hovered = chart.clone().pointer_at(Some((320.0, 180.0)));
+hovered.render_into(&mut scene)?;
+
+// Click: legend items are hit targets; toggling hides or shows a series
+// (muted and struck through in the legend), animated from the old chart.
+if let Some(target @ chart_flat::HitTarget::LegendItem { .. }) = chart.hit_target(40.0, 30.0) {
+    let next = chart.toggled(&target);
+    let anim = chart_flat::AnimationState::new(next.transition_from(&chart)?, next.state()?, 0.4, chart_flat::Easing::QuartOut);
+}
 ```
 
 Labels are drawn when the chart has a text shaper:
@@ -84,15 +100,17 @@ trait svg-flat uses for `<text>` (see svg-flat's integration guide for
 cosmic-text and rustybuzz examples).
 
 Animation: the host advances an `AnimationState` once per frame and draws
-its snapshot; the scales stay those of the target data, and a frame reuses
-the scene and the chart's cached sanitized data.
+its snapshot. Margins and tick values come from the target chart; a
+transition between two charts also slides the axis ranges and the plot
+rectangle, so nothing snaps. A frame reuses the scene, the chart's cached
+sanitized data and its measured label widths.
 
 ```rust
 use chart_flat::{AnimationState, Easing};
 
 // Entry: values rise from the baseline, markers grow from radius 0, pies
-// sweep open from 12 o'clock; `with_reveal(0.0)` also draws lines and
-// areas from left to right.
+// sweep open from their start angle (12 o'clock by default);
+// `with_reveal(0.0)` also draws lines and areas from left to right.
 let target = chart.state()?;
 let from = chart.entry_state()?.with_reveal(0.0);
 let mut anim = AnimationState::new(from, target, 0.5, Easing::QuartOut);
@@ -103,7 +121,7 @@ while anim.advance(1.0 / 120.0) {
 
 // Data update: morph from the previous chart, even when series change
 // length (lines are resampled along x, new bars and markers grow in, pie
-// weights re-balance as a full circle).
+// weights re-balance over the pie's arc).
 let next = chart.clone().series(Series::line("extra", vec![1.0, 2.0]));
 let anim = AnimationState::new(next.transition_from(&chart)?, next.state()?, 0.3, Easing::CubicInOut);
 ```
@@ -112,9 +130,10 @@ let anim = AnimationState::new(next.transition_from(&chart)?, next.state()?, 0.3
 |---|---|---|
 | Line, area | rise from the baseline; left-to-right reveal | points morph, resampled along x |
 | Bars | grow from the baseline, stacks in both directions | values morph; new bars grow |
-| Scatter, bubble | radii grow from 0, rings intact | positions morph; new points grow |
-| Pie, donut | clockwise sweep from 12 o'clock | slice weights morph |
+| Scatter, bubble | radii grow from 0, rings and borders intact | positions morph; new points grow |
+| Pie, donut | sweep from the start angle (12 o'clock by default) | slice weights morph |
 | Sparkline | as its marks, highlight dots following | as its marks |
+| Legend toggle | | the series fades; bars narrow or widen in their group, stacks shrink or grow; hidden slices shrink away; axes and margins slide |
 
 Easings: linear, cubic in / out / in-out, quartic out (Chart.js's
 default) and a damped spring.
@@ -126,8 +145,8 @@ default) and a damped spring.
 | Line and area (gradient fill) | `Series::line`, `Series::area` | split at missing values; `.span_gaps(true)` bridges them |
 | Bar, grouped and stacked, rounded caps | `Series::bar`, `Chart::stacked` | separate positive and negative stacks |
 | Scatter (circles or SVG icon markers) | `Series::scatter` | |
-| Bubble (size channel) | `Series::bubble(name, ys, sizes)` | area proportional to size, radius bounded by the theme |
-| Pie and donut | `Series::pie`, `Series::donut` | inner radius, pad angle, rounded corners, labels inside or outside without overlap, sweep and weight-morph animation, polar hit testing |
+| Bubble (size channel) | `Series::bubble(name, ys, sizes)` | area proportional to size, radius bounded by the theme; translucent fill and a series-colored border, so overlaps stay readable |
+| Pie and donut | `Series::pie`, `Series::donut` | full circle by default; half donuts and gauges with `.rotation_deg()` / `.circumference_deg()`; inner radius, pad angle, rounded corners, labels inside or outside without overlap, sweep and weight-morph animation, polar hit testing |
 | Sparklines | `Chart::sparkline(w, h)` | no chrome; min / max / last highlight dots (`Highlights`) |
 
 More sparkline and pie examples:

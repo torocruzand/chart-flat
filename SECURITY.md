@@ -38,8 +38,11 @@ there (or here, and we will forward them).
 | Extreme magnitudes (`f64::MAX`, 1e300 spans) | Domains repaired and capped at `MAX_DOMAIN`; pixel positions pinned to ±1e6 |
 | Tick explosion (tiny span at huge magnitude) | `max_ticks`, and tick loops stop when the step no longer advances |
 | Hostile labels (markup, control characters, long strings) | XML-escaped, invalid characters replaced, truncated to `max_label_chars` |
-| Hostile themes (`NaN` sizes, empty palette) | `Theme::sanitized` replaces invalid values before layout |
-| Hostile animation input (`NaN`, negative or huge dt; non-finite values, x values, marker scales, opacities or reveal; wrongly sized states) | Ignored or replaced by target or data values; easing output, marker scales and reveal clamped |
+| Hostile themes (`NaN` sizes, empty palette, hostile tooltip style) | `Theme::sanitized` and `TooltipStyle::sanitized` replace invalid values before layout |
+| Hostile animation input (`NaN`, negative or huge dt; non-finite values, x values, marker scales, opacities, visibility or reveal; empty, inverted or non-finite domains and plot rectangles; wrongly sized states) | Ignored or replaced by target or data values; easing output, marker scales, visibility and reveal clamped; a domain or plot rectangle that is invalid (or not inside the canvas) is replaced by the chart's own |
+| Hostile pie arcs (`NaN`, infinite, huge rotation or circumference) | Clamped to ±360° or replaced by the defaults; a sliver of an arc cannot ask for an unbounded radius (`polar` caps its bounding box) |
+| Huge hidden-series or hidden-slice sets | At most `max_series` or `max_categories` indices read, sorted and deduplicated |
+| Tooltips and hover (hostile pointer positions, huge labels, tiny canvases, hostile hover entries) | Non-finite pointers hit nothing; text truncated to `max_label_chars` and shortened in at most `tooltip::MAX_FIT_ROUNDS` measurements; the card is clamped inside the canvas or left out; hover entries capped at `anim::MAX_HOVER_MARKS`, amounts clamped to `0..=1`, unknown marks ignored; `HoverStyle::sanitized` bounds every size |
 | Hit-test blow-up | Grid capped at 64 × 64 cells and `MAX_ENTRIES` entries, linear fallback bounded by drawn marks |
 | Scene amplification (icons, many marks) | Host scene's `max_scene_commands`, `max_scene_commands` for scenes chart-flat creates, `MAX_ICON_MARKERS` |
 | Unbounded SVG output | `max_svg_bytes` |
