@@ -20,6 +20,10 @@
 //!   (bubbles) or an annular sector (pie and donut slices, tested in polar
 //!   coordinates).
 //! * **Hostile coordinates.** A non-finite query point returns `None`.
+//! * **Legend first.** [`HitTarget`] queries
+//!   ([`ChartLayout::hit_target`](crate::ChartLayout::hit_target)) test the
+//!   legend boxes before the index, so a click on a legend entry never
+//!   falls through to a mark under it.
 
 use std::f32::consts::TAU;
 
@@ -49,6 +53,25 @@ pub struct HitResult {
     pub anchor: Point,
     /// Distance in pixels from the query point to the mark (0 inside it).
     pub distance: f32,
+}
+
+/// What a pointer position is over: a legend item or a mark (see
+/// [`Chart::hit_target`](crate::Chart::hit_target)).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum HitTarget {
+    /// A drawn mark (the same result as
+    /// [`Chart::hit_test`](crate::Chart::hit_test)).
+    Mark(HitResult),
+    /// A legend entry: toggle it with
+    /// [`Chart::toggled`](crate::Chart::toggled).
+    LegendItem {
+        /// Index of the entry's series.
+        series_index: usize,
+        /// For a pie or donut legend, the slice's index in the caller's
+        /// values.
+        slice: Option<usize>,
+    },
 }
 
 /// One registered mark.
@@ -208,6 +231,11 @@ impl HitIndex {
         index.starts = counts;
         index.entries = entries;
         index
+    }
+
+    /// The registered marks, in registration order.
+    pub(crate) fn items(&self) -> impl Iterator<Item = &HitItem> {
+        self.items.iter()
     }
 
     /// Number of registered marks.

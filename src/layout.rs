@@ -44,20 +44,33 @@
 //!   label, a label closer than a line height to the previous one is left
 //!   out; its gridline stays.
 //! * **Bubbles fit.** Linear and time domains that the caller did not fix
-//!   are widened so the largest bubble and its surface ring fit the plot.
+//!   are widened so the largest bubble and its border fit the plot; at an
+//!   end the caller fixed, the scale's range is inset by as much instead,
+//!   so a bubble at `(0, 100)` on a `0..=100` axis stays inside the plot.
+//! * **Hidden series keep their place.** A series hidden with
+//!   [`Chart::hidden_series`] keeps its color and legend entry (muted,
+//!   struck through, still a click target) but takes no part in the axis
+//!   domains, bar groups, stacks, direct labels, highlights, marks or hit
+//!   index; its geometry is empty, so [`ChartLayout::series`] stays in
+//!   series order. While a [`ChartState::visibility`] animates it, it fades,
+//!   its bars take a proportional slot and its stacked segments shrink.
+//! * **Frames follow the state's frame.** An animation frame draws on the
+//!   state's domains and plot rectangle when it carries valid ones (a
+//!   transition between two charts); margins and tick values stay the
+//!   target's, and ticks moved off the plot are left out.
 //! * **Geometry is finite.** Every coordinate goes through the scales,
 //!   which pin positions inside `±1e6` pixels.
 //!
 //! [`ChartLimits::max_label_chars`]: crate::ChartLimits::max_label_chars
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use svg_flat::{Color, GlyphOutliner, Point, Rect, SvgDocument, TextAnchor, TextRequest};
 
 use crate::anim::{ChartState, MAX_MARKER_SCALE};
 use crate::data::{self, CleanSeries, Mark, SanitizeReport};
-use crate::hit::{HitIndex, HitItem, HitResult, HitShape};
+use crate::hit::{HitIndex, HitItem, HitResult, HitShape, HitTarget};
 use crate::num::{clamp_f32, clamp_f64};
 use crate::scale::{Scale, ScaleKind, Tick, nice_domain};
 use crate::theme::Theme;
@@ -93,6 +106,10 @@ pub const MAX_DIRECT_LABELS: usize = 4;
 /// Scatter series with more points than this draw their surface rings in
 /// one batch under all points instead of one ring per point.
 pub const MAX_RINGED_MARKERS: usize = 1024;
+
+/// Opacity of a hidden series' legend entry (swatch, text and strike
+/// line), relative to a shown one.
+pub const HIDDEN_LEGEND_OPACITY: f32 = 0.45;
 
 /// Gap between an end dot and its value label, in pixels.
 const END_LABEL_GAP: f32 = 6.0;
@@ -190,6 +207,12 @@ pub struct LegendEntry {
     pub icon: Option<Arc<SvgDocument>>,
     /// Index of the entry's label in [`ChartLayout::labels`].
     pub label: usize,
+    /// `true` when the series (or pie slice) is hidden: the entry is drawn
+    /// muted with its text struck through.
+    pub hidden: bool,
+    /// The entry's clickable box: swatch and text, one legend row tall
+    /// (see [`ChartLayout::hit_target`]).
+    pub bounds: Rect,
 }
 
 /// Pixel geometry of one series.
@@ -391,6 +414,12 @@ pub struct ChartLayout {
     /// The theme the layout was computed with (sanitized).
     pub theme: Theme,
     pub(crate) hit: HitIndex,
+    /// For a pie: whether the legend is shown and which sides have room
+    /// for outside labels, from the data (frames reuse it).
+    pub(crate) pie_frame: Option<(bool, [bool; 2])>,
+    /// Number of header labels (title and legend) at the start of
+    /// [`labels`](Self::labels): drawn above the plot's labels.
+    pub(crate) header_labels: usize,
 }
 
 impl ChartLayout {
@@ -398,6 +427,23 @@ impl ChartLayout {
     #[must_use]
     pub fn hit_test(&self, x: f32, y: f32) -> Option<HitResult> {
         self.hit.query(x, y, self.theme.hit_radius)
+    }
+
+    /// The legend entry or mark under `(x, y)` (see
+    /// [`Chart::hit_target`]).
+    #[must_use]
+    pub fn hit_target(&self, x: f32, y: f32) -> Option<HitTarget> {
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let inside = |r: &Rect| x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
+        if let Some(e) = self.legend.iter().find(|e| inside(&e.bounds)) {
+            return Some(HitTarget::LegendItem {
+                series_index: e.series,
+                slice: e.slice,
+            });
+        }
+        self.hit_test(x, y).map(HitTarget::Mark)
     }
 
     /// The spatial index used by [`hit_test`](Self::hit_test).
@@ -432,22 +478,27 @@ pub fn estimate_width(text: &str, size: f32) -> f32 {
     em * size
 }
 
+/// Measured label widths by `(text, size bits, weight)`: shared by a
+/// chart's layout, its animation frames and its tooltips, and reset by
+/// every builder method (the outliner or font may have changed).
+pub(crate) type WidthCache = Mutex<HashMap<(String, u32, u16), f32>>;
+
 /// Measures label widths, through the host outliner when there is one.
 pub(crate) struct TextEngine<'a> {
     outliner: Option<&'a dyn GlyphOutliner>,
     family: &'a str,
-    cache: HashMap<(String, u32, u16), f32>,
+    cache: &'a WidthCache,
 }
 
-/// Most widths a [`TextEngine`] remembers.
-const MAX_CACHED_WIDTHS: usize = 4096;
+/// Most widths a chart remembers.
+pub const MAX_CACHED_WIDTHS: usize = 4096;
 
 impl<'a> TextEngine<'a> {
-    pub(crate) fn new(outliner: Option<&'a dyn GlyphOutliner>, family: &'a str) -> Self {
+    pub(crate) fn new(outliner: Option<&'a dyn GlyphOutliner>, family: &'a str, cache: &'a WidthCache) -> Self {
         TextEngine {
             outliner,
             family,
-            cache: HashMap::new(),
+            cache,
         }
     }
 
@@ -457,12 +508,15 @@ impl<'a> TextEngine<'a> {
             return estimate_width(text, size);
         };
         let key = (text.to_owned(), size.to_bits(), weight);
-        if let Some(&w) = self.cache.get(&key) {
+        // A poisoned lock only costs the cache, never the measurement.
+        if let Some(&w) = self.cache.lock().ok().as_ref().and_then(|c| c.get(&key)) {
             return w;
         }
         let w = measure_with(outliner, self.family, text, size, weight).unwrap_or_else(|| estimate_width(text, size));
-        if self.cache.len() < MAX_CACHED_WIDTHS {
-            self.cache.insert(key, w);
+        if let Ok(mut cache) = self.cache.lock()
+            && cache.len() < MAX_CACHED_WIDTHS
+        {
+            cache.insert(key, w);
         }
         w
     }
@@ -499,10 +553,13 @@ pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
 }
 
 /// Lays out `chart`, drawing `state` instead of the data values when given.
+/// `base` is the chart's own (static) layout, when known: an animation
+/// frame reuses what does not depend on the drawn values from it.
 pub(crate) fn compute(
     chart: &Chart,
     clean: &[CleanSeries],
     state: Option<&ChartState>,
+    base: Option<&ChartLayout>,
 ) -> Result<ChartLayout, ChartError> {
     let (width, height) = (chart.width, chart.height);
     let pixels = u64::from(width) * u64::from(height);
@@ -528,14 +585,17 @@ pub(crate) fn compute(
     let (w, h) = (width as f32, height as f32);
     let outliner = chart.outliner_ref();
     let family = theme.font_family.clone();
-    let mut text = TextEngine::new(outliner, &family);
+    let mut text = TextEngine::new(outliner, &family, &chart.widths);
     let max_chars = limits.max_label_chars;
     let max_ticks = limits.max_ticks.max(2);
     if let Some(pie) = chart.series.iter().position(|s| s.mark() == Mark::Pie) {
-        return crate::polar::layout_pie(chart, pie, clean, reports, state, theme, &mut text);
+        let frame = base.and_then(|b| b.pie_frame);
+        return crate::polar::layout_pie(chart, pie, clean, reports, state, frame, theme, &mut text);
     }
     let spark = chart.sparkline;
     let colors = series_colors(chart, &theme);
+    // Hidden series keep their colors and legend entries, nothing else.
+    let shown: Vec<bool> = (0..chart.series.len()).map(|i| !chart.is_series_hidden(i)).collect();
 
     // Scales: kinds and domains (ranges are set once margins are known).
     let has_bars = chart.series.iter().any(|s| s.mark() == Mark::Bar);
@@ -549,9 +609,9 @@ pub(crate) fn compute(
         .take(limits.max_categories)
         .map(|c| truncate_chars(c, max_chars))
         .collect();
-    let x_domain = x_domain(chart, clean, x_kind, categories.len());
+    let x_domain = x_domain(chart, clean, &shown, x_kind, categories.len());
     let stacks = if chart.stacked && has_bars {
-        Some(stack_extents(chart, clean, limits.max_categories))
+        Some(stack_extents(chart, clean, &shown, limits.max_categories))
     } else {
         None
     };
@@ -560,6 +620,7 @@ pub(crate) fn compute(
     // Title and legend (top margin).
     let mut labels = Vec::new();
     let mut legend = Vec::new();
+    let mut header_labels = 0;
     let top = if spark {
         theme.padding
     } else {
@@ -576,9 +637,11 @@ pub(crate) fn compute(
                 color,
                 shape: SwatchShape::for_mark(s.mark()),
                 icon: s.icon_document().cloned(),
+                hidden: !shown.get(i).copied().unwrap_or(true),
             })
             .collect();
         let below = legend_block(chart, &theme, &mut text, &mut labels, &mut legend, items, top, w);
+        header_labels = labels.len();
         // Room for the top tick label when no legend separates it from
         // the title.
         if legend.is_empty() && chart.title.is_some() {
@@ -591,7 +654,7 @@ pub(crate) fn compute(
     // Y ticks: values depend only on the domain.
     let est_plot_h = (h - top - theme.padding - 3.0 * theme.tick_size * LINE_HEIGHT).max(1.0);
     let y_hint = clamp_f32(est_plot_h / 26.0, 2.0, chart.y_axis.tick_hint().max(2) as f32) as usize;
-    let (y_domain, y_step_nice) = y_domain(chart, clean, stacks.as_ref(), y_kind, y_hint);
+    let (y_domain, y_step_nice) = y_domain(chart, clean, &shown, stacks.as_ref(), y_kind, y_hint);
     let y_probe = Scale::new(y_kind, y_domain, (0.0, 1.0));
     let y_ticks = match y_step_nice {
         _ if spark => Vec::new(),
@@ -680,12 +743,12 @@ pub(crate) fn compute(
             _ => None,
         })
         .unwrap_or_else(|| (y_domain.1 - y_domain.0).abs() / 5.0);
-    let end_texts = end_label_texts(chart, clean, state, spark, y_step, &theme, &mut text);
+    let end_texts = end_label_texts(chart, clean, &shown, state, spark, y_step, &theme, &mut text);
     // The room comes from the data and the domain's ends, never from an
     // animation frame's values, so the plot (and every x position) stays
     // put while the labels count up.
     let end_w = if end_texts.iter().any(Option::is_some) {
-        let data_w = end_label_texts(chart, clean, None, spark, y_step, &theme, &mut text)
+        let data_w = end_label_texts(chart, clean, &shown, None, spark, y_step, &theme, &mut text)
             .iter()
             .flatten()
             .map(|e| e.2)
@@ -724,10 +787,16 @@ pub(crate) fn compute(
             y1: (h - bottom).max(top + 1.0),
         }
     };
+    // An animation frame may carry its own plot rectangle (a transition
+    // between two layouts); it must lie inside the canvas.
+    let plot = state
+        .and_then(|st| st.plot)
+        .filter(|&r| crate::anim::valid_rect(r) && r.x0 >= 0.0 && r.y0 >= 0.0 && r.x1 <= w && r.y1 <= h)
+        .unwrap_or(plot);
     // Bubbles: widen linear domains so the largest bubble fits the plot.
     let (x_domain, y_domain) = if chart.series.iter().any(|s| s.mark() == Mark::Bubble) {
-        // The surface ring is drawn outside the bubble: it must fit too.
-        let r = theme.bubble_max_radius + theme.marker_ring;
+        // Half the border is drawn outside the bubble: it must fit too.
+        let r = theme.bubble_max_radius + theme.bubble_border_width / 2.0;
         (
             pad_domain(x_kind, x_domain, r, plot.width(), chart.x_axis.fixed_bounds()),
             pad_domain(y_kind, y_domain, r, plot.height(), chart.y_axis.fixed_bounds()),
@@ -735,8 +804,29 @@ pub(crate) fn compute(
     } else {
         (x_domain, y_domain)
     };
-    let x_scale = Scale::new(x_kind, x_domain, (f64::from(plot.x0), f64::from(plot.x1)));
-    let y_scale = Scale::new(y_kind, y_domain, (f64::from(plot.y1), f64::from(plot.y0)));
+    // An animation frame may carry its own domains (a transition between
+    // axis ranges): the marks, gridlines and tick labels follow them, the
+    // margins and tick values stay the target's.
+    let animated = |d: Option<(f64, f64)>, kind: ScaleKind| {
+        d.filter(|&d| kind != ScaleKind::Categorical && crate::anim::valid_domain(d))
+    };
+    let x_domain = state.and_then(|st| animated(st.x_domain, x_kind)).unwrap_or(x_domain);
+    let y_domain = state.and_then(|st| animated(st.y_domain, y_kind)).unwrap_or(y_domain);
+    // Bubbles at an end the caller fixed cannot widen the domain there;
+    // the scale's range is inset instead, so they stay inside the plot.
+    let (xi, yi) = if chart.series.iter().any(|s| s.mark() == Mark::Bubble) {
+        let r = theme.bubble_max_radius + theme.bubble_border_width / 2.0;
+        (
+            fixed_inset(x_kind, chart.x_axis.fixed_bounds(), r, plot.width()),
+            fixed_inset(y_kind, chart.y_axis.fixed_bounds(), r, plot.height()),
+        )
+    } else {
+        ((0.0, 0.0), (0.0, 0.0))
+    };
+    let x_range = (f64::from(plot.x0 + xi.0), f64::from(plot.x1 - xi.1));
+    let y_range = (f64::from(plot.y1 - yi.0), f64::from(plot.y0 + yi.1));
+    let x_scale = Scale::new(x_kind, x_domain, x_range);
+    let y_scale = Scale::new(y_kind, y_domain, y_range);
 
     // Gridlines and tick labels.
     let mut grid = Vec::new();
@@ -744,8 +834,13 @@ pub(crate) fn compute(
     // On a plot too short for every tick label, labels closer than a line
     // height to the last one kept are left out (their gridlines stay).
     let mut last_y_label: Option<f32> = None;
+    // Ticks an animated domain moves off the plot are left out.
+    let on_plot_y = |py: f32| py >= plot.y0 - 0.5 && py <= plot.y1 + 0.5;
+    let on_plot_x = |px: f32| px >= plot.x0 - 0.5 && px <= plot.x1 + 0.5;
     for (value, s, tw) in y_tick_labels {
-        let Some(py) = y_scale.map(value) else { continue };
+        let Some(py) = y_scale.map(value).filter(|&py| on_plot_y(py)) else {
+            continue;
+        };
         if chart.y_axis.grid_setting().unwrap_or(true) {
             let y = snap(py);
             grid.push((Point::new(plot.x0, y), Point::new(plot.x1, y)));
@@ -767,7 +862,9 @@ pub(crate) fn compute(
         ));
     }
     for (k, (value, s, tw)) in x_labels.into_iter().enumerate() {
-        let Some(px) = x_scale.map(value) else { continue };
+        let Some(px) = x_scale.map(value).filter(|&px| on_plot_x(px)) else {
+            continue;
+        };
         if chart.x_axis.grid_setting().unwrap_or(false) && x_kind != ScaleKind::Categorical {
             let x = snap(px);
             grid.push((Point::new(x, plot.y0), Point::new(x, plot.y1)));
@@ -845,12 +942,13 @@ pub(crate) fn compute(
     let baseline = (Point::new(plot.x0, base_y), Point::new(plot.x1, base_y));
 
     // Marks.
-    let (series, items) = mark_geometry(chart, clean, state, &theme, &colors, &x_scale, &y_scale, plot)?;
+    let scales = (&x_scale, &y_scale);
+    let (series, items) = mark_geometry(chart, clean, &shown, state, &theme, &colors, scales, plot)?;
     let hit = HitIndex::build(plot, items);
-    let mut highlights = highlight_dots(chart.highlights, &series, &theme);
+    let mut highlights = highlight_dots(chart.highlights, &series, &shown, &theme);
     end_labels(&series, end_texts, plot, &theme, &mut labels, &mut highlights);
     if chart.direct_labels && !chart.stacked && !spark {
-        peak_bar_label(&series, y_step, &theme, &mut text, &mut labels);
+        peak_bar_label(&series, &shown, y_step, &theme, &mut text, &mut labels);
     }
     let bubble_order = bubble_order(&series);
 
@@ -904,6 +1002,8 @@ pub(crate) fn compute(
         reports,
         theme,
         hit,
+        pie_frame: None,
+        header_labels,
     })
 }
 
@@ -969,16 +1069,21 @@ pub(crate) fn value_text(v: f64, step: f64) -> String {
 /// End-value label texts, one slot per series: `(drawn last value, text,
 /// width)` for line and area series when the chart has one to
 /// [`MAX_DIRECT_LABELS`] of them.
+#[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
 fn end_label_texts(
     chart: &Chart,
     clean: &[CleanSeries],
+    shown: &[bool],
     state: Option<&ChartState>,
     spark: bool,
     step: f64,
     theme: &Theme,
     text: &mut TextEngine<'_>,
 ) -> Vec<Option<(f64, String, f32)>> {
-    let lines = chart.series.iter().filter(|s| s.mark().is_line()).count();
+    let visible = |i: usize| shown.get(i).copied().unwrap_or(true);
+    let lines = (chart.series.iter().enumerate())
+        .filter(|&(i, s)| s.mark().is_line() && visible(i))
+        .count();
     let on = chart.direct_labels && !spark && (1..=MAX_DIRECT_LABELS).contains(&lines);
     chart
         .series
@@ -986,7 +1091,7 @@ fn end_label_texts(
         .zip(clean)
         .enumerate()
         .map(|(i, (s, c))| {
-            if !on || !s.mark().is_line() {
+            if !on || !s.mark().is_line() || !visible(i) {
                 return None;
             }
             let j = c.points.len().checked_sub(1)?;
@@ -1059,13 +1164,17 @@ fn end_labels(
 /// Labels the tallest positive bar of a grouped bar chart at its tip.
 fn peak_bar_label(
     series: &[SeriesGeometry],
+    shown: &[bool],
     step: f64,
     theme: &Theme,
     text: &mut TextEngine<'_>,
     labels: &mut Vec<PlacedLabel>,
 ) {
     let mut best: Option<(f64, Rect, f32)> = None;
-    for g in series.iter().filter(|g| g.mark == Mark::Bar) {
+    for g in series
+        .iter()
+        .filter(|g| g.mark == Mark::Bar && shown.get(g.series).copied().unwrap_or(true))
+    {
         for ((r, &v), &neg) in g.bars.iter().zip(&g.values).zip(&g.bar_negative) {
             if !neg && v > 0.0 && best.is_none_or(|(b, _, _)| v > b) {
                 best = Some((v, *r, g.opacity));
@@ -1101,12 +1210,12 @@ fn bubble_order(series: &[SeriesGeometry]) -> Vec<(usize, usize)> {
 }
 
 /// Highlight dots for line, area and bar series.
-fn highlight_dots(h: Highlights, series: &[SeriesGeometry], theme: &Theme) -> Vec<HighlightDot> {
+fn highlight_dots(h: Highlights, series: &[SeriesGeometry], shown: &[bool], theme: &Theme) -> Vec<HighlightDot> {
     let mut out = Vec::new();
     if !h.any() {
         return out;
     }
-    for g in series {
+    for g in series.iter().filter(|g| shown.get(g.series).copied().unwrap_or(true)) {
         let tops: Vec<Point> = match g.mark {
             Mark::Line | Mark::Area => g.points.clone(),
             Mark::Bar => g
@@ -1253,10 +1362,10 @@ pub fn solve_rotation(spacing: f32, max_width: f32, line_h: f32, gap: f32, count
 }
 
 /// X domain for the scale kind.
-fn x_domain(chart: &Chart, clean: &[CleanSeries], kind: ScaleKind, n_categories: usize) -> (f64, f64) {
+fn x_domain(chart: &Chart, clean: &[CleanSeries], shown: &[bool], kind: ScaleKind, n_categories: usize) -> (f64, f64) {
+    let visible = || clean.iter().zip(shown).filter(|(_, on)| **on).map(|(c, _)| c);
     if kind == ScaleKind::Categorical {
-        let n = clean
-            .iter()
+        let n = visible()
             .filter_map(CleanSeries::x_extent)
             .map(|(_, hi)| clamp_f64(hi, 0.0, chart.limits.max_categories as f64) as usize + 1)
             .max()
@@ -1265,23 +1374,31 @@ fn x_domain(chart: &Chart, clean: &[CleanSeries], kind: ScaleKind, n_categories:
             .clamp(1, chart.limits.max_categories.max(1));
         return (0.0, (n - 1) as f64);
     }
-    let ext = union(clean.iter().filter_map(CleanSeries::x_extent));
+    let ext = union(visible().filter_map(CleanSeries::x_extent));
     let (lo, hi) = ext.unwrap_or((0.0, 1.0));
     let (fmin, fmax) = chart.x_axis.fixed_bounds();
     (fmin.unwrap_or(lo), fmax.unwrap_or(hi))
 }
 
-/// Y domain: data extents (or stacked sums), zero for bars and areas,
-/// fixed bounds, and nice rounding for linear scales (with the step it
-/// rounded to).
+/// Y domain of the shown series: data extents (or stacked sums), zero for
+/// bars and areas, fixed bounds, and nice rounding for linear scales (with
+/// the step it rounded to).
 fn y_domain(
     chart: &Chart,
     clean: &[CleanSeries],
+    shown: &[bool],
     stacks: Option<&(f64, f64)>,
     kind: ScaleKind,
     hint: usize,
 ) -> ((f64, f64), Option<f64>) {
-    let mut ext = union(clean.iter().filter_map(CleanSeries::y_extent));
+    let visible = |i: usize| shown.get(i).copied().unwrap_or(true);
+    let mut ext = union(
+        clean
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| visible(i))
+            .filter_map(|(_, c)| c.y_extent()),
+    );
     if let Some(&(lo, hi)) = stacks {
         ext = union(ext.into_iter().chain([(lo, hi)]));
     }
@@ -1291,7 +1408,8 @@ fn y_domain(
     } else {
         &[Mark::Bar, Mark::Area]
     };
-    let wants_zero = chart.y_axis.includes_zero() || chart.series.iter().any(|s| zero_marks.contains(&s.mark()));
+    let wants_zero = chart.y_axis.includes_zero()
+        || (chart.series.iter().enumerate()).any(|(i, s)| visible(i) && zero_marks.contains(&s.mark()));
     if wants_zero && kind != ScaleKind::Log {
         lo = lo.min(0.0);
         hi = hi.max(0.0);
@@ -1321,6 +1439,18 @@ fn pad_domain(kind: ScaleKind, domain: (f64, f64), r: f32, len: f32, fixed: (Opt
     (clamp_f64(lo, -limit, limit), clamp_f64(hi, -limit, limit))
 }
 
+/// Pixels to inset a linear or time scale's range at each end the caller
+/// fixed, so `r` pixels fit there (none when the range is too short).
+fn fixed_inset(kind: ScaleKind, fixed: (Option<f64>, Option<f64>), r: f32, len: f32) -> (f32, f32) {
+    if !matches!(kind, ScaleKind::Linear | ScaleKind::Time) || len.is_nan() || len <= 4.0 * r {
+        return (0.0, 0.0);
+    }
+    (
+        if fixed.0.is_some() { r } else { 0.0 },
+        if fixed.1.is_some() { r } else { 0.0 },
+    )
+}
+
 /// Union of extents.
 fn union(it: impl Iterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
     it.fold(None, |acc, (lo, hi)| match acc {
@@ -1329,12 +1459,13 @@ fn union(it: impl Iterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
     })
 }
 
-/// Lowest negative and highest positive stacked sums over all categories.
-fn stack_extents(chart: &Chart, clean: &[CleanSeries], max_categories: usize) -> (f64, f64) {
+/// Lowest negative and highest positive stacked sums of the shown series
+/// over all categories.
+fn stack_extents(chart: &Chart, clean: &[CleanSeries], shown: &[bool], max_categories: usize) -> (f64, f64) {
     let mut pos = vec![0.0f64; max_categories.min(1 << 20)];
     let mut neg = pos.clone();
-    for (s, c) in chart.series.iter().zip(clean) {
-        if s.mark() != Mark::Bar {
+    for ((s, c), &on) in chart.series.iter().zip(clean).zip(shown) {
+        if s.mark() != Mark::Bar || !on {
             continue;
         }
         for p in &c.points {
@@ -1369,6 +1500,7 @@ pub(crate) struct LegendItem<'a> {
     pub(crate) color: Color,
     pub(crate) shape: SwatchShape,
     pub(crate) icon: Option<Arc<SvgDocument>>,
+    pub(crate) hidden: bool,
 }
 
 /// Places the legend below `top` when the chart's legend mode shows it
@@ -1412,6 +1544,11 @@ pub(crate) fn legend_block(
             break;
         }
         let cy = top + row as f32 * row_h + row_h / 2.0;
+        let ink = if item.hidden {
+            theme.text_muted.with_opacity(HIDDEN_LEGEND_OPACITY)
+        } else {
+            theme.text_muted
+        };
         labels.push(label(
             name,
             x + sw + LEGEND_SWATCH_GAP,
@@ -1421,7 +1558,7 @@ pub(crate) fn legend_block(
             tw,
             Anchor::Start,
             0.0,
-            theme.text_muted,
+            ink,
         ));
         legend.push(LegendEntry {
             series: item.series,
@@ -1431,6 +1568,13 @@ pub(crate) fn legend_block(
             color: item.color,
             icon: item.icon,
             label: labels.len() - 1,
+            hidden: item.hidden,
+            bounds: Rect {
+                x0: x,
+                y0: cy - row_h / 2.0,
+                x1: x + sw + LEGEND_SWATCH_GAP + tw,
+                y1: cy + row_h / 2.0,
+            },
         });
         x += entry_w;
     }
@@ -1442,19 +1586,32 @@ pub(crate) fn legend_block(
     top + rows as f32 * row_h + if rows > 0 { theme.label_gap } else { 0.0 }
 }
 
-/// Pixel geometry and hit items for every series.
+/// Pixel geometry and hit items for every series. A series' presence (its
+/// [`ChartState::visibility`], else 1 when shown and 0 when hidden) fades
+/// it, narrows its bars within their group and shrinks its stacked
+/// segments; a series at presence 0 gets empty geometry. Only shown series
+/// can be hit.
 #[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
+#[expect(clippy::too_many_lines, reason = "one pass over the series")]
 fn mark_geometry(
     chart: &Chart,
     clean: &[CleanSeries],
+    shown: &[bool],
     state: Option<&ChartState>,
     theme: &Theme,
     colors: &[Color],
-    x_scale: &Scale,
-    y_scale: &Scale,
+    (x_scale, y_scale): (&Scale, &Scale),
     plot: Rect,
 ) -> Result<(Vec<SeriesGeometry>, Vec<HitItem>), ChartError> {
     let cancel = chart.cancel.as_deref();
+    let visible = |i: usize| shown.get(i).copied().unwrap_or(true);
+    let presence = |i: usize| {
+        state
+            .and_then(|st| st.visibility.get(i))
+            .copied()
+            .filter(|v| v.is_finite())
+            .map_or(if visible(i) { 1.0 } else { 0.0 }, |v| clamp_f32(v, 0.0, 1.0))
+    };
     let (dlo, dhi) = y_scale.domain();
     let base_value = if y_scale.kind() == ScaleKind::Log {
         dlo
@@ -1477,15 +1634,28 @@ fn mark_geometry(
     let mut pos_top: Vec<Option<(usize, usize)>> = vec![None; stack_slots];
     let mut neg_top = pos_top.clone();
     // Bar widths: at most `bar_max_width`, `bar_gap` apart, centered in
-    // the band; leftover band space stays empty.
-    let bars_per_group = if chart.stacked { 1 } else { bar_series.len().max(1) };
+    // the band; leftover band space stays empty. Grouped bars take a slot
+    // in proportion to their series' presence, so a series being hidden
+    // narrows out of its group while the others close the gap.
+    let weights: Vec<f32> = bar_series.iter().map(|&i| presence(i)).collect();
+    let shown_bars = if chart.stacked {
+        1.0
+    } else {
+        weights.iter().sum::<f32>()
+    };
+    let slots = shown_bars.max(1.0);
     let avail = x_scale.band_width() * (1.0 - theme.bar_group_gap);
-    let per = avail / bars_per_group as f32;
+    let per = avail / slots;
     let gap = theme.bar_gap.min(per * 0.5);
-    let bar_w = ((avail - gap * (bars_per_group - 1) as f32) / bars_per_group as f32)
+    let bar_w = ((avail - gap * (slots - 1.0)) / slots)
         .min(theme.bar_max_width)
         .max(0.0);
-    let group_w = bar_w * bars_per_group as f32 + gap * (bars_per_group - 1) as f32;
+    let last_w = if chart.stacked {
+        1.0
+    } else {
+        weights.iter().rev().copied().find(|&w| w > 0.0).unwrap_or(0.0)
+    };
+    let group_w = (shown_bars * (bar_w + gap) - gap * last_w).max(0.0);
     // Largest bubble size over all bubble series: drawn at the max radius.
     let max_size = chart
         .series
@@ -1510,10 +1680,13 @@ fn mark_geometry(
         let scales = state
             .and_then(|st| st.marker_scale.get(i))
             .filter(|v| v.len() == c.points.len());
+        let presence = presence(i);
         let opacity = state
             .and_then(|st| st.opacity.get(i))
             .copied()
-            .map_or(1.0, |o| clamp_f32(o, 0.0, 1.0));
+            .map_or(1.0, |o| clamp_f32(o, 0.0, 1.0))
+            * presence;
+        let hittable = visible(i);
         let value = |j: usize, y: f64| {
             override_values
                 .and_then(|v| v.get(j))
@@ -1549,9 +1722,19 @@ fn mark_geometry(
             baseline,
             icon: None,
         };
+        if presence <= 0.0 {
+            // Hidden: kept in series order, with nothing to draw.
+            out.push(g);
+            continue;
+        }
         if s.mark() == Mark::Bar {
             let k = bar_series.iter().position(|&b| b == i).unwrap_or(0);
-            let offset = if chart.stacked { 0 } else { k };
+            let (offset, width) = if chart.stacked {
+                (0.0, bar_w)
+            } else {
+                let before: f32 = weights.iter().take(k).sum();
+                (before, bar_w * presence)
+            };
             for (j, p) in c.points.iter().enumerate() {
                 let Some(cx) = x_scale.map(p.x.floor()) else { continue };
                 if !reveal.shows(cx) {
@@ -1568,8 +1751,9 @@ fn mark_geometry(
                         };
                         match acc {
                             Some(a) => {
+                                // A fading series' segment shrinks with it.
                                 let from = *a;
-                                *a += v;
+                                *a += v * f64::from(presence);
                                 (from, *a)
                             }
                             None => (base_value, v),
@@ -1580,12 +1764,12 @@ fn mark_geometry(
                 let (Some(y_from), Some(y_to)) = (y_scale.map(from), y_scale.map(to)) else {
                     continue;
                 };
-                let x0 = cx - group_w / 2.0 + offset as f32 * (bar_w + gap);
+                let x0 = cx - group_w / 2.0 + offset * (bar_w + gap);
                 let negative = to < from;
                 let mut rect = Rect {
                     x0,
                     y0: y_from.min(y_to),
-                    x1: x0 + bar_w,
+                    x1: x0 + width,
                     y1: y_from.max(y_to),
                 };
                 // A stacked segment leaves a surface gap to the one below.
@@ -1596,15 +1780,17 @@ fn mark_geometry(
                         rect.y1 = (rect.y1 - theme.bar_gap).max(rect.y0);
                     }
                 }
-                items.push(HitItem {
-                    series: i,
-                    index: p.index,
-                    x: p.x,
-                    y: p.y,
-                    anchor: Point::new(cx, y_to),
-                    rect,
-                    shape: HitShape::Rect,
-                });
+                if hittable {
+                    items.push(HitItem {
+                        series: i,
+                        index: p.index,
+                        x: p.x,
+                        y: p.y,
+                        anchor: Point::new((rect.x0 + rect.x1) / 2.0, y_to),
+                        rect,
+                        shape: HitShape::Rect,
+                    });
+                }
                 // A segment of zero height (a bar growing from 0, or a value
                 // morphing through 0) is invisible: it must not take the
                 // rounded cap from the visible segment below it.
@@ -1661,8 +1847,9 @@ fn mark_geometry(
                     }
                     _ => (point_r, HitShape::Rect),
                 };
-                // Invisible marks (scale 0, or not yet revealed) cannot be hit.
-                if r <= 0.0 || !reveal.shows(px) {
+                // Invisible marks (scale 0, not yet revealed, or hidden)
+                // cannot be hit.
+                if r <= 0.0 || !reveal.shows(px) || !hittable {
                     continue;
                 }
                 items.push(HitItem {

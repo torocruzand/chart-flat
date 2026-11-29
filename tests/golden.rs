@@ -354,7 +354,7 @@ fn keyframes_stacked_bars() {
 #[test]
 #[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn keyframes_bubbles() {
-    // Radii grow from 0 with their surface rings.
+    // Radii grow from 0 with their borders.
     let chart = traffic(Theme::light());
     let from = chart.entry_state().expect("entry");
     check_keyframes("bubbles", &chart, &from, Easing::CubicOut);
@@ -367,4 +367,153 @@ fn keyframes_donut() {
     let chart = hours(Theme::light());
     let from = chart.entry_state().expect("entry");
     check_keyframes("donut", &chart, &from, Easing::CubicOut);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn partial_arcs() {
+    // A gauge arching over the top, from 9 o'clock to 3 o'clock.
+    let gauge = Chart::new(360, 240)
+        .glyph_outliner(font())
+        .title("Disk used")
+        .categories(["Used", "Free"])
+        .series(
+            Series::donut("disk", vec![72.0, 28.0])
+                .rotation_deg(-180.0)
+                .circumference_deg(180.0)
+                .center_text("72%", "of 2 TB"),
+        );
+    check("gauge_half", &gauge);
+    // Three quarters of a donut, from 12 o'clock.
+    let three_quarters = Chart::new(360, 240)
+        .glyph_outliner(font())
+        .title("Hours by activity, 270°")
+        .categories(["Build", "Test", "Docs"])
+        .series(Series::donut("hours", vec![38.0, 24.0, 6.0]).circumference_deg(270.0));
+    check("donut_270", &three_quarters);
+    // The right half of a pie, counter-clockwise from 6 o'clock.
+    let half = Chart::new(360, 240)
+        .glyph_outliner(font())
+        .title("Storage, right half")
+        .categories(["Video", "Images", "Docs", "Code"])
+        .series(
+            Series::pie("storage", vec![46.0, 27.0, 14.0, 9.0])
+                .rotation_deg(90.0)
+                .circumference_deg(-180.0),
+        );
+    check("pie_half", &half);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn hidden_series_legend() {
+    // "South" is hidden: muted and struck through in the legend, not drawn,
+    // and the remaining bars close the gap.
+    check("legend_hidden_bars", &deploys(Theme::light()).hidden_series(&[1]));
+    check("legend_hidden_bars_dark", &deploys(Theme::dark()).hidden_series(&[1]));
+    // A hidden pie slice: the others share the circle and the percentages.
+    let pie = Chart::new(360, 240)
+        .glyph_outliner(font())
+        .title("Storage by type")
+        .legend(chart_flat::LegendMode::Show)
+        .categories(["Video", "Images", "Docs", "Code", "Logs", "Other"])
+        .series(Series::pie("storage", vec![46.0, 27.0, 14.0, 9.0, 3.0, 1.0]))
+        .hidden_slices(&[0]);
+    check("legend_hidden_slice", &pie);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn tooltips() {
+    // On a bar: right of it and above.
+    let bars = deploys(Theme::light());
+    let bar = bars.layout().unwrap().series[0].bars[1];
+    check(
+        "tooltip_bar",
+        &bars.tooltip_at(Some(((bar.x0 + bar.x1) / 2.0, bar.y0 + 6.0))),
+    );
+    // Near the right edge: flipped to the left of the point.
+    let lines = requests(Theme::dark());
+    let p = *lines.layout().unwrap().series[0].points.last().unwrap();
+    check("tooltip_line_right_edge_dark", &lines.tooltip_at(Some((p.x, p.y))));
+    // At the top-left corner of the plot: right of the point and below it.
+    let corners = Chart::new(360, 240)
+        .glyph_outliner(font())
+        .title("Corners")
+        .x_axis(Axis::new().min(0.0).max(100.0))
+        .y_axis(Axis::new().min(0.0).max(100.0))
+        .series(
+            Series::bubble("c", vec![100.0, 100.0, 0.0, 0.0], vec![4.0, 1.0, 1.0, 1.0])
+                .with_x(vec![0.0, 100.0, 0.0, 100.0]),
+        );
+    let q = corners.layout().unwrap().series[0].points[0];
+    check("tooltip_bubble_corner", &corners.tooltip_at(Some((q.x, q.y))));
+    // A slice: category, value and share.
+    let donut = hours(Theme::light());
+    let anchor = donut.layout().unwrap().hit_test(180.0, 60.0).map(|h| h.anchor).unwrap();
+    check("tooltip_donut", &donut.tooltip_at(Some((anchor.x, anchor.y))));
+    // A tiny canvas: the padding shrinks and the text is shortened.
+    let tiny = Chart::new(140, 90)
+        .glyph_outliner(font())
+        .categories(["A rather long category name"])
+        .series(Series::bar("a series with a long name", vec![3.0]));
+    let bar = tiny.layout().unwrap().series[0].bars[0];
+    check(
+        "tooltip_tiny",
+        &tiny.tooltip_at(Some(((bar.x0 + bar.x1) / 2.0, bar.y0 + 2.0))),
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn keyframes_legend_toggle() {
+    // Hiding "North" (the tallest): it fades and narrows out of each group
+    // while the others close the gap and the axis shrinks to fit them.
+    let shown = deploys(Theme::light());
+    let hidden = shown.clone().hidden_series(&[0]);
+    let from = hidden.transition_from(&shown).expect("transition");
+    check_keyframes("legend_toggle", &hidden, &from, Easing::CubicInOut);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn hover_states() {
+    // Index mode on lines: both series in one card, crosshair and halos.
+    let lines = requests(Theme::light());
+    let p = lines.layout().unwrap().series[0].points[3];
+    check("hover_line_index", &lines.pointer_at(Some((p.x, p.y))));
+    let dark = requests(Theme::dark());
+    let p = dark.layout().unwrap().series[0].points[1];
+    check("hover_line_index_dark", &dark.pointer_at(Some((p.x, p.y))));
+    // Grouped bars: the hovered category's bars lighten, one card.
+    let bars = deploys(Theme::light());
+    let r = bars.layout().unwrap().series[1].bars[2];
+    check(
+        "hover_bars_index",
+        &bars.pointer_at(Some(((r.x0 + r.x1) / 2.0, r.y0 + 4.0))),
+    );
+    // A donut slice pops out; the card stays off the center callout.
+    let donut = hours(Theme::light());
+    let anchor = donut.layout().unwrap().hit_test(180.0, 60.0).map(|h| h.anchor).unwrap();
+    check("hover_donut_pop", &donut.pointer_at(Some((anchor.x, anchor.y))));
+    // Overlapping bubbles: the hovered one gets a halo, nearest mode.
+    let bubbles = traffic(Theme::light());
+    let q = bubbles.layout().unwrap().series[0].points[3];
+    check("hover_bubble", &bubbles.pointer_at(Some((q.x, q.y))));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn keyframes_hover() {
+    // Hover moving from one point to the next: the old halo fades out as
+    // the new one grows, the crosshair sliding between them.
+    let chart = requests(Theme::light());
+    let pts = chart.layout().unwrap().series[0].points.clone();
+    let from = chart
+        .clone()
+        .hover_at(Some((pts[1].x, pts[1].y)))
+        .state()
+        .expect("state");
+    let to_chart = chart.hover_at(Some((pts[2].x, pts[2].y)));
+    check_keyframes("hover_move", &to_chart, &from, Easing::CubicOut);
 }

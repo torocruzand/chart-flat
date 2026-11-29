@@ -6,8 +6,14 @@
 //! * stacked bars with a negative series growing both ways;
 //! * bubbles growing from radius 0, then moving to new data;
 //! * a donut sweeping open from 12 o'clock, then re-weighting its slices;
+//! * a half-donut gauge sweeping open from 9 o'clock;
 //! * a line morphing into a longer dataset with a gap;
-//! * a sparkline drawing itself with its highlight dots.
+//! * a legend click hiding a bar series, its bars narrowing out while the
+//!   axis shrinks to fit the others;
+//! * a sparkline drawing itself with its highlight dots;
+//! * hover: moving between points of two lines (index-mode tooltip,
+//!   crosshair and halos), a donut slice popping out, a bubble's halo over
+//!   translucent overlapping bubbles.
 //!
 //! ```sh
 //! cargo run --release --example animation_showcase -- [output directory]
@@ -136,6 +142,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         frames.keyframes(&d1, &d1.transition_from(&d0)?, &to, Easing::CubicInOut)?,
     )?;
 
+    // A gauge: half a donut over the top, sweeping open from 9 o'clock.
+    let gauge = Chart::new(W, H)
+        .glyph_outliner(font.clone())
+        .title("Disk used")
+        .categories(["Used", "Free"])
+        .series(
+            Series::donut("disk", vec![72.0, 28.0])
+                .rotation_deg(-180.0)
+                .circumference_deg(180.0)
+                .center_text("72%", ""),
+        );
+    let to = gauge.state()?;
+    add(
+        "gauge-sweep",
+        frames.keyframes(&gauge, &gauge.entry_state()?, &to, Easing::CubicOut)?,
+    )?;
+
     // A line morphing into a longer dataset with a gap: resampled, no jump.
     let short = Chart::new(W, H)
         .glyph_outliner(font.clone())
@@ -154,6 +177,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         frames.keyframes(&long, &long.transition_from(&short)?, &to, Easing::CubicInOut)?,
     )?;
 
+    // A legend click on "North": the toggle hides it, animated from the
+    // chart before the click.
+    let legend = grouped.layout()?.legend.first().ok_or("no legend")?.bounds;
+    let click = ((legend.x0 + legend.x1) / 2.0, (legend.y0 + legend.y1) / 2.0);
+    let target = grouped.hit_target(click.0, click.1).ok_or("no legend item")?;
+    let toggled = grouped.toggled(&target);
+    let to = toggled.state()?;
+    add(
+        "legend-toggle",
+        frames.keyframes(&toggled, &toggled.transition_from(&grouped)?, &to, Easing::CubicInOut)?,
+    )?;
+
     // A sparkline drawing itself, its highlight dots following.
     let spark = Chart::sparkline(W, 48).highlights(Highlights::ALL).series(Series::area(
         "cpu",
@@ -163,6 +198,39 @@ fn main() -> Result<(), Box<dyn Error>> {
     add(
         "sparkline",
         frames.keyframes(&spark, &to.with_reveal(0.0), &to, Easing::Linear)?,
+    )?;
+
+    // Hover moving from the second to the fourth point: both series in one
+    // translucent card, the crosshair sliding, the halos trading places.
+    let layout = lines.layout()?;
+    let pts = &layout.series.first().ok_or("no series")?.points;
+    let (a, b) = (*pts.get(1).ok_or("no point")?, *pts.get(3).ok_or("no point")?);
+    let from = lines.clone().hover_at(Some((a.x, a.y))).state()?;
+    let hovered = lines.clone().pointer_at(Some((b.x, b.y)));
+    let to = hovered.state()?;
+    add("hover-lines", frames.keyframes(&hovered, &from, &to, Easing::CubicOut)?)?;
+
+    // A donut slice popping out under the pointer.
+    let d = donut(vec![38.0, 24.0, 6.0]);
+    let pie = d.layout()?.pie.clone().ok_or("no pie")?;
+    let first = pie.slices.first().ok_or("no slice")?;
+    let (mid, rm) = ((first.start + first.end) / 2.0, (pie.inner + pie.outer) / 2.0);
+    let anchor = (pie.center.x + rm * mid.cos(), pie.center.y + rm * mid.sin());
+    let hovered = d.clone().pointer_at(Some(anchor));
+    let to = hovered.state()?;
+    add(
+        "hover-donut",
+        frames.keyframes(&hovered, &d.state()?, &to, Easing::CubicOut)?,
+    )?;
+
+    // A bubble's halo among translucent, overlapping bubbles.
+    let layout = after.layout()?;
+    let q = *layout.series.first().and_then(|g| g.points.get(3)).ok_or("no bubble")?;
+    let hovered = after.clone().pointer_at(Some((q.x, q.y)));
+    let to = hovered.state()?;
+    add(
+        "hover-bubbles",
+        frames.keyframes(&hovered, &after.state()?, &to, Easing::CubicOut)?,
     )?;
 
     for (name, row) in &rows {

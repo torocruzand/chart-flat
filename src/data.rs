@@ -83,6 +83,24 @@ impl Mark {
     }
 }
 
+/// Default start angle of a pie or donut in degrees: 12 o'clock (see
+/// [`Series::rotation_deg`]).
+pub const DEFAULT_ROTATION: f64 = -90.0;
+
+/// A full turn in degrees, the default arc of a pie or donut (see
+/// [`Series::circumference_deg`]).
+pub const FULL_CIRCLE: f64 = 360.0;
+
+/// An angle in degrees clamped to `-360..=360`; a non-finite angle is
+/// `default`.
+fn clamp_degrees(degrees: f64, default: f64) -> f64 {
+    if degrees.is_finite() {
+        crate::num::clamp_f64(degrees, -FULL_CIRCLE, FULL_CIRCLE)
+    } else {
+        default
+    }
+}
+
 /// Inner radius ratio of [`Series::donut`].
 pub const DONUT_INNER_RADIUS: f32 = 0.60;
 
@@ -104,6 +122,8 @@ pub struct Series {
     inner_radius: f32,
     pad_angle: Option<f32>,
     corner_radius: Option<f32>,
+    rotation: f64,
+    circumference: f64,
     center_title: Option<String>,
     center_subtitle: Option<String>,
 }
@@ -136,6 +156,8 @@ impl Series {
             inner_radius: 0.0,
             pad_angle: None,
             corner_radius: None,
+            rotation: DEFAULT_ROTATION,
+            circumference: FULL_CIRCLE,
             center_title: None,
             center_subtitle: None,
         }
@@ -227,6 +249,46 @@ impl Series {
     #[must_use]
     pub fn corner_radius(mut self, px: f32) -> Self {
         self.corner_radius = Some(px);
+        self
+    }
+
+    /// Start angle of a pie or donut in degrees, measured clockwise from 3
+    /// o'clock on screen: `-90` (the default) starts at 12 o'clock, `0` at
+    /// 3 o'clock. Clamped to `-360..=360`; a non-finite angle means the
+    /// default.
+    ///
+    /// Chart.js counts its `rotation` from 12 o'clock instead, so its
+    /// `rotation: 0` is `rotation_deg(-90.0)` here.
+    #[must_use]
+    pub fn rotation_deg(mut self, degrees: f64) -> Self {
+        self.rotation = clamp_degrees(degrees, DEFAULT_ROTATION);
+        self
+    }
+
+    /// The arc a pie or donut spans in degrees, like Chart.js's
+    /// `circumference`: `360` (the default) is a full circle, `180` a half
+    /// donut: from the default 12 o'clock start it covers the right half,
+    /// and with [`rotation_deg(-180.0)`](Self::rotation_deg) it arches over
+    /// the top from 9 o'clock to 3 o'clock, a gauge. Slices share the arc in proportion
+    /// to their values; a negative arc runs counter-clockwise. Clamped to
+    /// `-360..=360`; a non-finite angle means a full circle, and `0` draws
+    /// no slices. The pie is sized and centered so the arc fills the plot.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// // A half donut over the top: from 9 o'clock to 3 o'clock.
+    /// let gauge = Chart::new(320, 200).series(
+    ///     Series::donut("used", vec![70.0, 30.0]).rotation_deg(-180.0).circumference_deg(180.0),
+    /// );
+    /// let pie = gauge.layout()?.pie.clone().unwrap();
+    /// let sweep: f32 = pie.slices.iter().map(|s| s.end - s.start).sum();
+    /// assert!((sweep - std::f32::consts::PI).abs() < 1e-4);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn circumference_deg(mut self, degrees: f64) -> Self {
+        self.circumference = clamp_degrees(degrees, FULL_CIRCLE);
         self
     }
 
@@ -340,6 +402,18 @@ impl Series {
     #[must_use]
     pub fn corner_radius_override(&self) -> Option<f32> {
         self.corner_radius
+    }
+
+    /// The pie start angle in degrees (see [`rotation_deg`](Self::rotation_deg)).
+    #[must_use]
+    pub fn rotation_degrees(&self) -> f64 {
+        self.rotation
+    }
+
+    /// The pie arc in degrees (see [`circumference_deg`](Self::circumference_deg)).
+    #[must_use]
+    pub fn circumference_degrees(&self) -> f64 {
+        self.circumference
     }
 
     /// The donut center title and subtitle (see [`center_text`](Self::center_text)).

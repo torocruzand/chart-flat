@@ -10,9 +10,11 @@
 //!   all come from the same commands, so what differs between backends is
 //!   only their anti-aliasing, never the geometry.
 //! * **Few, cacheable commands.** Gridlines are one stroke and each bar
-//!   series one fill. Scatter points and bubbles get one surface ring and
-//!   one fill each, so overlapping marks stay apart (scatter series past
-//!   [`MAX_RINGED_MARKERS`] points batch their rings). Each label is
+//!   series one fill. Scatter points get one surface ring and one fill
+//!   each, so overlapping marks stay apart (series past
+//!   [`MAX_RINGED_MARKERS`] points batch their rings). Bubbles get a
+//!   translucent fill and a thin border in their series color, so
+//!   overlapping bubbles blend instead of hiding each other. Each label is
 //!   pushed with [`VectorScene::push_text`] (one fill per shaped run), with
 //!   no SVG document built or parsed. The scene is cleared and refilled in
 //!   place, so a host redrawing every frame reuses its memory.
@@ -31,6 +33,23 @@
 //! * **Text needs a host font.** Without a [`GlyphOutliner`] labels are
 //!   laid out (margins still fit them) but not drawn, the same rule
 //!   svg-flat applies to `<text>`.
+//! * **Layers, in a fixed order** on every chart type, so marks never
+//!   cover axes, titles or the legend:
+//!   1. the surface;
+//!   2. gridlines and the zero baseline;
+//!   3. area gradient washes (clipped to the plot, as are 4 and 5);
+//!   4. bars and line strokes, then a hovered bar redrawn lighter;
+//!   5. scatter points, then bubbles;
+//!   6. highlight and end dots, annotation markers, and the plot's labels
+//!      (ticks, axis titles, direct labels, slice labels, a donut's
+//!      callout); pies are drawn just before this layer;
+//!   7. the legend and the title;
+//!   8. the hover crosshair and the halos of hovered points;
+//!   9. the [`Tooltip`] card (rounded translucent fill, border inside its
+//!      edge, swatches, text), over everything.
+//! * **Hidden series stay in the legend.** Their swatch (or icon) is drawn
+//!   at [`HIDDEN_LEGEND_OPACITY`] and, when labels are drawn, a 1 px line
+//!   strikes through their text.
 //!
 //! [`GlyphOutliner`]: svg_flat::GlyphOutliner
 
@@ -45,16 +64,34 @@ use svg_flat::{
 };
 
 use crate::ChartError;
+use crate::anim::Hover;
 use crate::data::Mark;
-use crate::layout::{ChartLayout, MAX_RINGED_MARKERS, PieGeometry, SWATCH, SeriesGeometry, SwatchShape, num};
+use crate::hover::Emphasis;
+use crate::layout::PlacedLabel;
+use crate::layout::{
+    ChartLayout, HIDDEN_LEGEND_OPACITY, LegendEntry, MAX_RINGED_MARKERS, PieGeometry, SWATCH, SeriesGeometry,
+    SwatchShape, num,
+};
 use crate::polar;
+use crate::tooltip::Tooltip;
 
-/// Writes `layout` into `scene`, replacing its contents.
+/// What is drawn over a layout without being part of it: the tooltip
+/// card and the hover emphasis.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Overlay<'a> {
+    pub(crate) tooltip: Option<&'a Tooltip>,
+    pub(crate) hover: &'a [Hover],
+}
+
+/// Writes `layout` into `scene`, replacing its contents, in a fixed order
+/// (see the module docs, "Layers").
+#[expect(clippy::too_many_lines, reason = "the layers, in order")]
 pub(crate) fn emit(
     layout: &ChartLayout,
     scene: &mut VectorScene,
     outliner: Option<&dyn GlyphOutliner>,
     cancel: Option<&AtomicBool>,
+    overlay: Overlay<'_>,
 ) -> Result<(), ChartError> {
     scene.clear();
     scene.width = layout.width;
@@ -65,10 +102,14 @@ pub(crate) fn emit(
         .limits(scene.limits())
         .cancel(cancel);
     let (w, h) = (layout.width as f32, layout.height as f32);
+    let cartesian = layout.pie.is_none() && !layout.sparkline;
+    let (emphasis, crosshair) = crate::hover::emphasis(layout, overlay.hover);
 
+    // 1. The surface.
     if theme.background.a > 0 && !layout.sparkline {
         fill(scene, Path::rect(0.0, 0.0, w, h, 0.0, 0.0), theme.background.into())?;
     }
+    // 2. Gridlines and the zero baseline.
     if !layout.grid.is_empty() {
         let mut grid = Path::new();
         for &(a, b) in &layout.grid {
@@ -77,8 +118,16 @@ pub(crate) fn emit(
         }
         stroke(scene, grid, theme.grid, StrokeStyle::new(theme.grid_width))?;
     }
+    if cartesian {
+        let (a, b) = layout.baseline;
+        let mut axis = Path::new();
+        axis.move_to(a);
+        axis.line_to(b);
+        stroke(scene, axis, theme.axis, StrokeStyle::new(theme.grid_width))?;
+    }
 
-    // Marks, clipped to the plot.
+    // 3–5. Marks, clipped to the plot: area washes under every line and
+    // bar, then lines and bars, then scatter points, then bubbles.
     let mut clip = LayerCommand::new(1.0);
     let p = layout.plot;
     clip.clip = Some(ClipPath::new(vec![ClipShape::new(
@@ -87,25 +136,39 @@ pub(crate) fn emit(
         FillRule::NonZero,
     )]));
     scene.push_layer(clip)?;
+    for g in layout.series.iter().filter(|g| g.mark == Mark::Area) {
+        area(scene, g, layout.plot, theme.area_opacity, theme.area_floor_opacity)?;
+    }
     for g in &layout.series {
         if crate::data::is_cancelled(cancel) {
             return Err(ChartError::Cancelled);
         }
+        if matches!(g.mark, Mark::Line | Mark::Area | Mark::Bar) {
+            series(scene, g, layout, &opts)?;
+        }
+    }
+    for e in &emphasis {
+        if let Emphasis::Bar { series, bar, color } = *e
+            && let Some(g) = layout.series.get(series)
+            && let (Some(r), Some(&neg), Some(&round)) =
+                (g.bars.get(bar), g.bar_negative.get(bar), g.bar_round.get(bar))
+        {
+            let mut path = Path::new();
+            rounded_bar(&mut path, r, if round { theme.bar_radius } else { 0.0 }, neg);
+            fill(scene, path, color.into())?;
+        }
+    }
+    for g in layout.series.iter().filter(|g| g.mark == Mark::Scatter) {
         series(scene, g, layout, &opts)?;
     }
     bubbles(scene, layout)?;
     scene.pop_layer()?;
     if let Some(pie) = &layout.pie {
-        pie_chart(scene, pie, layout)?;
+        pie_chart(scene, pie, layout, overlay.hover)?;
     }
 
-    if layout.pie.is_none() && !layout.sparkline {
-        let (a, b) = layout.baseline;
-        let mut axis = Path::new();
-        axis.move_to(a);
-        axis.line_to(b);
-        stroke(scene, axis, theme.axis, StrokeStyle::new(theme.grid_width))?;
-    }
+    // 6. Dots, annotation markers and the plot's labels (ticks, axis
+    // titles, direct labels, slice labels, a donut's callout).
     for dot in &layout.highlights {
         let c = dot.center;
         if theme.background.a > 0 && dot.ring > 0.0 {
@@ -116,27 +179,6 @@ pub(crate) fn emit(
             )?;
         }
         fill(scene, Path::circle(c.x, c.y, dot.radius), dot.color.into())?;
-    }
-
-    for entry in &layout.legend {
-        let s = entry.swatch;
-        let (cx, cy) = ((s.x0 + s.x1) / 2.0, (s.y0 + s.y1) / 2.0);
-        match (&entry.icon, entry.shape) {
-            (Some(icon), _) => icon_at(scene, icon, s, &opts)?,
-            (None, SwatchShape::Line) => {
-                fill(
-                    scene,
-                    Path::rect(s.x0, cy - 1.0, s.width(), 2.0, 1.0, 1.0),
-                    entry.color.into(),
-                )?;
-            }
-            (None, SwatchShape::Dot) => fill(scene, Path::circle(cx, cy, 4.0), entry.color.into())?,
-            (None, _) => fill(
-                scene,
-                Path::rect(s.x0, s.y0, s.width(), s.height(), 2.0, 2.0),
-                entry.color.into(),
-            )?,
-        }
     }
     for a in &layout.annotations {
         match &a.icon {
@@ -149,8 +191,170 @@ pub(crate) fn emit(
             None => fill(scene, Path::circle(a.anchor.x, a.anchor.y, 3.0), theme.text.into())?,
         }
     }
+    let header = layout.header_labels.min(layout.labels.len());
     if let Some(outliner) = outliner {
-        labels(scene, layout, outliner, cancel)?;
+        labels(
+            scene,
+            layout,
+            layout.labels.get(header..).unwrap_or(&[]),
+            outliner,
+            cancel,
+        )?;
+    }
+
+    // 7. The title and the legend.
+    for entry in &layout.legend {
+        legend_entry(scene, entry, layout, outliner.is_some(), &opts)?;
+    }
+    if let Some(outliner) = outliner {
+        labels(
+            scene,
+            layout,
+            layout.labels.get(..header).unwrap_or(&[]),
+            outliner,
+            cancel,
+        )?;
+    }
+
+    // 8. The crosshair and hovered points.
+    if let (Some(color), Some((x, strength)), true) = (theme.crosshair, crosshair, cartesian)
+        && let Some(r) = crate::hover::crosshair_rect(layout.plot, x, theme.hover.crosshair_width)
+    {
+        fill(
+            scene,
+            Path::rect(r.x0, r.y0, r.width(), r.height(), 0.0, 0.0),
+            color.with_opacity(strength).into(),
+        )?;
+    }
+    for e in &emphasis {
+        match *e {
+            Emphasis::Point {
+                center,
+                radius,
+                halo,
+                color,
+                halo_color,
+            } => {
+                if halo > 0.0 {
+                    halo_ring(scene, center, radius, radius + halo, halo_color)?;
+                }
+                fill(scene, Path::circle(center.x, center.y, radius), color.into())?;
+            }
+            Emphasis::Ring {
+                center,
+                radius,
+                halo,
+                color,
+            } if halo > 0.0 => halo_ring(scene, center, radius, radius + halo, color)?,
+            _ => {}
+        }
+    }
+
+    // 9. The tooltip, over everything.
+    if let Some(t) = overlay.tooltip {
+        tooltip_card(scene, t, &layout.theme, outliner)?;
+    }
+    Ok(())
+}
+
+/// A ring between radii `inner` and `outer` around `c` (even-odd), so a
+/// halo never tints the mark it surrounds.
+fn halo_ring(scene: &mut VectorScene, c: Point, inner: f32, outer: f32, color: Color) -> Result<(), ChartError> {
+    if !(outer > inner && inner >= 0.0) {
+        return Ok(());
+    }
+    scene.push_fill(FillCommand::new(
+        polar::ring(c, inner, outer),
+        Transform::IDENTITY,
+        color.into(),
+        FillRule::EvenOdd,
+    ))?;
+    Ok(())
+}
+
+/// Draws a tooltip card over everything else: the rounded card, its
+/// border inside the card's edge, the swatch and, with a host font, the
+/// text.
+fn tooltip_card(
+    scene: &mut VectorScene,
+    t: &Tooltip,
+    theme: &crate::Theme,
+    outliner: Option<&dyn GlyphOutliner>,
+) -> Result<(), ChartError> {
+    let style = theme.tooltip.sanitized();
+    let c = t.card;
+    let r = style.corner_radius.min(c.width() / 2.0).min(c.height() / 2.0);
+    fill(
+        scene,
+        Path::rect(c.x0, c.y0, c.width(), c.height(), r, r),
+        style.background.into(),
+    )?;
+    let bw = style.border_width.min(c.width() / 2.0).min(c.height() / 2.0);
+    if bw > 0.0 {
+        let (i, ri) = (bw / 2.0, (r - bw / 2.0).max(0.0));
+        let border = Path::rect(c.x0 + i, c.y0 + i, c.width() - bw, c.height() - bw, ri, ri);
+        stroke(scene, border, style.border, StrokeStyle::new(bw))?;
+    }
+    for &(s, color) in &t.swatches {
+        fill(
+            scene,
+            Path::rect(s.x0, s.y0, s.width(), s.height(), 2.0, 2.0),
+            color.into(),
+        )?;
+    }
+    if let Some(outliner) = outliner {
+        for l in &t.labels {
+            text_label(scene, l, &theme.font_family, outliner)?;
+        }
+    }
+    Ok(())
+}
+
+/// Draws a legend swatch (or icon); a hidden series' entry is muted and,
+/// when labels are drawn, its text is struck through.
+fn legend_entry(
+    scene: &mut VectorScene,
+    entry: &LegendEntry,
+    layout: &ChartLayout,
+    with_text: bool,
+    opts: &RenderOptions<'_>,
+) -> Result<(), ChartError> {
+    let s = entry.swatch;
+    let (cx, cy) = ((s.x0 + s.x1) / 2.0, (s.y0 + s.y1) / 2.0);
+    let muted = if entry.hidden { HIDDEN_LEGEND_OPACITY } else { 1.0 };
+    let color = entry.color.with_opacity(muted);
+    match (&entry.icon, entry.shape) {
+        (Some(icon), _) => {
+            if entry.hidden {
+                scene.push_layer(LayerCommand::new(muted))?;
+            }
+            icon_at(scene, icon, s, opts)?;
+            if entry.hidden {
+                scene.pop_layer()?;
+            }
+        }
+        (None, SwatchShape::Line) => {
+            fill(
+                scene,
+                Path::rect(s.x0, cy - 1.0, s.width(), 2.0, 1.0, 1.0),
+                color.into(),
+            )?;
+        }
+        (None, SwatchShape::Dot) => fill(scene, Path::circle(cx, cy, 4.0), color.into())?,
+        (None, _) => fill(
+            scene,
+            Path::rect(s.x0, s.y0, s.width(), s.height(), 2.0, 2.0),
+            color.into(),
+        )?,
+    }
+    if entry.hidden
+        && with_text
+        && let Some(l) = layout.labels.get(entry.label)
+        && l.width > 0.0
+    {
+        // Through the middle of the x-height, in the label's own ink.
+        let y = l.y - l.size * 0.3;
+        fill(scene, Path::rect(l.x, y - 0.5, l.width, 1.0, 0.0, 0.0), l.color.into())?;
     }
     Ok(())
 }
@@ -161,26 +365,38 @@ pub(crate) fn emit(
 fn labels(
     scene: &mut VectorScene,
     layout: &ChartLayout,
+    list: &[PlacedLabel],
     outliner: &dyn GlyphOutliner,
     cancel: Option<&AtomicBool>,
 ) -> Result<(), ChartError> {
     let family = layout.theme.font_family.as_str();
-    for l in &layout.labels {
+    for l in list {
         if crate::data::is_cancelled(cancel) {
             return Err(ChartError::Cancelled);
         }
-        // The layout places labels at finite points; skip anything else
-        // rather than draw it at a NaN transform.
-        if !(l.x.is_finite() && l.y.is_finite()) {
-            continue;
-        }
-        let mut at = Transform::translate(l.x, l.y);
-        if l.rotation != 0.0 && l.rotation.is_finite() {
-            at = at * Transform::rotate(l.rotation);
-        }
-        let request = TextRequest::new(&l.text, family, l.size).weight(l.weight);
-        scene.push_text(outliner, &request, l.anchor.text_anchor(), at, l.color.into())?;
+        text_label(scene, l, family, outliner)?;
     }
+    Ok(())
+}
+
+/// Draws one placed label with [`VectorScene::push_text`].
+fn text_label(
+    scene: &mut VectorScene,
+    l: &PlacedLabel,
+    family: &str,
+    outliner: &dyn GlyphOutliner,
+) -> Result<(), ChartError> {
+    // The layout places labels at finite points; skip anything else
+    // rather than draw it at a NaN transform.
+    if !(l.x.is_finite() && l.y.is_finite()) {
+        return Ok(());
+    }
+    let mut at = Transform::translate(l.x, l.y);
+    if l.rotation != 0.0 && l.rotation.is_finite() {
+        at = at * Transform::rotate(l.rotation);
+    }
+    let request = TextRequest::new(&l.text, family, l.size).weight(l.weight);
+    scene.push_text(outliner, &request, l.anchor.text_anchor(), at, l.color.into())?;
     Ok(())
 }
 
@@ -195,9 +411,6 @@ fn series(
     let color = g.color.with_opacity(g.opacity);
     match g.mark {
         Mark::Line | Mark::Area => {
-            if g.mark == Mark::Area {
-                area(scene, g, layout.plot, theme.area_opacity, theme.area_floor_opacity)?;
-            }
             let width = if layout.sparkline {
                 theme.sparkline_line_width
             } else {
@@ -284,8 +497,10 @@ fn series(
     Ok(())
 }
 
-/// Bubbles of every series, largest first, each on a surface-colored ring
-/// so overlaps stay readable.
+/// Bubbles of every series, largest first: a translucent fill
+/// ([`Theme::bubble_opacity`](crate::Theme::bubble_opacity)) and a thin
+/// border in the series color, so overlapping bubbles blend and the ones
+/// underneath stay readable through the ones on top.
 fn bubbles(scene: &mut VectorScene, layout: &ChartLayout) -> Result<(), ChartError> {
     let theme = &layout.theme;
     for &(gi, pi) in &layout.bubble_order {
@@ -293,16 +508,16 @@ fn bubbles(scene: &mut VectorScene, layout: &ChartLayout) -> Result<(), ChartErr
         let (Some(p), Some(&r)) = (g.points.get(pi), g.radii.get(pi)) else {
             continue;
         };
-        // A bubble at scale 0 is not drawn; any other keeps its full ring.
+        // A bubble at scale 0 is not drawn.
         if !(r > 0.0 && r.is_finite()) {
             continue;
         }
-        if theme.background.a > 0 && theme.marker_ring > 0.0 {
-            let ring = theme.background.with_opacity(g.opacity);
-            fill(scene, Path::circle(p.x, p.y, r + theme.marker_ring), ring.into())?;
-        }
         let body = g.color.with_opacity(g.opacity * theme.bubble_opacity);
         fill(scene, Path::circle(p.x, p.y, r), body.into())?;
+        if theme.bubble_border_width > 0.0 {
+            let style = StrokeStyle::new(theme.bubble_border_width);
+            stroke(scene, Path::circle(p.x, p.y, r), g.color.with_opacity(g.opacity), style)?;
+        }
     }
     Ok(())
 }
@@ -338,9 +553,16 @@ fn area(scene: &mut VectorScene, g: &SeriesGeometry, plot: Rect, opacity: f32, f
     fill(scene, path, Paint::LinearGradient(Box::new(gradient)))
 }
 
-/// Draws a pie or donut: one fill per slice, inside a group layer when it
-/// is translucent, then the leader lines.
-fn pie_chart(scene: &mut VectorScene, pie: &PieGeometry, layout: &ChartLayout) -> Result<(), ChartError> {
+/// Draws a pie or donut: one fill per slice (a hovered slice moved out
+/// from the center by its emphasis times
+/// [`HoverStyle::slice_offset`](crate::HoverStyle::slice_offset)), inside
+/// a group layer when it is translucent, then the leader lines.
+fn pie_chart(
+    scene: &mut VectorScene,
+    pie: &PieGeometry,
+    layout: &ChartLayout,
+    hover: &[Hover],
+) -> Result<(), ChartError> {
     let theme = &layout.theme;
     let group = pie.opacity < 1.0;
     if group {
@@ -362,7 +584,14 @@ fn pie_chart(scene: &mut VectorScene, pie: &PieGeometry, layout: &ChartLayout) -
         if let Some(path) =
             polar::slice_outline(pie.center, pie.inner, pie.outer, s.start, s.end, pad, pie.corner_radius)
         {
-            fill(scene, path, s.color.into())?;
+            let pop = crate::hover::amount(hover, pie.series, s.index) * theme.hover.slice_offset;
+            let mid = (s.start + s.end) / 2.0;
+            let at = if pop > 0.0 && mid.is_finite() {
+                Transform::translate(pop * mid.cos(), pop * mid.sin())
+            } else {
+                Transform::IDENTITY
+            };
+            scene.push_fill(FillCommand::new(path, at, s.color.into(), FillRule::NonZero))?;
         }
     }
     if group {

@@ -6,13 +6,16 @@
 //! Inputs are sized to finish in well under a second each in the test
 //! profile; the work they would cause is bounded by `ChartLimits`.
 
+#[path = "support/vector_font.rs"]
+mod vector_font;
+
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use chart_flat::svg_flat::{Color, PathSegment, Pixmap, Rasterizer, SceneCommand, VectorScene};
+use chart_flat::svg_flat::{Color, PathSegment, Pixmap, Rasterizer, Rect, SceneCommand, VectorScene};
 use chart_flat::{
-    AnimationState, Annotation, Axis, Chart, ChartError, ChartLimits, ChartState, Easing, Highlights, LegendMode,
-    ScaleKind, Series, Theme,
+    AnimationState, Annotation, Axis, Chart, ChartError, ChartLimits, ChartState, Easing, Highlights, HitTarget,
+    LegendMode, ScaleKind, Series, Theme, TooltipMode,
 };
 
 /// The coordinate limit of the scales (`num::MAX_COORD`).
@@ -96,6 +99,73 @@ fn attack(chart: &Chart) {
         (-1e30, 1e30),
     ] {
         assert!(chart.hit_test(x, y).is_none());
+        assert!(chart.hit_target(x, y).is_none());
+        assert!(matches!(
+            chart.clone().tooltip_at(Some((x, y))).tooltip(),
+            Ok(None) | Err(_)
+        ));
+    }
+    if let Ok(l) = &layout {
+        // Legend boxes, plot corners and every mark: hit targets and
+        // tooltips, the card always inside the canvas.
+        let mut probes: Vec<(f32, f32)> = l
+            .legend
+            .iter()
+            .map(|e| ((e.bounds.x0 + e.bounds.x1) / 2.0, (e.bounds.y0 + e.bounds.y1) / 2.0))
+            .collect();
+        let p = l.plot;
+        probes.extend([(p.x0, p.y0), (p.x1, p.y0), (p.x0, p.y1), (p.x1, p.y1)]);
+        probes.extend(
+            l.series
+                .iter()
+                .flat_map(|g| g.points.iter().take(8).map(|q| (q.x, q.y))),
+        );
+        for (x, y) in probes {
+            let _ = chart.hit_target(x, y);
+            assert_card_inside(chart, x, y);
+        }
+        // Toggling the first legend entry, animated both ways.
+        if let Some(e) = l.legend.first() {
+            let target = HitTarget::LegendItem {
+                series_index: e.series,
+                slice: e.slice,
+            };
+            let toggled = chart.toggled(&target);
+            for (a, b) in [(chart, &toggled), (&toggled, chart)] {
+                if let (Ok(from), Ok(to)) = (b.transition_from(a), b.state()) {
+                    let mut anim = AnimationState::new(from, to, 0.2, Easing::SPRING);
+                    let mut scene = VectorScene::default();
+                    for dt in [0.0, 0.05, 0.1, 1.0] {
+                        anim.advance(dt);
+                        if b.render_state_into(anim.state(), &mut scene).is_ok() {
+                            assert_sane(&scene);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// With the pointer at `(x, y)`, `chart`'s tooltip is absent or lies
+/// inside the canvas, in the layout and in the scene.
+fn assert_card_inside(chart: &Chart, x: f32, y: f32) {
+    let hovered = chart.clone().pointer_at(Some((x, y)));
+    let Ok(Some(tip)) = hovered.tooltip() else { return };
+    let l = hovered.layout().unwrap();
+    let (w, h) = (l.width as f32, l.height as f32);
+    let c = tip.card;
+    assert!(
+        c.x0 >= 0.0 && c.y0 >= 0.0 && c.x1 <= w && c.y1 <= h,
+        "card {c:?} on {w}x{h}"
+    );
+    assert!(
+        tip.labels
+            .iter()
+            .all(|t| t.bounds.x1 <= c.x1 + 0.5 && t.bounds.x0 >= c.x0 - 0.5)
+    );
+    if let Ok(scene) = hovered.to_scene() {
+        assert_sane(&scene);
     }
 }
 
@@ -277,6 +347,32 @@ fn mismatched_lengths() {
         marker_scale: vec![vec![0.0; 9]],
         opacity: vec![0.5; 4],
         reveal: 0.5,
+        visibility: vec![f32::NAN, f32::INFINITY, -f32::INFINITY, 7.0, 0.5],
+        y_domain: Some((f64::MAX, f64::MIN)),
+        x_domain: Some((1.0, 1.0)),
+        plot: Some(Rect {
+            x0: -10.0,
+            y0: 5.0,
+            x1: 1e9,
+            y1: 4.0,
+        }),
+        hover: vec![
+            chart_flat::Hover {
+                series: 99,
+                index: usize::MAX,
+                amount: f32::NAN,
+            },
+            chart_flat::Hover {
+                series: 0,
+                index: 0,
+                amount: f32::INFINITY,
+            },
+            chart_flat::Hover {
+                series: 1,
+                index: 0,
+                amount: -3.0,
+            },
+        ],
     };
     let l = chart.layout_with_state(&wrong).unwrap();
     assert_eq!(l.series[0].values.first(), Some(&1.0));
@@ -414,6 +510,227 @@ fn hostile_animation_timing() {
             }
             a.retarget(chart.entry_state().unwrap());
             assert!(a.state().values.iter().flatten().all(|v| v.is_finite()));
+        }
+    }
+}
+
+#[test]
+fn hostile_arcs() {
+    let angles = [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        f64::MIN,
+        5e-324,
+        0.0,
+        -0.0,
+        1e-9,
+        90.0,
+        180.0,
+        270.0,
+        -180.0,
+        -270.0,
+        359.999,
+        360.0,
+        -360.0,
+        720.0,
+    ];
+    for &rot in &angles {
+        for &circ in &angles {
+            for s in [
+                Series::pie("p", vec![1.0, 2.0, 3.0]),
+                Series::donut("d", vec![5.0, 1e-300, f64::MAX]).center_text("99", "x"),
+            ] {
+                let s = s.rotation_deg(rot).circumference_deg(circ);
+                assert!((-360.0..=360.0).contains(&s.rotation_degrees()));
+                assert!((-360.0..=360.0).contains(&s.circumference_degrees()));
+                let c = Chart::new(200, 150).categories(["a", "b", "c"]).series(s);
+                attack(&c);
+                let l = c.layout().unwrap();
+                let pie = l.pie.as_ref().unwrap();
+                assert!(pie.outer.is_finite() && pie.outer > 0.0 && pie.center.x.is_finite());
+                assert!(
+                    pie.slices
+                        .iter()
+                        .all(|s| s.start <= s.end && s.end - s.start <= std::f32::consts::TAU + 1e-3)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn hostile_hidden_sets() {
+    let chart = Chart::new(240, 160)
+        .categories(["a", "b"])
+        .series(Series::bar("a", vec![1.0, -2.0]))
+        .series(Series::line("b", vec![f64::NAN, 3.0]))
+        .series(Series::bubble("c", vec![1.0], vec![f64::MAX]));
+    // A million indices, most out of range, many duplicated: the set read
+    // is bounded by `max_series`.
+    let many: Vec<usize> = (0..1_000_000).map(|i| i % 97).chain([usize::MAX]).collect();
+    let hidden = chart.clone().hidden_series(&many);
+    assert!(hidden.hidden_series_list().len() <= ChartLimits::default().max_series);
+    attack(&hidden);
+    for set in [&[][..], &[0], &[1, 2], &[0, 1, 2], &[usize::MAX, 0, 0, 0]] {
+        let c = chart.clone().hidden_series(set);
+        attack(&c);
+        attack(&c.clone().stacked(true));
+        attack(&c.legend(LegendMode::Hide));
+    }
+    let pie = Chart::new(240, 160).series(Series::donut("d", vec![1.0, 2.0, 3.0]));
+    for set in [&[][..], &[0, 1, 2], &[2, 2, 99, usize::MAX]] {
+        attack(&pie.clone().hidden_slices(set));
+        attack(&pie.clone().hidden_slices(set).hidden_series(&[0]));
+    }
+    let slices: Vec<usize> = (0..1_000_000).collect();
+    let all = pie.hidden_slices(&slices);
+    assert!(all.hidden_slices_list().len() <= ChartLimits::default().max_categories);
+    attack(&all);
+}
+
+#[test]
+fn hostile_tooltips() {
+    let long = "W".repeat(50_000);
+    let font: chart_flat::SharedOutliner = Arc::new(vector_font::VectorFont::new());
+    for (w, h) in [(1, 1), (2, 2), (10, 10), (40, 20), (120, 60), (300, 200)] {
+        for with_font in [false, true] {
+            for s in [
+                Series::bar(long.clone(), vec![5.0, -3.0]),
+                Series::line("l", vec![1.0, 5.0, 2.0]),
+                Series::bubble("u", vec![1.0, 2.0], vec![3.0, 4.0]),
+                Series::donut(long.clone(), vec![1.0, 2.0]),
+            ] {
+                let mut c = Chart::new(w, h).categories([long.clone(), "b".into()]).series(s);
+                if with_font {
+                    c = c.glyph_outliner(font.clone());
+                }
+                let (fw, fh) = (w as f32, h as f32);
+                // Every edge and corner, the center and a grid of points.
+                for i in 0..=4 {
+                    for j in 0..=4 {
+                        assert_card_inside(&c, fw * i as f32 / 4.0, fh * j as f32 / 4.0);
+                    }
+                }
+            }
+        }
+    }
+    // A hostile tooltip style: sizes sanitized, the card still inside or
+    // absent.
+    let mut theme = Theme::light();
+    theme.tooltip.padding_x = f32::NAN;
+    theme.tooltip.padding_y = -1.0;
+    theme.hover.slice_offset = f32::INFINITY;
+    theme.hover.halo = f32::NAN;
+    theme.hover.bar_lighten = 9.0;
+    theme.crosshair = Some(Color::TRANSPARENT);
+    theme.tooltip.corner_radius = f32::INFINITY;
+    theme.tooltip.border_width = f32::MAX;
+    theme.tooltip.title_size = 1e9;
+    theme.tooltip.body_size = -4.0;
+    theme.tooltip.swatch = f32::NAN;
+    theme.tooltip.offset = f32::NEG_INFINITY;
+    theme.tooltip.line_gap = 1e30;
+    let c = Chart::new(300, 200)
+        .glyph_outliner(font)
+        .theme(theme)
+        .series(Series::bar("b", vec![1.0, 2.0]));
+    attack(&c);
+    let l = c.layout().unwrap();
+    for r in &l.series[0].bars {
+        assert_card_inside(&c, (r.x0 + r.x1) / 2.0, r.y0 + 1.0);
+    }
+}
+
+#[test]
+fn hover_and_index_mode_on_degenerate_charts() {
+    let nan = f64::NAN;
+    let charts = [
+        Chart::new(240, 160),
+        Chart::new(240, 160).series(Series::line("empty", Vec::<f64>::new())),
+        Chart::new(240, 160).series(Series::line("nan", vec![nan; 5])),
+        Chart::new(240, 160)
+            .series(Series::area("a", vec![nan, 1.0, nan, 2.0]))
+            .series(Series::bar("b", vec![0.0, 0.0, 0.0])),
+        Chart::new(240, 160).series(Series::pie("zeros", vec![0.0, 0.0, -1.0])),
+        Chart::new(240, 160).series(Series::pie("one", vec![0.0, 5.0, 0.0])),
+        Chart::new(240, 160).series(Series::donut("none", vec![1.0, 2.0]).circumference_deg(0.0)),
+        Chart::new(240, 160).series(Series::bubble("b", vec![nan, 1.0], vec![1.0, f64::MAX])),
+        Chart::new(240, 160)
+            .x_axis(Axis::new().min(0.0).max(0.0))
+            .series(Series::bubble("b", vec![0.0], vec![1.0]).with_x(vec![0.0])),
+        Chart::sparkline(60, 20).series(Series::line("s", vec![1.0, 2.0])),
+        Chart::new(3, 3).series(Series::scatter("s", vec![1.0, 2.0])),
+    ];
+    for chart in charts {
+        for mode in [TooltipMode::Auto, TooltipMode::Nearest, TooltipMode::Index] {
+            let c = chart.clone().tooltip_mode(mode);
+            attack(&c);
+            let Ok(l) = c.layout() else { continue };
+            let (w, h) = (l.width as f32, l.height as f32);
+            for i in 0..=6 {
+                for j in 0..=6 {
+                    let (x, y) = (w * i as f32 / 6.0, h * j as f32 / 6.0);
+                    assert_card_inside(&c, x, y);
+                    // Hover in and out, animated.
+                    let hovered = c.clone().hover_at(Some((x, y)));
+                    if let (Ok(a), Ok(b)) = (c.state(), hovered.state()) {
+                        assert!(b.hover.len() <= chart_flat::anim::MAX_HOVER_MARKS);
+                        let mut anim = AnimationState::new(a, b, 0.1, Easing::SPRING);
+                        let mut scene = VectorScene::default();
+                        for dt in [0.03, 0.03, 1.0] {
+                            anim.advance(dt);
+                            if hovered.render_state_into(anim.state(), &mut scene).is_ok() {
+                                assert_sane(&scene);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hostile_hover_entries_and_styles() {
+    let chart = Chart::new(240, 160)
+        .categories(["a", "b"])
+        .series(Series::bar("b", vec![1.0, 2.0]))
+        .series(Series::line("l", vec![2.0, 1.0]));
+    // A thousand entries, hostile amounts and indices: bounded and finite.
+    let mut state = chart.state().unwrap();
+    state.hover = (0..1000)
+        .map(|i| chart_flat::Hover {
+            series: i % 3,
+            index: if i % 2 == 0 { i } else { usize::MAX },
+            amount: [f32::NAN, f32::INFINITY, -1.0, 0.5, 1e30][i % 5],
+        })
+        .collect();
+    let mut scene = VectorScene::default();
+    chart.render_state_into(&state, &mut scene).unwrap();
+    assert_sane(&scene);
+    let mut a = AnimationState::new(state.clone(), chart.state().unwrap(), 0.2, Easing::Linear);
+    a.advance(0.1);
+    assert!(a.state().hover.len() <= 2 * chart_flat::anim::MAX_HOVER_MARKS);
+    assert!(a.state().hover.iter().all(|h| (0.0..=1.0).contains(&h.amount)));
+    let mut theme = Theme::dark();
+    theme.hover.point_grow = f32::MAX;
+    theme.hover.halo = f32::INFINITY;
+    theme.hover.halo_opacity = f32::NAN;
+    theme.hover.slice_offset = -5.0;
+    theme.hover.crosshair_width = f32::NAN;
+    theme.crosshair = None;
+    for c in [
+        chart.clone().theme(theme.clone()),
+        Chart::new(240, 160)
+            .theme(theme)
+            .series(Series::donut("d", vec![1.0, 2.0])),
+    ] {
+        let l = c.layout().unwrap();
+        let p = l.plot;
+        for (x, y) in [((p.x0 + p.x1) / 2.0, (p.y0 + p.y1) / 2.0), (p.x0 + 2.0, p.y1 - 2.0)] {
+            assert_card_inside(&c, x, y);
         }
     }
 }

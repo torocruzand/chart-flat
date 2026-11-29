@@ -4,7 +4,7 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use chart_flat::svg_flat::{SceneCommand, VectorScene};
+use chart_flat::svg_flat::{Rect, SceneCommand, VectorScene};
 use chart_flat::{AnimationState, Axis, Chart, ChartState, Easing, Highlights, ScaleKind, Series};
 
 /// Linear progress values every transition is checked at.
@@ -165,10 +165,18 @@ fn morphing_lines_of_different_lengths_never_snaps() {
     assert_eq!(from.xs, vec![vec![0.0, 1.0, 2.0, 4.0]]);
     let to = new.state().unwrap();
     let start = new.layout_with_state(&from).unwrap();
-    let ys = new.layout().unwrap().y_scale;
+    // The first frame draws on the old axis range; the last on the new.
+    let (old_l, new_l) = (old.layout().unwrap(), new.layout().unwrap());
+    assert_eq!(start.y_scale.domain(), old_l.y_scale.domain());
+    assert_eq!(start.x_scale.domain(), old_l.x_scale.domain());
     for (p, v) in start.series[0].points.iter().zip(&from.values[0]) {
-        assert_eq!(p.y, ys.map(*v).unwrap());
+        assert_eq!(p.y, start.y_scale.map(*v).unwrap());
     }
+    let end = new
+        .layout_with_state(&frame(&from, &to, Easing::CubicInOut, 1.0))
+        .unwrap();
+    assert_eq!(end.y_scale.domain(), new_l.y_scale.domain());
+    assert_eq!(end.series[0].points, new_l.series[0].points);
     let mut prev: Option<Vec<f32>> = None;
     for k in 0..=40 {
         let s = frame(&from, &to, Easing::CubicInOut, k as f32 / 40.0);
@@ -243,13 +251,14 @@ fn grouped_bars_grow_and_new_bars_rise() {
 
 #[test]
 #[cfg_attr(miri, ignore = "renders many frames; too slow under Miri")]
-fn bubbles_grow_from_zero_with_intact_rings() {
+fn bubbles_grow_from_zero_with_intact_borders() {
     let chart = Chart::new(360, 240).series(Series::bubble("b", vec![2.0, 5.0, 3.0], vec![1.0, 9.0, 4.0]));
     let target = chart.layout().unwrap();
     let to = chart.state().unwrap();
     let from = chart.entry_state().unwrap();
     assert_eq!(from.marker_scale, vec![vec![0.0; 3]]);
-    let ring = target.theme.marker_ring;
+    let border = target.theme.bubble_border_width;
+    assert!(border > 0.0);
     for t in STEPS {
         let s = frame(&from, &to, Easing::Linear, t);
         let l = chart.layout_with_state(&s).unwrap();
@@ -258,22 +267,27 @@ fn bubbles_grow_from_zero_with_intact_rings() {
         for (r, want) in g.radii.iter().zip(&target.series[0].radii) {
             assert!((r - want * t).abs() < 1e-4, "t {t}");
         }
-        // Each drawn bubble is a ring exactly `marker_ring` wider than its
-        // body, at every scale.
+        // Each drawn bubble is a translucent body followed by a border of
+        // the full theme width on the same circle, at every scale.
         let mut scene = VectorScene::default();
         chart.render_state_into(&s, &mut scene).unwrap();
-        let widths: Vec<f32> = scene
+        let cmds: Vec<(char, f32, f32)> = scene
             .commands()
             .iter()
             .filter_map(|c| match c {
-                SceneCommand::Fill(f) => f.path.bounds().map(|b| b.x1 - b.x0),
+                SceneCommand::Fill(f) => f.path.bounds().map(|b| ('f', b.x1 - b.x0, 0.0)),
+                SceneCommand::Stroke(k) => k.path.bounds().map(|b| ('s', b.x1 - b.x0, k.style.width)),
                 _ => None,
             })
             .collect();
         for r in g.radii.iter().filter(|&&r| r > 0.0) {
-            let body = widths.iter().position(|w| (w - 2.0 * r).abs() < 1e-3);
-            let ring_at = widths.iter().position(|w| (w - 2.0 * (r + ring)).abs() < 1e-3);
-            assert!(body.is_some() && ring_at.is_some() && ring_at < body, "t {t} r {r}");
+            let body = cmds
+                .iter()
+                .position(|&(k, w, _)| k == 'f' && (w - 2.0 * r).abs() < 1e-3);
+            let edge = cmds
+                .iter()
+                .position(|&(k, w, sw)| k == 's' && (w - 2.0 * r).abs() < 1e-3 && sw == border);
+            assert!(body.is_some() && edge == body.map(|b| b + 1), "t {t} r {r}");
         }
         if t == 0.0 {
             let p = target.series[0].points[1];
@@ -437,6 +451,32 @@ fn hostile_states_never_break_geometry() {
         marker_scale: vec![vec![], vec![f32::NAN, f32::INFINITY]],
         opacity: vec![f32::NAN, -1.0],
         reveal: f32::NAN,
+        visibility: vec![f32::NAN, f32::INFINITY],
+        y_domain: Some((f64::NAN, f64::INFINITY)),
+        x_domain: Some((f64::NEG_INFINITY, 0.0)),
+        plot: Some(Rect {
+            x0: f32::NAN,
+            y0: 0.0,
+            x1: f32::INFINITY,
+            y1: 10.0,
+        }),
+        hover: vec![
+            chart_flat::Hover {
+                series: 99,
+                index: usize::MAX,
+                amount: f32::NAN,
+            },
+            chart_flat::Hover {
+                series: 0,
+                index: 0,
+                amount: f32::INFINITY,
+            },
+            chart_flat::Hover {
+                series: 1,
+                index: 0,
+                amount: -3.0,
+            },
+        ],
     };
     let l = chart.layout_with_state(&bad).unwrap();
     for g in &l.series {

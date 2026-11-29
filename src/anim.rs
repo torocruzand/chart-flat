@@ -15,14 +15,20 @@
 //! | Line, area | rise from the baseline; left-to-right draw ([`ChartState::reveal`]) | points morph, a changed length resampled along x ([`Chart::transition_from`](crate::Chart::transition_from)) |
 //! | Bars (grouped, stacked) | grow from the baseline | values morph; new bars grow from the baseline |
 //! | Scatter, bubble | radii grow from 0 ([`ChartState::marker_scale`]) | positions morph; new points grow from radius 0 |
-//! | Pie, donut | clockwise sweep from 12 o'clock | slice weights morph, the pie staying a full circle |
+//! | Pie, donut | sweep from the start angle (12 o'clock by default) | slice weights morph, the pie keeping its arc |
+//! | Hiding or showing a series | | the series fades ([`ChartState::visibility`]); bars narrow or widen in their group, stacked segments shrink or grow, and the axes follow ([`ChartState::y_domain`]); hidden pie slices shrink to nothing |
 //! | Sparkline | as its line, area or bars; highlight dots follow the drawn marks | as its marks |
 //!
 //! Invariants:
 //!
-//! * **Scales do not move during a transition.** The layout derives axes
-//!   from the chart's data, not from the interpolated values, so ticks and
-//!   labels stay put while marks move.
+//! * **Margins and ticks come from the target.** The layout derives the
+//!   axes, tick values and margins from the chart's data, never from the
+//!   interpolated values, so nothing drifts while values count up. What a
+//!   transition between two charts changes is interpolated instead: the
+//!   scales' domains ([`ChartState::y_domain`], [`ChartState::x_domain`])
+//!   and the plot rectangle ([`ChartState::plot`]), so gridlines, tick
+//!   labels, margins and marks slide together. Ticks that fall outside the
+//!   plot are left out.
 //! * **No allocation per frame in steady state.** [`AnimationState::advance`]
 //!   interpolates into a snapshot it owns, reusing its buffers; once the
 //!   buffers have grown to the target's shape, a frame allocates nothing.
@@ -45,6 +51,8 @@
 //!   values. The polynomial curves are plain `f32` arithmetic and
 //!   identical on every platform; the spring uses `exp`, `sin` and `cos`
 //!   from `std`, which can differ in the last bit between platforms.
+
+use svg_flat::Rect;
 
 use crate::data::{DataPoint, Mark};
 use crate::num::{clamp_f32, clamp_f64};
@@ -147,6 +155,22 @@ fn spring(t: f32, frequency: f32, damping: f32) -> f32 {
 /// (a spring overshoots) are clamped to `0..=MAX_MARKER_SCALE`.
 pub const MAX_MARKER_SCALE: f32 = 2.0;
 
+/// Most hovered marks a [`ChartState`] carries; further entries are
+/// ignored.
+pub const MAX_HOVER_MARKS: usize = 64;
+
+/// A hovered mark and how strongly it is emphasized (see
+/// [`ChartState::hover`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hover {
+    /// Index of the series.
+    pub series: usize,
+    /// Index of the point (or bar, or slice) in the caller's data.
+    pub index: usize,
+    /// Emphasis, `0..=1`: 1 is fully hovered.
+    pub amount: f32,
+}
+
 /// A snapshot of what the marks show: the frame a transition draws.
 ///
 /// Every per-series vector is indexed by series; every per-point vector by
@@ -186,10 +210,39 @@ pub struct ChartState {
     /// and areas are cut at `plot.x0 + reveal × plot width`, ending at an
     /// interpolated point on the cut, and scatter points, bubbles and bars
     /// right of the cut are left out, so the chart draws itself from left
-    /// to right. A pie or donut sweeps clockwise from 12 o'clock to
-    /// `reveal` of a full turn, every slice keeping its share. Non-finite
-    /// values mean 1.
+    /// to right. A pie or donut sweeps from its start angle (12 o'clock by
+    /// default) to `reveal` of its arc, every slice keeping its share.
+    /// Non-finite values mean 1.
     pub reveal: f32,
+    /// Per series presence (`0..=1`): 1 for a shown series, 0 for one
+    /// hidden with [`Chart::hidden_series`](crate::Chart::hidden_series).
+    /// In between, the series fades (its opacity is multiplied by it), its
+    /// bars narrow within their group and its stacked segments shrink, so
+    /// hiding or showing a series animates. Missing entries mean the
+    /// chart's own visibility.
+    pub visibility: Vec<f32>,
+    /// The y scale's domain, in data units, for linear, log and time
+    /// scales: animating it moves the gridlines, tick labels and marks
+    /// together when a transition changes the axis range (tick values and
+    /// margins stay the target's). `None`, or an invalid domain, means the
+    /// chart's own.
+    pub y_domain: Option<(f64, f64)>,
+    /// The x scale's domain, as [`y_domain`](Self::y_domain) (categorical
+    /// axes keep their own).
+    pub x_domain: Option<(f64, f64)>,
+    /// The plot rectangle in pixels: animating it lets the margins follow
+    /// a transition (tick labels of a different width, a legend that
+    /// wraps differently) instead of snapping on the first frame. `None`,
+    /// or a rectangle that is empty, not finite or not inside the canvas,
+    /// means the chart's own. Pies keep their own.
+    pub plot: Option<Rect>,
+    /// Hovered marks and their emphasis (at most [`MAX_HOVER_MARKS`]): a
+    /// point grows and gets a halo, a bar lightens, a slice pops out, and
+    /// the crosshair follows. [`Chart::state`](crate::Chart::state) fills
+    /// it from [`Chart::hover_at`](crate::Chart::hover_at) at emphasis 1,
+    /// so retargeting an animation to a new pointer fades the old mark out
+    /// and the new one in.
+    pub hover: Vec<Hover>,
 }
 
 impl Default for ChartState {
@@ -200,6 +253,11 @@ impl Default for ChartState {
             marker_scale: Vec::new(),
             opacity: Vec::new(),
             reveal: 1.0,
+            visibility: Vec::new(),
+            y_domain: None,
+            x_domain: None,
+            plot: None,
+            hover: Vec::new(),
         }
     }
 }
@@ -219,15 +277,13 @@ impl ChartState {
     /// The same snapshot with every value replaced by `baseline` and full
     /// opacity: the usual start of an entry animation (bars, lines and
     /// areas rise from `baseline`; a pie at 0 sweeps open). x values,
-    /// marker scales and the reveal are kept.
+    /// marker scales, visibility, domains and the reveal are kept.
     #[must_use]
     pub fn with_baseline(&self, baseline: f64) -> ChartState {
         ChartState {
             values: self.values.iter().map(|s| vec![baseline; s.len()]).collect(),
-            xs: self.xs.clone(),
-            marker_scale: self.marker_scale.clone(),
             opacity: vec![1.0; self.opacity.len()],
-            reveal: self.reveal,
+            ..self.clone()
         }
     }
 
@@ -276,8 +332,107 @@ impl ChartState {
             MAX_MARKER_SCALE,
         );
         lerp_row_f32(&mut self.opacity, &from.opacity, &to.opacity, t, 1.0);
+        lerp_row_f32(&mut self.visibility, &from.visibility, &to.visibility, t, 1.0);
         let (a, b) = (finite_or(from.reveal, 1.0), finite_or(to.reveal, 1.0));
         self.reveal = clamp_f32(a + (b - a) * t, 0.0, 1.0);
+        self.y_domain = lerp_domain(from.y_domain, to.y_domain, f64::from(t));
+        self.x_domain = lerp_domain(from.x_domain, to.x_domain, f64::from(t));
+        self.plot = lerp_rect(from.plot, to.plot, t);
+        lerp_hover(&mut self.hover, &from.hover, &to.hover, t);
+    }
+}
+
+/// Interpolates hover emphasis into `out`, reusing its buffer: marks in
+/// `to` move from their amount in `from` (0 when absent), marks only in
+/// `from` fade to 0; marks at 0 are dropped. Bounded by
+/// [`MAX_HOVER_MARKS`] on each side.
+fn lerp_hover(out: &mut Vec<Hover>, from: &[Hover], to: &[Hover], t: f32) {
+    out.clear();
+    let amount = |v: f32| finite_or(v, 0.0).clamp_unit();
+    let (from, to) = (
+        from.get(..from.len().min(MAX_HOVER_MARKS)).unwrap_or(&[]),
+        to.get(..to.len().min(MAX_HOVER_MARKS)).unwrap_or(&[]),
+    );
+    let find = |list: &[Hover], h: &Hover| {
+        list.iter()
+            .find(|o| (o.series, o.index) == (h.series, h.index))
+            .copied()
+    };
+    for h in to {
+        let a = find(from, h).map_or(0.0, |o| amount(o.amount));
+        let v = a * (1.0 - t) + amount(h.amount) * t;
+        if v > 0.0 && find(out, h).is_none() {
+            out.push(Hover {
+                amount: v.clamp_unit(),
+                ..*h
+            });
+        }
+    }
+    for h in from {
+        if find(to, h).is_none() && find(out, h).is_none() {
+            let v = amount(h.amount) * (1.0 - t);
+            if v > 0.0 {
+                out.push(Hover {
+                    amount: v.clamp_unit(),
+                    ..*h
+                });
+            }
+        }
+    }
+}
+
+/// Clamping to `0..=1` (NaN is 0).
+trait ClampUnit {
+    fn clamp_unit(self) -> f32;
+}
+
+impl ClampUnit for f32 {
+    fn clamp_unit(self) -> f32 {
+        clamp_f32(self, 0.0, 1.0)
+    }
+}
+
+/// `true` for a finite, non-empty rectangle.
+pub(crate) fn valid_rect(r: Rect) -> bool {
+    [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) && r.x0 < r.x1 && r.y0 < r.y1
+}
+
+/// Interpolates two rectangles; the target's when either is missing or
+/// invalid (or the result is).
+fn lerp_rect(from: Option<Rect>, to: Option<Rect>, t: f32) -> Option<Rect> {
+    match (from, to) {
+        // Equal ends stay exact (the layout of an unchanged frame must not
+        // move by a rounding error).
+        (Some(a), Some(b)) if a == b => Some(b),
+        (Some(a), Some(b)) if valid_rect(a) && valid_rect(b) => {
+            let l = |p: f32, q: f32| p * (1.0 - t) + q * t;
+            let r = Rect {
+                x0: l(a.x0, b.x0),
+                y0: l(a.y0, b.y0),
+                x1: l(a.x1, b.x1),
+                y1: l(a.y1, b.y1),
+            };
+            Some(if valid_rect(r) { r } else { b })
+        }
+        _ => to,
+    }
+}
+
+/// `true` for a domain a scale can use as given: finite ends, `lo < hi`.
+pub(crate) fn valid_domain(d: (f64, f64)) -> bool {
+    d.0.is_finite() && d.1.is_finite() && d.0 < d.1
+}
+
+/// Interpolates two domains; the target's when either is missing or
+/// invalid (or the result is).
+fn lerp_domain(from: Option<(f64, f64)>, to: Option<(f64, f64)>, t: f64) -> Option<(f64, f64)> {
+    match (from, to) {
+        (Some(a), Some(b)) if a == b => Some(b),
+        (Some(a), Some(b)) if valid_domain(a) && valid_domain(b) => {
+            let d = (a.0 * (1.0 - t) + b.0 * t, a.1 * (1.0 - t) + b.1 * t);
+            Some(if valid_domain(d) { d } else { b })
+        }
+        _ => to,
     }
 }
 

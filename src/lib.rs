@@ -29,13 +29,23 @@
 //! ```
 //!
 //! Chart types: line and area (split at missing values), grouped and
-//! stacked bars, scatter, bubble, pie and donut ([`Series::pie`],
-//! [`Series::donut`]), and chrome-free sparklines ([`Chart::sparkline`]).
+//! stacked bars, scatter, translucent bubbles, pie and donut
+//! ([`Series::pie`], [`Series::donut`], full circles by default, half
+//! donuts and gauges with [`Series::circumference_deg`]), and chrome-free
+//! sparklines ([`Chart::sparkline`]).
+//!
+//! Interaction, Chart.js style: [`Chart::hit_test`] finds the mark under
+//! the pointer, [`Chart::hit_target`] also finds legend items,
+//! [`Chart::toggled`] hides or shows the series behind one (see
+//! [`Chart::hidden_series`]), [`Chart::hover_at`] emphasizes the hovered
+//! marks (halo, lighter bar, slice pop-out, crosshair), and
+//! [`Chart::tooltip_at`] draws a translucent tooltip card for them, in
+//! nearest or index mode ([`TooltipMode`]), kept inside the canvas.
 //!
 //! Every chart type animates (see [`anim`]): entries from
 //! [`Chart::entry_state`] (rise, marker growth, pie sweep, plus a
 //! left-to-right reveal with [`ChartState::with_reveal`]) and data updates
-//! from [`Chart::transition_from`], drawn per frame with
+//! and legend toggles from [`Chart::transition_from`], drawn per frame with
 //! [`Chart::render_state_into`].
 //!
 //! ## Guarantees
@@ -57,12 +67,14 @@
 pub mod anim;
 pub mod data;
 pub mod hit;
+pub mod hover;
 pub mod layout;
 mod num;
 pub mod polar;
 pub mod scale;
 pub mod scene;
 pub mod theme;
+pub mod tooltip;
 
 use std::fmt;
 use std::sync::atomic::AtomicBool;
@@ -71,12 +83,13 @@ use std::sync::{Arc, OnceLock};
 pub use svg_flat;
 use svg_flat::{GlyphOutliner, Pixmap, RasterOptions, Rasterizer, RenderLimits, SvgDocument, SvgError, VectorScene};
 
-pub use anim::{AnimationState, ChartState, Easing};
+pub use anim::{AnimationState, ChartState, Easing, Hover};
 pub use data::{Mark, Series};
-pub use hit::HitResult;
+pub use hit::{HitResult, HitTarget};
 pub use layout::ChartLayout;
 pub use scale::{Axis, ScaleKind};
-pub use theme::Theme;
+pub use theme::{HoverStyle, Theme, TooltipStyle};
+pub use tooltip::{Tooltip, TooltipMode};
 
 /// Errors from laying out or rendering a chart.
 ///
@@ -324,8 +337,21 @@ pub struct Chart {
     pub(crate) sparkline: bool,
     pub(crate) highlights: Highlights,
     pub(crate) direct_labels: bool,
+    /// Hidden series indices, sorted and deduplicated.
+    pub(crate) hidden: Vec<usize>,
+    /// Hidden pie slice indices (in the caller's values), sorted and
+    /// deduplicated.
+    pub(crate) hidden_slices: Vec<usize>,
+    /// Pointer position for the tooltip (not part of the cached layout).
+    pub(crate) tooltip_at: Option<(f32, f32)>,
+    /// Pointer position for the hover emphasis (not part of the layout).
+    pub(crate) hover_at: Option<(f32, f32)>,
+    /// Which marks a pointer selects.
+    pub(crate) tooltip_mode: TooltipMode,
     cache: OnceLock<Result<Arc<ChartLayout>, ChartError>>,
     clean: OnceLock<Result<Arc<[data::CleanSeries]>, ChartError>>,
+    /// Label widths, shared by the layout, animation frames and tooltips.
+    pub(crate) widths: Arc<layout::WidthCache>,
 }
 
 impl fmt::Debug for Chart {
@@ -341,6 +367,11 @@ impl fmt::Debug for Chart {
             .field("legend", &self.legend)
             .field("sparkline", &self.sparkline)
             .field("highlights", &self.highlights)
+            .field("hidden_series", &self.hidden)
+            .field("hidden_slices", &self.hidden_slices)
+            .field("tooltip_at", &self.tooltip_at)
+            .field("hover_at", &self.hover_at)
+            .field("tooltip_mode", &self.tooltip_mode)
             .field("limits", &self.limits)
             .field("glyph_outliner", &self.outliner.is_some())
             .finish_non_exhaustive()
@@ -369,8 +400,14 @@ impl Chart {
             sparkline: false,
             highlights: Highlights::NONE,
             direct_labels: true,
+            hidden: Vec::new(),
+            hidden_slices: Vec::new(),
+            tooltip_at: None,
+            hover_at: None,
+            tooltip_mode: TooltipMode::Auto,
             cache: OnceLock::new(),
             clean: OnceLock::new(),
+            widths: Arc::default(),
         }
     }
 
@@ -417,11 +454,233 @@ impl Chart {
         self.touch()
     }
 
-    /// Resets the cached layout and sanitized data (called by every
-    /// builder method).
+    /// Hides series by index, Chart.js style: a hidden series stays in the
+    /// legend (muted and struck through, so a click can bring it back) but
+    /// is not drawn, cannot be hit, and takes no part in the axis domains,
+    /// bar groups or stacks. Replaces the previous set; indices past the
+    /// series are ignored, and at most
+    /// [`ChartLimits::max_series`] indices are read.
+    ///
+    /// Animate a toggle with [`transition_from`](Self::transition_from):
+    ///
+    /// ```
+    /// use chart_flat::{AnimationState, Chart, Easing, Series};
+    ///
+    /// let shown = Chart::new(320, 200)
+    ///     .series(Series::bar("a", vec![3.0, 5.0]))
+    ///     .series(Series::bar("b", vec![9.0, 8.0]));
+    /// let hidden = shown.clone().hidden_series(&[1]);
+    /// assert!(hidden.layout()?.series[1].bars.is_empty());
+    /// // "b" fades and narrows out while the axis shrinks to fit "a".
+    /// let anim = AnimationState::new(hidden.transition_from(&shown)?, hidden.state()?, 0.4, Easing::QuartOut);
+    /// assert_eq!(anim.state().visibility, vec![1.0, 1.0]);
+    /// assert_eq!(anim.target().visibility, vec![1.0, 0.0]);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn hidden_series(mut self, indices: &[usize]) -> Self {
+        self.hidden = bounded_set(indices, self.limits.max_series);
+        self.touch()
+    }
+
+    /// Hides pie or donut slices by their index in the caller's values (the
+    /// pie's legend toggles slices, as in Chart.js). Hidden slices stay in
+    /// the legend, muted and struck through; the others share the arc and
+    /// their percentages are of the shown total. Replaces the previous
+    /// set; at most [`ChartLimits::max_categories`] indices are read.
+    #[must_use]
+    pub fn hidden_slices(mut self, indices: &[usize]) -> Self {
+        self.hidden_slices = bounded_set(indices, self.limits.max_categories);
+        self.touch()
+    }
+
+    /// `true` when series `index` is hidden (see
+    /// [`hidden_series`](Self::hidden_series)).
+    #[must_use]
+    pub fn is_series_hidden(&self, index: usize) -> bool {
+        self.hidden.binary_search(&index).is_ok()
+    }
+
+    /// `true` when pie slice `index` is hidden (see
+    /// [`hidden_slices`](Self::hidden_slices)).
+    #[must_use]
+    pub fn is_slice_hidden(&self, index: usize) -> bool {
+        self.hidden_slices.binary_search(&index).is_ok()
+    }
+
+    /// The hidden series indices, sorted.
+    #[must_use]
+    pub fn hidden_series_list(&self) -> &[usize] {
+        &self.hidden
+    }
+
+    /// The hidden pie slice indices, sorted.
+    #[must_use]
+    pub fn hidden_slices_list(&self) -> &[usize] {
+        &self.hidden_slices
+    }
+
+    /// This chart with the series or slice behind a legend click shown if
+    /// it was hidden and hidden if it was shown; any other target leaves
+    /// the chart as it is. Pair it with
+    /// [`transition_from`](Self::transition_from) to animate the toggle.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(320, 200)
+    ///     .series(Series::line("a", vec![1.0, 2.0]))
+    ///     .series(Series::line("b", vec![2.0, 1.0]));
+    /// let entry = &chart.layout()?.legend[1];
+    /// let (x, y) = ((entry.bounds.x0 + entry.bounds.x1) / 2.0, (entry.bounds.y0 + entry.bounds.y1) / 2.0);
+    /// let target = chart.hit_target(x, y).unwrap();
+    /// let toggled = chart.toggled(&target);
+    /// assert!(toggled.is_series_hidden(1));
+    /// assert!(!toggled.toggled(&target).is_series_hidden(1));
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn toggled(&self, target: &HitTarget) -> Chart {
+        let flip = |set: &[usize], i: usize| -> Vec<usize> {
+            match set.binary_search(&i) {
+                Ok(_) => set.iter().copied().filter(|&j| j != i).collect(),
+                Err(_) => set.iter().copied().chain([i]).collect(),
+            }
+        };
+        match *target {
+            HitTarget::LegendItem { slice: Some(slice), .. } => {
+                let set = flip(&self.hidden_slices, slice);
+                self.clone().hidden_slices(&set)
+            }
+            HitTarget::LegendItem { series_index, .. } => {
+                let set = flip(&self.hidden, series_index);
+                self.clone().hidden_series(&set)
+            }
+            _ => self.clone(),
+        }
+    }
+
+    /// Shows a tooltip for the mark under pointer position `at` (in canvas
+    /// pixels), or none for `None` (the default): a rounded card with the
+    /// mark's category or x value, a swatch in its series color, the series
+    /// name and the value, styled by [`Theme::tooltip`] and kept inside the
+    /// canvas (see [`tooltip`](mod@tooltip)). Every output draws it on top:
+    /// [`render_into`](Self::render_into),
+    /// [`render_state_into`](Self::render_state_into), PNG and SVG.
+    ///
+    /// Unlike the other builder methods this keeps the cached layout, so a
+    /// host can call it on every pointer move.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(320, 200)
+    ///     .categories(["Mon", "Tue", "Wed"])
+    ///     .series(Series::bar("visits", vec![3.0, 5.0, 4.0]));
+    /// let bar = chart.layout()?.series[0].bars[1];
+    /// let chart = chart.tooltip_at(Some(((bar.x0 + bar.x1) / 2.0, bar.y0 + 4.0)));
+    /// let tip = chart.tooltip()?.unwrap();
+    /// assert_eq!(tip.labels[0].text, "Tue");
+    /// assert_eq!(tip.labels[1].text, "visits: 5");
+    /// assert!(tip.card.x0 >= 0.0 && tip.card.x1 <= 320.0);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn tooltip_at(mut self, at: Option<(f32, f32)>) -> Self {
+        self.tooltip_at = at;
+        self
+    }
+
+    /// Emphasizes the marks under pointer position `at`, or none for `None`
+    /// (the default), Chart.js style: a hovered point grows from 4 to 6 px
+    /// inside a translucent halo, a bubble gets the halo, a bar lightens
+    /// (+8% OKLCH lightness), a pie or donut slice pops out by 4 px, and
+    /// cartesian charts draw a 1 px crosshair at the hovered x (see
+    /// [`hover`](mod@hover), [`Theme::hover`], [`Theme::crosshair`]). The
+    /// marks are selected with the [`tooltip_mode`](Self::tooltip_mode).
+    ///
+    /// Like [`tooltip_at`](Self::tooltip_at) this keeps the cached layout.
+    /// Static outputs draw the emphasis at full strength; to animate it,
+    /// [`AnimationState::retarget`] to the new pointer's
+    /// [`state`](Self::state), which carries it in [`ChartState::hover`].
+    ///
+    /// ```
+    /// use chart_flat::{AnimationState, Chart, Easing, Series};
+    ///
+    /// let chart = Chart::new(320, 200).series(Series::line("a", vec![1.0, 3.0, 2.0]));
+    /// let p = chart.layout()?.series[0].points[1];
+    /// let hovered = chart.clone().hover_at(Some((p.x, p.y)));
+    /// let mut anim = AnimationState::new(chart.state()?, hovered.state()?, 0.2, Easing::Linear);
+    /// anim.advance(0.1);
+    /// let h = anim.state().hover[0];
+    /// assert_eq!((h.series, h.index), (0, 1));
+    /// assert!(h.amount > 0.0 && h.amount < 1.0);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn hover_at(mut self, at: Option<(f32, f32)>) -> Self {
+        self.hover_at = at;
+        self
+    }
+
+    /// Sets both the [`hover_at`](Self::hover_at) and the
+    /// [`tooltip_at`](Self::tooltip_at) pointer.
+    #[must_use]
+    pub fn pointer_at(self, at: Option<(f32, f32)>) -> Self {
+        self.hover_at(at).tooltip_at(at)
+    }
+
+    /// Sets which marks a pointer selects for the tooltip and the hover
+    /// emphasis ([`TooltipMode::Auto`] by default: index mode on line, area
+    /// and bar charts, nearest elsewhere). Keeps the cached layout.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series, TooltipMode};
+    ///
+    /// let chart = Chart::new(320, 200)
+    ///     .series(Series::line("api", vec![3.0, 6.0]))
+    ///     .series(Series::line("web", vec![2.0, 7.0]));
+    /// let p = chart.layout()?.series[0].points[1];
+    /// let tip = chart.clone().tooltip_at(Some((p.x, p.y))).tooltip()?.unwrap();
+    /// let rows: Vec<&str> = tip.labels[1..].iter().map(|l| l.text.as_str()).collect();
+    /// assert_eq!(rows, ["api: 6", "web: 7"]);
+    /// let nearest = chart.tooltip_mode(TooltipMode::Nearest).tooltip_at(Some((p.x, p.y)));
+    /// assert_eq!(nearest.tooltip()?.unwrap().targets.len(), 1);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn tooltip_mode(mut self, mode: TooltipMode) -> Self {
+        self.tooltip_mode = mode;
+        self
+    }
+
+    /// The hover entries for the [`hover_at`](Self::hover_at) pointer over
+    /// `layout`, at full strength.
+    fn pointer_hover(&self, layout: &ChartLayout) -> Vec<Hover> {
+        self.hover_at
+            .map(|at| hover::entries(&hover::targets(self, layout, at)))
+            .unwrap_or_default()
+    }
+
+    /// The tooltip card for the pointer set with
+    /// [`tooltip_at`](Self::tooltip_at), for hosts that draw their own:
+    /// `None` without a pointer, when no mark is under it, or when the card
+    /// cannot fit the canvas.
+    ///
+    /// # Errors
+    ///
+    /// As for [`layout`](Self::layout).
+    pub fn tooltip(&self) -> Result<Option<Tooltip>, ChartError> {
+        let layout = self.layout()?;
+        Ok(self.tooltip_at.and_then(|at| tooltip::tooltip(self, &layout, at)))
+    }
+
+    /// Resets the cached layout, sanitized data and label widths (called by
+    /// every builder method).
     fn touch(mut self) -> Self {
         self.cache = OnceLock::new();
         self.clean = OnceLock::new();
+        self.widths = Arc::default();
         self
     }
 
@@ -565,7 +824,7 @@ impl Chart {
     /// many series or annotations, or [`ChartError::Cancelled`].
     pub fn layout(&self) -> Result<Arc<ChartLayout>, ChartError> {
         self.cache
-            .get_or_init(|| layout::compute(self, &self.clean_series()?, None).map(Arc::new))
+            .get_or_init(|| layout::compute(self, &self.clean_series()?, None, None).map(Arc::new))
             .clone()
     }
 
@@ -575,12 +834,16 @@ impl Chart {
     ///
     /// As for [`layout`](Self::layout).
     pub fn layout_with_state(&self, state: &ChartState) -> Result<ChartLayout, ChartError> {
-        layout::compute(self, &self.clean_series()?, Some(state))
+        // The static layout is cached; a frame reuses what it can from it.
+        let base = self.layout()?;
+        layout::compute(self, &self.clean_series()?, Some(state), Some(&base))
     }
 
     /// A snapshot of the drawn chart, the target of a transition: every
-    /// drawn point's y and x values, marker scale 1 for scatter and bubble
-    /// points, full opacity, fully revealed.
+    /// drawn point's y and x values (0 for hidden pie slices), marker scale
+    /// 1 for scatter and bubble points, full opacity, visibility 0 for
+    /// hidden series and 1 for the others, the axis domains and plot
+    /// rectangle (not for pies), fully revealed.
     ///
     /// ```
     /// use chart_flat::{Chart, Series};
@@ -598,16 +861,30 @@ impl Chart {
     /// As for [`layout`](Self::layout).
     pub fn state(&self) -> Result<ChartState, ChartError> {
         let clean = self.clean_series()?;
+        let layout = self.layout()?;
         let mut state = ChartState::default();
-        for (s, c) in self.series.iter().zip(clean.iter()) {
-            state.values.push(c.points.iter().map(|p| p.y).collect());
+        for (i, (s, c)) in self.series.iter().zip(clean.iter()).enumerate() {
+            let pie = s.mark() == Mark::Pie;
+            state.values.push(
+                c.points
+                    .iter()
+                    .map(|p| if pie && self.is_slice_hidden(p.index) { 0.0 } else { p.y })
+                    .collect(),
+            );
             state.xs.push(c.points.iter().map(|p| p.x).collect());
             let markers = matches!(s.mark(), Mark::Scatter | Mark::Bubble);
             state
                 .marker_scale
                 .push(if markers { vec![1.0; c.points.len()] } else { Vec::new() });
             state.opacity.push(1.0);
+            state.visibility.push(if self.is_series_hidden(i) { 0.0 } else { 1.0 });
         }
+        if layout.pie.is_none() {
+            state.y_domain = animated_domain(&layout.y_scale);
+            state.x_domain = animated_domain(&layout.x_scale);
+            state.plot = Some(layout.plot);
+        }
+        state.hover = self.pointer_hover(&layout);
         Ok(state)
     }
 
@@ -669,8 +946,16 @@ impl Chart {
     ///   slices grow from 0.
     /// * A series that is new, empty before, or drawn with a different mark
     ///   starts from [`entry_state`](Self::entry_state).
+    /// * **Visibility** starts at `previous`'s: a series hidden there and
+    ///   shown here fades in, one shown there and hidden here fades out
+    ///   (see [`hidden_series`](Self::hidden_series)); pie slices hidden in
+    ///   either chart count as 0.
+    /// * **Axis domains** start at `previous`'s when both charts use the
+    ///   same linear, log or time scale on that axis, and the **plot
+    ///   rectangle** at `previous`'s when the canvases match, so gridlines,
+    ///   tick labels, margins and marks slide to the new layout together.
     ///
-    /// The scales are this chart's; gaps are this chart's from the first
+    /// Tick values are this chart's; gaps are this chart's from the first
     /// frame.
     ///
     /// ```
@@ -693,7 +978,36 @@ impl Chart {
         let entry = self.entry_state()?;
         let (prev, next) = (previous.clean_series()?, self.clean_series()?);
         let (pv, nv) = (series_view(previous, &prev), series_view(self, &next));
-        Ok(anim::morph_source(&pv, &nv, &entry))
+        let mut out = anim::morph_source(&views(&pv), &views(&nv), &entry);
+        for (i, v) in out.visibility.iter_mut().enumerate() {
+            if i < previous.series.len() {
+                *v = if previous.is_series_hidden(i) { 0.0 } else { 1.0 };
+            }
+        }
+        let (old, new) = (previous.layout()?, self.layout()?);
+        if old.pie.is_none() && new.pie.is_none() {
+            let same = |a: &scale::Scale, b: &scale::Scale| a.kind() == b.kind();
+            if same(&old.y_scale, &new.y_scale) {
+                out.y_domain = animated_domain(&old.y_scale).or(out.y_domain);
+            }
+            if same(&old.x_scale, &new.x_scale) {
+                out.x_domain = animated_domain(&old.x_scale).or(out.x_domain);
+            }
+            if (old.width, old.height) == (new.width, new.height) {
+                out.plot = Some(old.plot);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The legend item or mark under pixel `(x, y)`: a legend entry when
+    /// the point is inside its box (swatch and text, a full legend row
+    /// tall, on every row of a wrapped legend), else the mark
+    /// [`hit_test`](Self::hit_test) finds. `None` also when the chart
+    /// cannot be laid out.
+    #[must_use]
+    pub fn hit_target(&self, x: f32, y: f32) -> Option<HitTarget> {
+        self.layout().ok()?.hit_target(x, y)
     }
 
     /// The mark under or nearest to pixel `(x, y)`, within the theme's
@@ -712,17 +1026,30 @@ impl Chart {
     /// scene's own limits are exceeded.
     pub fn render_into(&self, scene: &mut VectorScene) -> Result<(), ChartError> {
         let layout = self.layout()?;
-        scene::emit(&layout, scene, self.outliner_ref(), self.cancel.as_deref())
+        let tip = self.tooltip_at.and_then(|at| tooltip::tooltip(self, &layout, at));
+        let hover = self.pointer_hover(&layout);
+        let overlay = scene::Overlay {
+            tooltip: tip.as_ref(),
+            hover: &hover,
+        };
+        scene::emit(&layout, scene, self.outliner_ref(), self.cancel.as_deref(), overlay)
     }
 
-    /// Writes the chart drawn with `state` (an animation frame) into `scene`.
+    /// Writes the chart drawn with `state` (an animation frame) into `scene`,
+    /// with the state's [`hover`](ChartState::hover) emphasis and the
+    /// tooltip for the [`tooltip_at`](Self::tooltip_at) pointer.
     ///
     /// # Errors
     ///
     /// As for [`render_into`](Self::render_into).
     pub fn render_state_into(&self, state: &ChartState, scene: &mut VectorScene) -> Result<(), ChartError> {
         let layout = self.layout_with_state(state)?;
-        scene::emit(&layout, scene, self.outliner_ref(), self.cancel.as_deref())
+        let tip = self.tooltip_at.and_then(|at| tooltip::tooltip(self, &layout, at));
+        let overlay = scene::Overlay {
+            tooltip: tip.as_ref(),
+            hover: &state.hover,
+        };
+        scene::emit(&layout, scene, self.outliner_ref(), self.cancel.as_deref(), overlay)
     }
 
     /// A new scene holding the chart, limited to
@@ -802,15 +1129,53 @@ impl Chart {
     }
 }
 
-/// The marks and drawn points of `chart`'s series, for the morph alignment.
-fn series_view<'a>(chart: &Chart, clean: &'a [data::CleanSeries]) -> Vec<anim::SeriesData<'a>> {
+/// The marks and drawn points of `chart`'s series, for the morph
+/// alignment; hidden pie slices count as 0 (copied only when there are
+/// any).
+fn series_view<'a>(
+    chart: &Chart,
+    clean: &'a [data::CleanSeries],
+) -> Vec<(Mark, std::borrow::Cow<'a, [data::DataPoint]>)> {
     chart
         .series
         .iter()
         .zip(clean)
-        .map(|(s, c)| anim::SeriesData {
-            mark: s.mark(),
-            points: &c.points,
+        .map(|(s, c)| {
+            let points = if s.mark() == Mark::Pie && c.points.iter().any(|p| chart.is_slice_hidden(p.index)) {
+                std::borrow::Cow::Owned(
+                    c.points
+                        .iter()
+                        .map(|p| data::DataPoint {
+                            y: if chart.is_slice_hidden(p.index) { 0.0 } else { p.y },
+                            ..*p
+                        })
+                        .collect(),
+                )
+            } else {
+                std::borrow::Cow::Borrowed(c.points.as_slice())
+            };
+            (s.mark(), points)
         })
         .collect()
+}
+
+/// Borrowed morph views of [`series_view`]'s output.
+fn views<'a>(v: &'a [(Mark, std::borrow::Cow<'_, [data::DataPoint]>)]) -> Vec<anim::SeriesData<'a>> {
+    v.iter()
+        .map(|(mark, points)| anim::SeriesData { mark: *mark, points })
+        .collect()
+}
+
+/// The domain a [`ChartState`] carries for `scale`: linear, log and time
+/// scales only (a categorical domain is not interpolated).
+fn animated_domain(scale: &scale::Scale) -> Option<(f64, f64)> {
+    (scale.kind() != ScaleKind::Categorical).then(|| scale.domain())
+}
+
+/// At most `max` indices of `indices` below `max`, sorted and deduplicated.
+fn bounded_set(indices: &[usize], max: usize) -> Vec<usize> {
+    let mut set: Vec<usize> = indices.iter().copied().filter(|&i| i < max).take(max).collect();
+    set.sort_unstable();
+    set.dedup();
+    set
 }

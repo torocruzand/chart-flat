@@ -40,6 +40,186 @@ pub const fn hex(rgb: u32) -> Color {
     Color::rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
+/// The look of the tooltip card (see
+/// [`Chart::tooltip_at`](crate::Chart::tooltip_at)).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TooltipStyle {
+    /// Card fill. Translucent by default, so the data under the card stays
+    /// faintly visible.
+    pub background: Color,
+    /// Card border.
+    pub border: Color,
+    /// Title ink (the category or x value; weight 600).
+    pub title: Color,
+    /// Body ink (series names and values).
+    pub text: Color,
+    /// Border width in pixels, drawn inside the card.
+    pub border_width: f32,
+    /// Corner radius in pixels.
+    pub corner_radius: f32,
+    /// Horizontal padding inside the border in pixels.
+    pub padding_x: f32,
+    /// Vertical padding inside the border in pixels.
+    pub padding_y: f32,
+    /// Title font size in pixels.
+    pub title_size: f32,
+    /// Body font size in pixels.
+    pub body_size: f32,
+    /// Gap between text lines in pixels.
+    pub line_gap: f32,
+    /// Side of a series color swatch in pixels.
+    pub swatch: f32,
+    /// Distance between the hovered mark and the card in pixels.
+    pub offset: f32,
+}
+
+impl TooltipStyle {
+    /// The card of the light theme: near-black `rgba(24, 24, 27, 0.82)`
+    /// with light text and a faint light border, compact (8 × 11 px
+    /// padding, 11 px type, 6 px corners).
+    #[must_use]
+    pub fn light() -> Self {
+        TooltipStyle {
+            background: Color::rgba(24, 24, 27, 209),
+            border: Color::rgba(255, 255, 255, 26),
+            title: hex(0xffffff),
+            text: hex(0xe4e4e7),
+            border_width: 1.0,
+            corner_radius: 6.0,
+            padding_x: 11.0,
+            padding_y: 8.0,
+            title_size: 11.0,
+            body_size: 11.0,
+            line_gap: 3.0,
+            swatch: 9.0,
+            offset: 10.0,
+        }
+    }
+
+    /// The card of the dark theme: `rgba(38, 38, 42, 0.86)` with a 1 px
+    /// `rgba(255, 255, 255, 0.14)` border.
+    #[must_use]
+    pub fn dark() -> Self {
+        TooltipStyle {
+            background: Color::rgba(38, 38, 42, 219),
+            border: Color::rgba(255, 255, 255, 36),
+            title: hex(0xffffff),
+            text: hex(0xefefef),
+            ..Self::light()
+        }
+    }
+
+    /// A copy with every size finite and in range.
+    #[must_use]
+    pub fn sanitized(&self) -> TooltipStyle {
+        let d = TooltipStyle::light();
+        let size = |v: f32, def: f32, max: f32| if v.is_finite() && v >= 0.0 { v.min(max) } else { def };
+        TooltipStyle {
+            border_width: size(self.border_width, d.border_width, 64.0),
+            corner_radius: size(self.corner_radius, d.corner_radius, 4096.0),
+            padding_x: size(self.padding_x, d.padding_x, 4096.0),
+            padding_y: size(self.padding_y, d.padding_y, 4096.0),
+            title_size: size(self.title_size, d.title_size, 512.0),
+            body_size: size(self.body_size, d.body_size, 512.0),
+            line_gap: size(self.line_gap, d.line_gap, 4096.0),
+            swatch: size(self.swatch, d.swatch, 512.0),
+            offset: size(self.offset, d.offset, 4096.0),
+            ..*self
+        }
+    }
+}
+
+impl Default for TooltipStyle {
+    fn default() -> Self {
+        Self::light()
+    }
+}
+
+/// How hovered marks are emphasized (see
+/// [`Chart::hover_at`](crate::Chart::hover_at)).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoverStyle {
+    /// How much a hovered point's radius grows, in pixels (4 → 6 px).
+    pub point_grow: f32,
+    /// Width of the translucent halo around a hovered point or bubble, in
+    /// pixels.
+    pub halo: f32,
+    /// Opacity of the halo, in the series color.
+    pub halo_opacity: f32,
+    /// OKLCH lightness added to a hovered bar (`0.08` is +8%).
+    pub bar_lighten: f32,
+    /// How far a hovered pie or donut slice moves out from the center, in
+    /// pixels.
+    pub slice_offset: f32,
+    /// Width of the vertical crosshair, in pixels.
+    pub crosshair_width: f32,
+}
+
+impl Default for HoverStyle {
+    fn default() -> Self {
+        HoverStyle {
+            point_grow: 2.0,
+            halo: 4.0,
+            halo_opacity: 0.22,
+            bar_lighten: 0.08,
+            slice_offset: 4.0,
+            crosshair_width: 1.0,
+        }
+    }
+}
+
+impl HoverStyle {
+    /// A copy with every value finite and in range.
+    #[must_use]
+    pub fn sanitized(&self) -> HoverStyle {
+        let d = HoverStyle::default();
+        let size = |v: f32, def: f32, max: f32| if v.is_finite() && v >= 0.0 { v.min(max) } else { def };
+        let unit = |v: f32, def: f32| {
+            if v.is_finite() {
+                crate::num::clamp_f32(v, 0.0, 1.0)
+            } else {
+                def
+            }
+        };
+        HoverStyle {
+            point_grow: size(self.point_grow, d.point_grow, 64.0),
+            halo: size(self.halo, d.halo, 64.0),
+            halo_opacity: unit(self.halo_opacity, d.halo_opacity),
+            bar_lighten: unit(self.bar_lighten, d.bar_lighten),
+            slice_offset: size(self.slice_offset, d.slice_offset, 64.0),
+            crosshair_width: size(self.crosshair_width, d.crosshair_width, 16.0),
+        }
+    }
+}
+
+/// `color` with `amount` added to its OKLCH lightness (clamped to
+/// `0..=1`), hue and chroma kept; alpha unchanged. Non-finite amounts
+/// change nothing.
+#[must_use]
+pub fn lighten(color: Color, amount: f32) -> Color {
+    if !amount.is_finite() || amount == 0.0 {
+        return color;
+    }
+    let lin = |c: u8| {
+        let v = f32::from(c) / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (r, g, b) = (lin(color.r), lin(color.g), lin(color.b));
+    // Björn Ottosson's linear sRGB → OKLab.
+    let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    let ll = 0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s;
+    let aa = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+    let bb = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+    let out = Color::oklab(crate::num::clamp_f32(ll + amount, 0.0, 1.0), aa, bb, 1.0);
+    Color { a: color.a, ..out }
+}
+
 /// Visual theme of a chart.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
@@ -86,8 +266,9 @@ pub struct Theme {
     pub line_width: f32,
     /// Radius of the dot at the end of a directly labeled line, in pixels.
     pub end_dot_radius: f32,
-    /// Width of the surface-colored ring around markers, end dots and
-    /// bubbles, in pixels.
+    /// Width of the surface-colored ring around scatter markers and end
+    /// dots, in pixels (bubbles get a tinted border instead, see
+    /// [`bubble_border_width`](Self::bubble_border_width)).
     pub marker_ring: f32,
     /// Corner radius of the bar end away from the baseline, in pixels.
     pub bar_radius: f32,
@@ -111,8 +292,13 @@ pub struct Theme {
     pub bubble_min_radius: f32,
     /// Largest bubble radius in pixels.
     pub bubble_max_radius: f32,
-    /// Fill opacity of bubbles.
+    /// Fill opacity of bubbles (`0..=1`, 0.7 by default): translucent, so
+    /// overlapping bubbles blend and the ones underneath stay visible.
     pub bubble_opacity: f32,
+    /// Width of the border drawn around each bubble in its series color at
+    /// full opacity, in pixels (1.5 by default; 0 for none). It is centered
+    /// on the bubble's edge.
+    pub bubble_border_width: f32,
     /// Gap between pie slices in pixels, a straight width that stays
     /// constant from the rim to the center.
     pub slice_gap: f32,
@@ -128,6 +314,14 @@ pub struct Theme {
     pub highlight_min: Color,
     /// Color of the maximum highlight dot.
     pub highlight_max: Color,
+    /// The tooltip card.
+    pub tooltip: TooltipStyle,
+    /// Hover emphasis: point growth and halo, bar lightening, slice
+    /// pop-out.
+    pub hover: HoverStyle,
+    /// Color of the 1 px vertical crosshair drawn at the hovered x on
+    /// cartesian charts; `None` for none.
+    pub crosshair: Option<Color>,
     /// Suggested easing for data-update transitions
     /// (`docs/DESIGN_SYSTEM.md`, "Motion"). chart-flat does not apply it by
     /// itself: pass it to [`AnimationState::new`](crate::AnimationState::new).
@@ -176,7 +370,8 @@ impl Theme {
             hit_radius: 8.0,
             bubble_min_radius: 4.0,
             bubble_max_radius: 28.0,
-            bubble_opacity: 0.78,
+            bubble_opacity: 0.7,
+            bubble_border_width: 1.5,
             slice_gap: 2.0,
             slice_corner_radius: 3.0,
             sparkline_line_width: 1.5,
@@ -184,6 +379,9 @@ impl Theme {
             highlight_ring: 1.0,
             highlight_min: hex(0x666666),
             highlight_max: hex(0x666666),
+            tooltip: TooltipStyle::light(),
+            hover: HoverStyle::default(),
+            crosshair: Some(Color::rgba(25, 25, 25, 56)),
             easing: Easing::CubicInOut,
         }
     }
@@ -201,6 +399,8 @@ impl Theme {
             palette: DARK_PALETTE.iter().map(|&c| hex(c)).collect(),
             highlight_min: hex(0x9c9c9c),
             highlight_max: hex(0x9c9c9c),
+            tooltip: TooltipStyle::dark(),
+            crosshair: Some(Color::rgba(239, 239, 239, 56)),
             ..Self::light()
         }
     }
@@ -273,11 +473,14 @@ impl Theme {
             bubble_min_radius: min_r,
             bubble_max_radius: size(self.bubble_max_radius, d.bubble_max_radius, 4096.0).max(min_r),
             bubble_opacity: unit(self.bubble_opacity, d.bubble_opacity),
+            bubble_border_width: size(self.bubble_border_width, d.bubble_border_width, 64.0),
             slice_gap: size(self.slice_gap, d.slice_gap, 4096.0),
             slice_corner_radius: size(self.slice_corner_radius, d.slice_corner_radius, 4096.0),
             sparkline_line_width: size(self.sparkline_line_width, d.sparkline_line_width, 64.0),
             highlight_radius: size(self.highlight_radius, d.highlight_radius, 512.0),
             highlight_ring: size(self.highlight_ring, d.highlight_ring, 64.0),
+            tooltip: self.tooltip.sanitized(),
+            hover: self.hover.sanitized(),
             ..self.clone()
         }
     }
@@ -320,5 +523,18 @@ mod tests {
         assert_eq!(s.bar_gap, 7.0);
         assert_eq!(s.bar_group_gap, 0.2);
         assert_eq!(s.series_color(3), hex(0xf2a600));
+    }
+
+    #[test]
+    fn lighten_raises_oklch_lightness() {
+        let blue = hex(0x257de0);
+        let light = lighten(blue, 0.08);
+        let luma = |c: Color| 0.2126 * f32::from(c.r) + 0.7152 * f32::from(c.g) + 0.0722 * f32::from(c.b);
+        assert!(luma(light) > luma(blue) + 10.0, "{light:?}");
+        // The hue stays blue.
+        assert!(light.b > light.r && light.b > light.g);
+        assert_eq!(lighten(blue, f32::NAN), blue);
+        assert_eq!(lighten(Color::WHITE, 0.5).r, 255);
+        assert_eq!(lighten(blue.with_opacity(0.5), 0.1).a, blue.with_opacity(0.5).a);
     }
 }

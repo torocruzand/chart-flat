@@ -9,12 +9,18 @@
 //!   total.
 //! * **Animation sweeps.** When a [`ChartState`] is drawn, slice angles come
 //!   from the interpolated values but the total stays the data's total, so
-//!   growing every value from 0 sweeps the pie open from 12 o'clock. If
+//!   growing every value from 0 sweeps the pie open from its start angle. If
 //!   the interpolated values add up to more than the data, they are
 //!   normalized by their own sum and never exceed a full turn.
 //!   [`ChartState::reveal`] below 1 scales every angle alike, another way
 //!   to sweep the pie open with each slice keeping its share. Labels use
 //!   the data's shares; slices at angle 0 get none.
+//! * **Full circle by default, any arc on request.** Slices share the
+//!   series' arc ([`Series::rotation_deg`], [`Series::circumference_deg`]:
+//!   12 o'clock and a full turn by default) in proportion to their values.
+//!   Every slice keeps `start <= end` whichever way the arc runs. A
+//!   partial arc is sized and centered by its own bounding box, so a half
+//!   donut fills the plot instead of leaving half of it empty.
 //! * **Slices are named outside.** Every slice with at least
 //!   [`MIN_LABEL_FRACTION`] of the total gets a label outside the pie on a
 //!   leader line: on a pie, its category, with the percentage drawn
@@ -35,6 +41,8 @@
 //!   one sort per side, and the layout runs at most twice.
 //!
 //! [`Series::center_text`]: crate::Series::center_text
+//! [`Series::rotation_deg`]: crate::Series::rotation_deg
+//! [`Series::circumference_deg`]: crate::Series::circumference_deg
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -80,18 +88,27 @@ struct Outside {
 }
 
 /// Lays out the pie series `pie` of `chart` (other series are not drawn).
+/// `frame` is the data layout's legend and label sides, when an animation
+/// frame already knows them (see [`ChartLayout`]'s cached layout).
+#[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
 pub(crate) fn layout_pie(
     chart: &Chart,
     pie: usize,
     clean: &[CleanSeries],
     reports: Vec<SanitizeReport>,
     state: Option<&ChartState>,
+    frame: Option<(bool, [bool; 2])>,
     theme: Theme,
     text: &mut TextEngine<'_>,
 ) -> Result<ChartLayout, ChartError> {
     // The frame (legend, radius, center, label sides) always comes from
     // the data, so an animation frame never resizes or moves the pie: only
     // the slices and their labels move.
+    if let (Some(_), Some((with_legend, sides))) = (state, frame) {
+        let (mut layout, ..) = pie_pass(chart, pie, clean, reports, state, theme, text, with_legend, Some(sides))?;
+        layout.pie_frame = frame;
+        return Ok(layout);
+    }
     let legend = chart.legend == LegendMode::Show;
     let (mut data, unnamed, mut sides) = pie_pass(
         chart,
@@ -118,9 +135,14 @@ pub(crate) fn layout_pie(
             None,
         )?;
     }
+    data.pie_frame = Some((with_legend, sides));
     match state {
         None => Ok(data),
-        Some(_) => Ok(pie_pass(chart, pie, clean, reports, state, theme, text, with_legend, Some(sides))?.0),
+        Some(_) => {
+            let (mut layout, ..) = pie_pass(chart, pie, clean, reports, state, theme, text, with_legend, Some(sides))?;
+            layout.pie_frame = data.pie_frame;
+            Ok(layout)
+        }
     }
 }
 
@@ -147,6 +169,10 @@ fn pie_pass(
     let c = clean.get(pie).unwrap_or(&empty);
     let series = chart.series.get(pie);
     let max_chars = chart.limits.max_label_chars;
+    // Hidden slices (or a hidden pie series) count as 0: no angle, no
+    // label, no hit, still in the legend.
+    let slice_hidden = |index: usize| chart.is_slice_hidden(index) || chart.is_series_hidden(pie);
+    let data_value = |p: &crate::data::DataPoint| if slice_hidden(p.index) { 0.0 } else { p.y };
     let name_of = |index: usize| -> String {
         chart
             .categories
@@ -171,10 +197,12 @@ fn pie_pass(
                 color: theme.series_color(p.index),
                 shape: SwatchShape::Square,
                 icon: None,
+                hidden: slice_hidden(p.index),
             })
             .collect();
         top = legend_block(chart, &theme, text, &mut labels, &mut legend, items, top, w);
     }
+    let header_labels = labels.len();
     let plot = Rect {
         x0: theme.padding,
         y0: top,
@@ -192,14 +220,18 @@ fn pie_pass(
         .map_or(1.0, |o| clamp_f32(o, 0.0, 1.0));
     let max = c.points.iter().map(|p| p.y).fold(0.0f64, f64::max);
     let scaled = |v: f64| if max > 0.0 { v / max } else { 0.0 };
-    let data_total: f64 = c.points.iter().map(|p| scaled(p.y)).sum();
+    let data_total: f64 = c.points.iter().map(|p| scaled(data_value(p))).sum();
     let drawn_values: Vec<f64> = c
         .points
         .iter()
         .enumerate()
         .map(|(j, p)| {
-            let v = drawn.and_then(|d| d.get(j)).copied().unwrap_or(p.y);
-            if v.is_finite() { scaled(v.max(0.0)) } else { scaled(p.y) }
+            let v = drawn.and_then(|d| d.get(j)).copied().unwrap_or(data_value(p));
+            if v.is_finite() {
+                scaled(v.max(0.0))
+            } else {
+                scaled(data_value(p))
+            }
         })
         .collect();
     let drawn_total: f64 = drawn_values.iter().sum();
@@ -212,22 +244,25 @@ fn pie_pass(
             1.0
         }
     });
+    // The arc: from the series' rotation over its circumference (negative
+    // arcs run counter-clockwise; slices keep `start <= end`).
+    let (arc_start, arc_sweep) = series.map_or((-FRAC_PI_2, TAU), arc_of);
     let mut slices = Vec::with_capacity(c.points.len());
-    let mut angle = f64::from(-FRAC_PI_2);
+    let mut angle = f64::from(arc_start);
     for (p, &v) in c.points.iter().zip(&drawn_values) {
         let share = if denom > 0.0 { v / denom * reveal } else { 0.0 };
-        let start = angle;
-        angle += share * f64::from(TAU);
+        let from = angle;
+        angle += share * f64::from(arc_sweep);
         slices.push(SliceGeometry {
             index: p.index,
             value: p.y,
             fraction: if data_total > 0.0 {
-                scaled(p.y) / data_total
+                scaled(data_value(p)) / data_total
             } else {
                 0.0
             },
-            start: start as f32,
-            end: angle as f32,
+            start: from.min(angle) as f32,
+            end: from.max(angle) as f32,
             color: theme.series_color(p.index),
             label: None,
             outside_label: None,
@@ -274,12 +309,20 @@ fn pie_pass(
     };
     // Without a legend every labeled slice is named outside; with one,
     // only slices whose percentage does not fit inside.
-    let (pw, ph) = (plot.width(), plot.height());
-    let r_full = (pw.min(ph) / 2.0 - 1.0).max(1.0);
+    // The arc's unit bounding box: a partial arc is sized and centered so
+    // it, not the full circle, fills the room it is given.
+    let bb = arc_box(arc_start, arc_start + arc_sweep, ratio);
+    let room_rect = |left: f32, right: f32, v: f32| Rect {
+        x0: plot.x0 + left,
+        y0: plot.y0 + v,
+        x1: plot.x1 - right,
+        y1: plot.y1 - v,
+    };
+    let r_full = (fit_radius(plot, bb) - 1.0).max(1.0);
     let widest = texts.iter().flatten().map(|t| t.full_w).fold(0.0, f32::max);
     let h_room = widest + LEADER + LEADER_RUN + 4.0;
     let v_room = LEADER + lh / 2.0;
-    let r_both = ((pw - 2.0 * h_room) / 2.0).min((ph - 2.0 * v_room) / 2.0);
+    let r_both = fit_radius(room_rect(h_room, h_room, v_room), bb);
     let wants_outside = |s: &SliceGeometry, t: &LabelTexts, r: f32| !with_legend || !fits(r, s, t.pct_w);
     let mut sides = [false; 2];
     for (s, t) in slices.iter().zip(&texts) {
@@ -296,18 +339,15 @@ fn pie_pass(
     let room = |on: bool| if on { h_room } else { 0.0 };
     let [right_side, left_side] = sides;
     let (left, right) = (room(left_side), room(right_side));
-    let r_sides = ((pw - left - right) / 2.0).min((ph - 2.0 * v_room) / 2.0);
+    let sided = room_rect(left, right, v_room);
+    let r_sides = fit_radius(sided, bb);
     let any_outside = left_side || right_side;
-    let (outer, outside_ok, cx) = if !any_outside {
-        (r_full, false, (plot.x0 + plot.x1) / 2.0)
-    } else if r_sides >= 16.0 {
-        let slack = (pw - left - right - 2.0 * r_sides).max(0.0);
-        (r_sides, true, plot.x0 + left + slack / 2.0 + r_sides)
+    let (outer, outside_ok, center) = if any_outside && r_sides >= 16.0 {
+        (r_sides, true, fit_center(sided, bb, r_sides))
     } else {
-        (r_full, false, (plot.x0 + plot.x1) / 2.0)
+        (r_full, false, fit_center(plot, bb, r_full))
     };
     let inner = outer * ratio;
-    let center = Point::new(cx, (plot.y0 + plot.y1) / 2.0);
 
     // Inside labels, and candidates for outside placement.
     let mut unnamed = false;
@@ -456,7 +496,7 @@ fn pie_pass(
     let items = slices
         .iter()
         .zip(&c.points)
-        .filter(|(s, _)| s.end > s.start)
+        .filter(|(s, _)| s.end > s.start && !slice_hidden(s.index))
         .map(|(s, p)| {
             let mid = (s.start + s.end) / 2.0;
             let rm = label_radius(inner, outer);
@@ -522,8 +562,64 @@ fn pie_pass(
         reports,
         theme,
         hit,
+        pie_frame: None,
+        header_labels,
     };
     Ok((layout, unnamed, sides))
+}
+
+/// Start angle and signed sweep in radians of `series`' arc (see
+/// [`Series::rotation_deg`](crate::Series::rotation_deg) and
+/// [`Series::circumference_deg`](crate::Series::circumference_deg)).
+fn arc_of(series: &crate::Series) -> (f32, f32) {
+    let rad = |deg: f64| (deg as f32).to_radians();
+    let start = rad(series.rotation_degrees());
+    let c = series.circumference_degrees();
+    let sweep = if c.abs() >= crate::data::FULL_CIRCLE {
+        TAU.copysign(c as f32)
+    } else {
+        rad(c)
+    };
+    (
+        if start.is_finite() { start } else { -FRAC_PI_2 },
+        if sweep.is_finite() { sweep } else { TAU },
+    )
+}
+
+/// Smallest side of an arc's unit box, so a sliver of an arc cannot ask
+/// for an unbounded radius.
+const MIN_ARC_BOX: f32 = 1e-3;
+
+/// Bounding box of the arc from `a0` to `a1` (radians, either order) of a
+/// unit ring with inner radius `ratio`: the full circle's box for a full
+/// turn and for an empty arc (which draws nothing).
+fn arc_box(a0: f32, a1: f32, ratio: f32) -> Rect {
+    let (lo, hi) = (a0.min(a1), a0.max(a1));
+    let sweep = hi - lo;
+    if sweep.is_nan() || sweep <= 1e-6 || sweep >= TAU - 1e-6 {
+        return Rect::from_xywh(-1.0, -1.0, 2.0, 2.0);
+    }
+    let b = sector_bounds(Point::new(0.0, 0.0), ratio, 1.0, lo, hi);
+    Rect {
+        x0: b.x0,
+        y0: b.y0,
+        x1: b.x1.max(b.x0 + MIN_ARC_BOX),
+        y1: b.y1.max(b.y0 + MIN_ARC_BOX),
+    }
+}
+
+/// Largest radius at which the arc with unit box `bb` fits `room`.
+fn fit_radius(room: Rect, bb: Rect) -> f32 {
+    (room.width() / bb.width()).min(room.height() / bb.height())
+}
+
+/// Center that places the arc with unit box `bb`, drawn at radius `r`, in
+/// the middle of `room`.
+fn fit_center(room: Rect, bb: Rect, r: f32) -> Point {
+    Point::new(
+        room.x0 + (room.width() - r * bb.width()) / 2.0 - r * bb.x0,
+        room.y0 + (room.height() - r * bb.height()) / 2.0 - r * bb.y0,
+    )
 }
 
 /// The label texts of one slice and their widths.
@@ -547,7 +643,7 @@ fn label_radius(inner: f32, outer: f32) -> f32 {
 
 /// A share formatted as a whole percentage (labeled slices are at least
 /// [`MIN_LABEL_FRACTION`], so never under 2%).
-fn percent(fraction: f64) -> String {
+pub(crate) fn percent(fraction: f64) -> String {
     format!("{:.0}%", fraction * 100.0)
 }
 
