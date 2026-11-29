@@ -77,6 +77,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     rescaled so the pie stays a full circle.
   - `Easing::QuartOut` (Chart.js's `easeOutQuart`) and
     `ChartState::from_values`.
+- `ChartLimits::max_canvas_pixels` (default and ceiling
+  `svg_flat::raster::MAX_PIXELS`): hosts can refuse large canvases with
+  `ChartError::InvalidSize`.
+- `tests/parity.rs` (Chart.js behavioral parity per chart type) and
+  `tests/destructive.rs` (every builder and output attacked with hostile
+  numbers, canvases, limits, strings, sizes and timings).
 - Keyframe goldens (`tests/golden/keyframes/`): line and area, stacked
   bars, bubbles and donut at progress 0, 0.25, 0.5, 0.75 and 1, the last
   frame checked equal to the static chart.
@@ -118,6 +124,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The plot no longer changes width while direct end-value labels animate
   (the label room came from the frame's value text, so every x position
   moved during a transition).
+- Y tick labels no longer stack on top of each other when the plot is
+  too short for all of them (a 120 × 80 canvas with a title and legend):
+  labels closer than a line height to the previous one are left out.
+- Bubble padding includes the 2 px surface ring, so the largest bubble's
+  ring is no longer clipped at the edge of an auto-ranged plot.
+- A hit test inside both a small bubble and the larger bubble under it
+  returns the small one, which is drawn on top (it returned the lower
+  series index).
 - A pie or donut no longer changes radius, moves, or gains a legend
   while it sweeps or morphs: its frame comes from the data, and only the
   slices and their labels move.

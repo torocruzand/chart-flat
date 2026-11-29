@@ -11,9 +11,10 @@
 //!   number of drawn marks (itself bounded by `ChartLimits`).
 //! * **Bounded query.** A query visits the cells within the search radius
 //!   (at most `MAX_GRID²`) and the items in them.
-//! * **Deterministic ties.** Among marks at the same distance, the lowest
-//!   series index wins, then the lowest point index. Results never depend
-//!   on hash order or memory addresses.
+//! * **Deterministic ties.** Among marks at the same distance, the smaller
+//!   bubble wins (it is drawn on top), then the lowest series index, then
+//!   the lowest point index. Results never depend on hash order or memory
+//!   addresses.
 //! * **Exact shapes.** Each mark is bucketed by its bounding box but
 //!   measured by its real shape: a rectangle (bars, small points), a circle
 //!   (bubbles) or an annular sector (pie and donut slices, tested in polar
@@ -243,8 +244,8 @@ impl HitIndex {
                     let b = self
                         .items
                         .get(bk)
-                        .map_or((usize::MAX, usize::MAX), |i| (i.series, i.index));
-                    d < bd || (d == bd && (item.series, item.index) < b)
+                        .map_or((f32::INFINITY, usize::MAX, usize::MAX), tie_key);
+                    d < bd || (d == bd && tie_key(item) < b)
                 }
             };
             if better {
@@ -298,6 +299,18 @@ impl HitIndex {
         let (r0, r1) = (row(r.y0), row(r.y1));
         (c0.min(c1), c0.max(c1), r0.min(r1), r0.max(r1))
     }
+}
+
+/// Tie-break order among marks at the same distance: the smaller circle
+/// first (bubbles are drawn largest first, so a smaller one lies on top of
+/// a larger one under the pointer), then series, then point. Other shapes
+/// count as radius 0.
+fn tie_key(item: &HitItem) -> (f32, usize, usize) {
+    let r = match item.shape {
+        HitShape::Circle { radius, .. } if radius.is_finite() => radius,
+        _ => 0.0,
+    };
+    (r, item.series, item.index)
 }
 
 /// Distance from `p` to the rectangle `r` (0 inside).

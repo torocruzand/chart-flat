@@ -40,6 +40,11 @@
 //!   minus room for the highlight dots.
 //! * **Pies are polar.** A chart with a pie series is laid out by the
 //!   polar layout: see [`PieGeometry`].
+//! * **Y labels never overlap.** On a plot too short for every y tick
+//!   label, a label closer than a line height to the previous one is left
+//!   out; its gridline stays.
+//! * **Bubbles fit.** Linear and time domains that the caller did not fix
+//!   are widened so the largest bubble and its surface ring fit the plot.
 //! * **Geometry is finite.** Every coordinate goes through the scales,
 //!   which pin positions inside `±1e6` pixels.
 //!
@@ -501,7 +506,8 @@ pub(crate) fn compute(
 ) -> Result<ChartLayout, ChartError> {
     let (width, height) = (chart.width, chart.height);
     let pixels = u64::from(width) * u64::from(height);
-    if pixels == 0 || pixels > svg_flat::raster::MAX_PIXELS {
+    let max_pixels = chart.limits.max_canvas_pixels.min(svg_flat::raster::MAX_PIXELS);
+    if pixels == 0 || pixels > max_pixels {
         return Err(ChartError::InvalidSize { width, height });
     }
     let limits = &chart.limits;
@@ -720,7 +726,8 @@ pub(crate) fn compute(
     };
     // Bubbles: widen linear domains so the largest bubble fits the plot.
     let (x_domain, y_domain) = if chart.series.iter().any(|s| s.mark() == Mark::Bubble) {
-        let r = theme.bubble_max_radius;
+        // The surface ring is drawn outside the bubble: it must fit too.
+        let r = theme.bubble_max_radius + theme.marker_ring;
         (
             pad_domain(x_kind, x_domain, r, plot.width(), chart.x_axis.fixed_bounds()),
             pad_domain(y_kind, y_domain, r, plot.height(), chart.y_axis.fixed_bounds()),
@@ -734,12 +741,19 @@ pub(crate) fn compute(
     // Gridlines and tick labels.
     let mut grid = Vec::new();
     let snap = |v: f32| (v - 0.5).round() + 0.5;
+    // On a plot too short for every tick label, labels closer than a line
+    // height to the last one kept are left out (their gridlines stay).
+    let mut last_y_label: Option<f32> = None;
     for (value, s, tw) in y_tick_labels {
         let Some(py) = y_scale.map(value) else { continue };
         if chart.y_axis.grid_setting().unwrap_or(true) {
             let y = snap(py);
             grid.push((Point::new(plot.x0, y), Point::new(plot.x1, y)));
         }
+        if last_y_label.is_some_and(|last| (last - py).abs() < tick_h) {
+            continue;
+        }
+        last_y_label = Some(py);
         labels.push(label(
             s,
             plot.x0 - theme.label_gap,

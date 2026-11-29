@@ -81,7 +81,8 @@ pub use theme::Theme;
 #[non_exhaustive]
 pub enum ChartError {
     /// The canvas is empty or larger than
-    /// [`svg_flat::raster::MAX_PIXELS`].
+    /// [`ChartLimits::max_canvas_pixels`] (at most
+    /// [`svg_flat::raster::MAX_PIXELS`]).
     InvalidSize {
         /// Requested width.
         width: u32,
@@ -154,6 +155,10 @@ pub struct ChartLimits {
     pub max_scene_commands: usize,
     /// Largest SVG string [`Chart::to_svg`] produces.
     pub max_svg_bytes: usize,
+    /// Largest canvas, in pixels (`width × height`); larger canvases are
+    /// [`ChartError::InvalidSize`]. Never more than
+    /// [`svg_flat::raster::MAX_PIXELS`], whatever is set.
+    pub max_canvas_pixels: u64,
 }
 
 impl Default for ChartLimits {
@@ -168,6 +173,7 @@ impl Default for ChartLimits {
             max_annotations: 256,
             max_scene_commands: 100_000,
             max_svg_bytes: 64 << 20,
+            max_canvas_pixels: svg_flat::raster::MAX_PIXELS,
         }
     }
 }
@@ -197,6 +203,7 @@ setters!(ChartLimits {
     max_annotations: usize,
     max_scene_commands: usize,
     max_svg_bytes: usize,
+    max_canvas_pixels: u64,
 });
 
 /// When the legend is shown.
