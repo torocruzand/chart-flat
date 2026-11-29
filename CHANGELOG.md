@@ -147,6 +147,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   moving between points; `animation_showcase` gains gauge, legend-toggle
   and hover strips.
 
+- `examples/playground`, *Rust Charts — Chart Playground*: an interactive
+  desktop showcase in its own unpublished crate and workspace. It has a
+  catalog of every chart type and feature with variants, code snippets
+  and descriptions, plus search, a light/dark switch, animated hover and
+  tooltips, legend toggles, replay, and HiDPI resizing. Three backends sit
+  behind features: `backend-cpu` (winit + softbuffer, the whole UI drawn
+  by svg-flat), `backend-egui` and `backend-slint`.
+
 ### Changed
 
 - `ChartState` has new public fields (`xs`, `marker_scale`, `reveal`,

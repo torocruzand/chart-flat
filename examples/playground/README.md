@@ -1,0 +1,80 @@
+# Rust Charts — Chart Playground
+
+An interactive desktop showcase for [chart-flat](../../README.md) and
+[svg-flat](https://github.com/torocruzand/svg-flat): every chart type and
+feature, with switchable variants, live hover, tooltips, clickable legends
+and animations, on three GUI backends.
+
+It is a standalone crate with its own workspace. Its GUI dependencies
+never reach chart-flat, which keeps its single dependency.
+
+## Run it
+
+From this directory (`examples/playground/`):
+
+```sh
+# CPU backend (default): winit + softbuffer, the whole UI drawn by svg-flat
+cargo run --release
+
+# egui backend: eframe, native egui chrome, the chart as an egui texture
+cargo run --release --no-default-features --features backend-egui
+
+# Slint backend: a native Slint window presenting the chart frame
+cargo run --release --no-default-features --features backend-slint
+```
+
+With several backends compiled in, choose one at run time:
+
+```sh
+cargo run --release --features backend-egui,backend-slint -- --backend slint
+```
+
+| Feature | Backend | What draws the chrome |
+|---|---|---|
+| `backend-cpu` (default) | `winit` 0.30 + `softbuffer` 0.4 | svg-flat: a `VectorScene` rasterized into a `Pixmap`, text in the vector font, presented with softbuffer. No UI toolkit. |
+| `backend-egui` | `eframe` / `egui` 0.37 | egui widgets; the chart frame is uploaded as a texture each time it changes |
+| `backend-slint` | `slint` 1.19 | a `slint!` window; the chart frame is shown as an `Image` |
+
+All three share `src/app.rs` (the state machine) and `src/catalog.rs` (the
+examples), so they behave the same way.
+
+## What to try
+
+* **Sidebar:** chart types (Line, Bar, Pie & Doughnut, Scatter, Bubble,
+  Area, Sparklines) and features (Axes & Scales, Interactive Legends,
+  Tooltips & Hover, Direct Data Labels, Animations, Stress Test 50k LTTB).
+* **Search:** filters the sidebar by title, variant, description or
+  feature.
+* **Light or dark:** the toggle in the top bar switches chart-flat's theme
+  and the chrome.
+* **Variant pills:** for example Default, Area Fill, With Gaps and Span
+  Gaps for lines; Pie, Donut, Half Donut Gauge and 270° Arc for pies.
+* **Hover:** `Chart::pointer_at` shows the translucent tooltip (index
+  mode on lines and bars, nearest mode elsewhere), the halo, the crosshair
+  on lines, lighter bars and growing slices. The emphasis is animated by
+  retargeting an `AnimationState`.
+* **Legend clicks:** `Chart::hit_target` and `Chart::toggled` hide or show
+  a series or slice, animated with `Chart::transition_from`.
+* **Replay:** reruns the variant's entry animation (rise, left-to-right
+  reveal, dataset morph or spring).
+* **Resize and HiDPI:** the chart is rebuilt at the viewport's physical
+  size, with every theme size multiplied by the scale factor.
+
+## Headless checks
+
+The CPU backend can render the whole window to a PNG without opening one,
+as a 1280 × 860 window at 2×:
+
+```sh
+cargo run --release -- --snapshot out.png <example> <variant> [light|dark] [x y]
+```
+
+Here `<example>` and `<variant>` are indices in sidebar and pill order,
+and `x y` is an optional pointer position in logical pixels. The egui and
+Slint backends save a screenshot about 1.5 s after start, then quit, when
+`PLAYGROUND_SCREENSHOT=<png>` is set.
+
+Text in all three charts uses the deterministic monoline font from
+chart-flat's test suite (`tests/support/vector_font.rs`). A real
+application passes its own `GlyphOutliner`, for example one built on
+cosmic-text or rustybuzz.

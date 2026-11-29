@@ -1,0 +1,36 @@
+[package]
+name = "chart-flat-playground"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+description = "Rust Charts Playground: an interactive multi-backend showcase for chart-flat and svg-flat."
+license = "MIT OR Apache-2.0"
+
+# A standalone workspace: the playground's GUI dependencies never touch the
+# chart-flat crate, which keeps its single dependency.
+[workspace]
+
+[features]
+default = ["backend-cpu"]
+# winit + softbuffer: the whole UI drawn by svg-flat on the CPU.
+backend-cpu = ["dep:winit", "dep:softbuffer"]
+# eframe / egui: native egui chrome, the chart as an egui texture.
+backend-egui = ["dep:eframe"]
+# Slint: a Slint window presenting the rendered chart frame.
+backend-slint = ["dep:slint"]
+
+[dependencies]
+chart-flat = { path = "../.." }
+# The same commit chart-flat pins, so both resolve to one svg-flat.
+svg-flat = { git = "https://github.com/torocruzand/svg-flat", rev = "ef28e98d41d1dd590f5453ef3596a7482e9a3025" }
+winit = { version = "0.30", optional = true }
+softbuffer = { version = "0.4", optional = true }
+eframe = { version = "0.37", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+slint = { version = "1.19", optional = true }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

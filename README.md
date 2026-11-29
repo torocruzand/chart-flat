@@ -176,6 +176,24 @@ cargo run --release --example animation_showcase
 The two animation examples also write frame strips (progress 0, 0.25,
 0.5, 0.75 and 1 side by side) for visual inspection.
 
+### Interactive playground
+
+[`examples/playground`](examples/playground/README.md) is a desktop app,
+*Rust Charts — Chart Playground*. It has every chart type and feature
+with switchable variants, a search box, a light/dark switch, live hover
+and tooltips, clickable legends, a replay button, and a code snippet and
+description for each example. It runs on three GUI backends:
+
+```sh
+cd examples/playground
+cargo run --release                                                   # winit + softbuffer, UI drawn by svg-flat
+cargo run --release --no-default-features --features backend-egui     # eframe / egui
+cargo run --release --no-default-features --features backend-slint    # Slint
+```
+
+It is a standalone crate with its own workspace, so its GUI dependencies
+never reach chart-flat.
+
 They draw text with `tests/support/vector_font.rs`, a small monoline
 sans-serif `GlyphOutliner` (stroked Bézier centerlines, no font files)
 written for tests and demos; real apps pass their own font shaper.

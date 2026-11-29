@@ -122,6 +122,7 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 | `tests/golden.rs`, `tests/golden/` | Golden PNG regression images, animation keyframes under `keyframes/` (`CHART_FLAT_BLESS=1` regenerates) |
 | `tests/support/vector_font.rs` | Deterministic monoline vector `GlyphOutliner` for golden tests and examples |
 | `examples/` | Runnable examples: line / area, bars, donut, animated transition, animation showcase (`support/frames.rs` writes frame strips) |
+| `examples/playground/` | The interactive Chart Playground: a standalone crate (own workspace, not published) with `backend-cpu` (winit + softbuffer), `backend-egui` and `backend-slint` features; its GUI dependencies never reach chart-flat |
 | `docs/ARCHITECTURE.md` | The five-stage pipeline and its invariants |
 | `docs/DESIGN_SYSTEM.md` | Palettes, themes, typography, grid contrast, easing, proportions |
 | `docs/verification.md` | Test strategy, Miri, wasm32 and what each check covers |
