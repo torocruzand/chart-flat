@@ -1260,7 +1260,7 @@ fn auto_scaled_bubbles_never_clip() {
                 "{w}x{h} {p:?} r {r}"
             );
         }
-        assert_eq!(l.mark_area, l.plot);
+        assert!(l.mark_area.x0 <= l.plot.x0 && l.mark_area.y1 >= l.plot.y1);
     }
 }
 
@@ -1380,4 +1380,34 @@ fn frame_tooltips_follow_the_animated_hover() {
     let (late, late_a) = card_at(1.0).unwrap();
     assert!(late.x1 > (pts[0].x + pts[3].x) / 2.0 || late.x0 > pts[1].x, "{late:?}");
     assert_eq!(late_a, Theme::light().tooltip.background.a);
+}
+
+#[test]
+fn edge_points_keep_their_hover_halo() {
+    // Points at the domain's maximum and at both x ends sit on the plot's
+    // edge: the marks' clip leaves room for the grown marker and halo.
+    let chart = Chart::new(360, 240)
+        .y_axis(Axis::new().min(0.0).max(10.0))
+        .series(Series::line("a", vec![10.0, 3.0, 10.0]));
+    let l = chart.layout().unwrap();
+    let t = &l.theme;
+    let reach = t.point_radius + t.hover.point_grow + t.hover.halo;
+    let a = l.mark_area;
+    for p in &l.series[0].points {
+        assert!(
+            p.y - reach >= a.y0 && p.x - reach >= a.x0 && p.x + reach <= a.x1,
+            "{p:?} {a:?}"
+        );
+    }
+    // The scene clips to that area.
+    let scene = chart.to_scene().unwrap();
+    let clip = scene
+        .commands()
+        .iter()
+        .find_map(|c| match c {
+            SceneCommand::PushLayer(l) => l.clip.as_ref().and_then(|c| c.shapes[0].path.bounds()),
+            _ => None,
+        })
+        .unwrap();
+    assert!((clip.y0 - a.y0).abs() < 1e-3 && (clip.x0 - a.x0).abs() < 1e-3);
 }

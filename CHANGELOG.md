@@ -155,6 +155,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   behind features: `backend-cpu` (winit + softbuffer, the whole UI drawn
   by svg-flat), `backend-egui` and `backend-slint`.
 
+- docs.rs builds the documentation for Linux, macOS, Windows and
+  `wasm32-unknown-unknown` (`[package.metadata.docs.rs]`); the README
+  documents the supported hosts (CPU, egui, Slint, GPU renderers, the
+  web).
+
 ### Changed
 
 - `ChartState` has new public fields (`xs`, `marker_scale`, `reveal`,
@@ -220,6 +225,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every line and bar series instead of in series order.
 
 ### Fixed
+
+- A hovered point on the plot's edge (at the domain's maximum, or at
+  either x end) no longer has its halo and grown marker cut by the plot
+  clip: `ChartLayout::mark_area` reaches past the plot by the hover room
+  (grown marker, halo and 2 px) on every side.
 
 - The plot no longer changes width while direct end-value labels animate
   (the label room came from the frame's value text, so every x position

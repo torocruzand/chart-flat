@@ -12,6 +12,16 @@ keywords = ["chart", "plot", "visualization", "svg", "graphics"]
 categories = ["visualization", "graphics", "rendering"]
 include = ["/src/", "/tests/", "/examples/*.rs", "/examples/support/", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
 
+[package.metadata.docs.rs]
+# chart-flat is platform-independent: document it as built for the major
+# desktop targets and the web.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "wasm32-unknown-unknown",
+]
+
 [dependencies]
 # The only runtime dependency. Adding another one needs maintainer approval
 # (see AGENTS.md).

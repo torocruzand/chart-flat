@@ -382,8 +382,10 @@ pub struct ChartLayout {
     /// The plot area: the scales' range, where gridlines and the axis line
     /// end.
     pub plot: Rect,
-    /// The rectangle marks are clipped to: the plot, or larger when
-    /// bubbles at a fixed axis end overflow it (see the module docs).
+    /// The rectangle marks are clipped to: the plot grown by the hover room
+    /// (a point on the plot's edge keeps its marker, halo and line caps),
+    /// and by the bubble room at a fixed bubble axis end (see the module
+    /// docs); the plot itself for sparklines and pies.
     pub mark_area: Rect,
     /// X scale.
     pub x_scale: Scale,
@@ -866,11 +868,15 @@ pub(crate) fn compute(
     };
     let x_scale = Scale::new(x_kind, x_domain, (f64::from(plot.x0), f64::from(plot.x1)));
     let y_scale = Scale::new(y_kind, y_domain, (f64::from(plot.y1), f64::from(plot.y0)));
+    // Points on the plot's edge keep their whole marker, hover halo and
+    // line caps: the marks' clip reaches past the plot by the hover room
+    // on every side (and by the bubble room at fixed bubble axis ends).
+    let halo = if spark { 0.0 } else { hover_room(&theme) };
     let area = Rect {
-        x0: (plot.x0 - xi.0).max(0.0),
-        y0: (plot.y0 - yi.1).max(0.0),
-        x1: (plot.x1 + xi.1).min(w),
-        y1: (plot.y1 + yi.0).min(h),
+        x0: (plot.x0 - xi.0.max(halo)).max(0.0),
+        y0: (plot.y0 - yi.1.max(halo)).max(0.0),
+        x1: (plot.x1 + xi.1.max(halo)).min(w),
+        y1: (plot.y1 + yi.0.max(halo)).min(h),
     };
     // While an animated y domain reaches past the target's ticks, the
     // target's step continues outside them, so no part of the plot loses
@@ -1513,6 +1519,13 @@ pub const BUBBLE_EDGE_GAP: f32 = 2.0;
 /// full border width and [`BUBBLE_EDGE_GAP`].
 fn bubble_room(theme: &Theme) -> f32 {
     theme.bubble_max_radius + theme.bubble_border_width + BUBBLE_EDGE_GAP
+}
+
+/// Room past the plot the marks' clip keeps for a hovered point: its grown
+/// radius, its halo and 2 px.
+pub(crate) fn hover_room(theme: &Theme) -> f32 {
+    let h = theme.hover;
+    theme.point_radius.max(theme.end_dot_radius) + h.point_grow + h.halo + 2.0
 }
 
 /// `r`, capped at 40% of a `len`-pixel range so both ends fit on a short

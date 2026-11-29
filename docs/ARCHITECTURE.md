@@ -169,6 +169,9 @@ stages that loop over points poll the chart's cancel flag.
   at full strength (`ChartState::hover`), so animations fade emphasis in
   and out; during a frame the card follows the most strongly hovered mark
   and fades with it.
+* **Marks' clip.** `ChartLayout::mark_area` is the plot grown by the
+  hover room (the grown marker, the halo and 2 px), so points on the
+  plot's edge keep their marker, halo and line caps.
 * **Crosshair.** Drawn for hovered line and area points (the x axis's
   `Axis::crosshair` setting overrides that for every mark).
 * **Bubble edges.** Auto domains are widened so the largest radius, the

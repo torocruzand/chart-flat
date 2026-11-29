@@ -103,6 +103,9 @@ current output:
   bubble lies whole inside `mark_area`, which the scene clips to; auto
   domains leave radius, border and 2 px inside the plot on every side at
   360 × 240, 320 × 200 and 240 × 160.
+* Edge points: points at the domain's maximum and at both x ends keep
+  their grown marker and halo inside `mark_area`, which the scene clips
+  to.
 * Round 4 interaction: crosshairs appear for hovered areas and lines
   only, unless `Axis::crosshair` says otherwise or `Theme::crosshair` is
   `None`; the tooltip keeps clear of the crosshair; every donut slice's

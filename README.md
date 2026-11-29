@@ -22,6 +22,26 @@ Rust GUI host, or a standalone SVG string.
 - Deterministic layout: the same chart gives the same scene on every
   platform, including `wasm32-unknown-unknown`.
 
+## Runs everywhere, draws into anything
+
+chart-flat is plain safe Rust with no platform code: no threads, clocks,
+files, GPU APIs or system fonts. It builds for every Rust target, and
+docs.rs documents it for Linux (`x86_64-unknown-linux-gnu`), macOS
+(`aarch64-apple-darwin`), Windows (`x86_64-pc-windows-msvc`) and the web
+(`wasm32-unknown-unknown`). Its output is data, so any host can draw it:
+
+| Host | How |
+|---|---|
+| CPU, headless or `winit` + `softbuffer` | `Chart::render_pixmap_into` into a reused `Pixmap`; `to_png` for files |
+| egui / eframe | upload the `Pixmap` as a texture each time it changes |
+| Slint | show the `Pixmap` as an `Image` (`SharedPixelBuffer`) |
+| GPU renderers (wgpu, Vello, femtovg, …) | walk `VectorScene::commands()`: fills, strokes, gradients, clip layers |
+| Web / WASM | a `Pixmap` on a canvas (`putImageData`), or the SVG string in the DOM |
+| Documents and servers | `to_svg` or `to_png` |
+
+The [playground](examples/playground/README.md) runs the same charts on
+the CPU, egui and Slint backends.
+
 Status: 0.1.0 in development. The API below works today; see the chart
 type table for what is implemented.
 
