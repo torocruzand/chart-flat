@@ -97,7 +97,7 @@ pub enum ChartError {
     },
     /// The cancel flag was set.
     Cancelled,
-    /// svg-flat reported an error (scene limits, label document).
+    /// svg-flat reported an error (scene limits).
     Render(SvgError),
 }
 
@@ -523,8 +523,7 @@ impl Chart {
     /// # Errors
     ///
     /// [`ChartError::InvalidSize`], [`ChartError::LimitExceeded`] for too
-    /// many series or annotations, [`ChartError::Cancelled`], or
-    /// [`ChartError::Render`] if the label document fails to parse.
+    /// many series or annotations, or [`ChartError::Cancelled`].
     pub fn layout(&self) -> Result<Arc<ChartLayout>, ChartError> {
         self.cache
             .get_or_init(|| layout::compute(self, None).map(Arc::new))

@@ -63,6 +63,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Labels are measured with svg-flat's `TextRequest::layout` and drawn with
+  `VectorScene::push_text` instead of generating, escaping and parsing
+  `<text>` SVG documents. Rendering is unchanged. svg-flat is pinned to
+  the git commit that adds this API (svg-flat#25) until it is released on
+  crates.io.
 - X labels rotate only to 45°, then thin to strides 1, 2, 3, 4, 6, 8, 12,
   24 (`layout::THIN_STEPS`) instead of rotating to 90°.
 - The y domain is rounded to the same nice step as its ticks, so the top

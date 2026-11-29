@@ -44,7 +44,7 @@ type table for what is implemented.
 Data ──► sanitize ──► scales + ticks ──► ChartLayout ──► svg_flat::VectorScene ──┬──► CPU: Rasterizer → Pixmap → RGBA8 / PNG
          (NaN/∞,      (nice numbers,     (margins,         (fills, strokes,       ├──► GPU: host walks the commands
           LTTB)        log, time,         labels, legend,   gradients, layers,     └──► SVG string
-                       categories)        hit index)        text documents)
+                       categories)        hit index)        glyph outlines)
                                 ▲
                   ChartState ───┘ (animation frames reuse the scales)
 ```
