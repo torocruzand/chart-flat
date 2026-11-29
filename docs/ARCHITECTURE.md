@@ -77,11 +77,19 @@ stages that loop over points poll the chart's cancel flag.
   x title. Right: padding or half the last unrotated x label. Y tick
   values depend only on the domain, so the layout is one deterministic
   pass with no iteration to a fixed point.
-* **X label collisions.** For stride 1, 2, … the solver tries 0°, −45°,
-  −90° and keeps the first that fits. Rotated labels are parallel, so two
-  labels `d` pixels apart do not overlap when `d · sin θ ≥ line height +
-  gap`. Labels longer than the bottom margin cap (35% of the canvas
-  height) are shortened with an ellipsis.
+* **X label collisions.** Labels stay horizontal when the widest fits the
+  tick spacing with the 8 px label gap to spare. Otherwise they rotate
+  45° when that separates them: rotated labels are parallel, so two
+  labels `d` pixels apart do not overlap when `d · sin 45° ≥ line height
+  + gap`. Otherwise every k-th label is kept, horizontal, k from
+  `THIN_STEPS` (1, 2, 3, 4, 6, 8, 12, 24, then the smallest stride that
+  fits). Rotated labels longer than the bottom margin cap (35% of the
+  canvas height) are shortened with an ellipsis, and the left margin
+  grows so the first one stays on the canvas.
+* **Direct labels.** With one to four line or area series, each line's
+  last value is drawn beside an end dot (the right margin grows to fit
+  it); labels are spread vertically so they never overlap. A grouped bar
+  chart labels its tallest bar at the tip.
 * **Legend.** Entries flow left to right under the title and wrap, up to
   `MAX_LEGEND_ROWS` rows. A series icon replaces its swatch.
 * **Mark geometry.** Points are mapped through both scales; bars are

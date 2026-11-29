@@ -7,8 +7,8 @@
 
 #![expect(clippy::print_stdout, reason = "the example reports where it wrote its files")]
 
-#[path = "../tests/support/pixel_font.rs"]
-mod pixel_font;
+#[path = "../tests/support/vector_font.rs"]
+mod vector_font;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let chart = Chart::new(640, 360)
         // Any `GlyphOutliner` works here; a real app passes its font
         // shaper. Without one, labels still get room but are not drawn.
-        .glyph_outliner(Arc::new(pixel_font::PixelFont))
+        .glyph_outliner(Arc::new(vector_font::VectorFont::new()))
         .title("Response time")
         .x_axis(Axis::new().title("hour"))
         .y_axis(Axis::new().title("ms"))

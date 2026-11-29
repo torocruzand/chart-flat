@@ -60,7 +60,7 @@ pub struct Axis {
     tick_hint: usize,
     min: Option<f64>,
     max: Option<f64>,
-    grid: bool,
+    grid: Option<bool>,
     include_zero: bool,
 }
 
@@ -72,7 +72,7 @@ impl Default for Axis {
             tick_hint: 6,
             min: None,
             max: None,
-            grid: true,
+            grid: None,
             include_zero: false,
         }
     }
@@ -120,10 +120,11 @@ impl Axis {
         self
     }
 
-    /// Shows or hides gridlines for this axis.
+    /// Shows or hides gridlines for this axis. By default the y axis has
+    /// gridlines and the x axis does not.
     #[must_use]
     pub fn grid(mut self, on: bool) -> Self {
-        self.grid = on;
+        self.grid = Some(on);
         self
     }
 
@@ -152,9 +153,10 @@ impl Axis {
         self.tick_hint
     }
 
-    /// Whether gridlines are drawn.
+    /// The gridline setting, `None` for the axis's default (see
+    /// [`grid`](Self::grid)).
     #[must_use]
-    pub fn has_grid(&self) -> bool {
+    pub fn grid_setting(&self) -> Option<bool> {
         self.grid
     }
 
@@ -381,6 +383,17 @@ pub fn nice_domain(lo: f64, hi: f64, hint: usize) -> (f64, f64, f64) {
 /// Linear ticks on nice steps inside `lo..=hi`.
 fn linear_ticks(lo: f64, hi: f64, hint: usize, max_ticks: usize) -> Vec<Tick> {
     let (_, _, step) = nice_domain(lo, hi, hint);
+    ticks_at_step(lo, hi, step, max_ticks)
+}
+
+/// Linear ticks at the multiples of `step` inside `lo..=hi` (at most
+/// `max_ticks`; the two ends when fewer than two multiples fit).
+pub(crate) fn ticks_at_step(lo: f64, hi: f64, step: f64, max_ticks: usize) -> Vec<Tick> {
+    let step = if step.is_finite() && step > 0.0 {
+        step
+    } else {
+        (hi - lo).abs().max(f64::MIN_POSITIVE)
+    };
     let first = (lo / step).ceil();
     let mut out = Vec::with_capacity(max_ticks.min(64));
     let decimals = decimals_for(step);
@@ -411,7 +424,7 @@ fn linear_ticks(lo: f64, hi: f64, hint: usize, max_ticks: usize) -> Vec<Tick> {
 }
 
 /// Decimal places needed to tell ticks `step` apart (at most 12).
-fn decimals_for(step: f64) -> usize {
+pub(crate) fn decimals_for(step: f64) -> usize {
     if !step.is_finite() || step <= 0.0 || step >= 1.0 {
         return 0;
     }

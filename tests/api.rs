@@ -129,7 +129,13 @@ fn stacked_bars_accumulate() {
         .series(Series::bar("b", vec![3.0, 4.0]));
     let layout = chart.layout().unwrap();
     let (a, b) = (layout.series[0].bars[0], layout.series[1].bars[0]);
-    assert!((a.y0 - b.y1).abs() < 1e-3, "b sits on a");
+    let gap = layout.theme.bar_gap;
+    assert!((a.y0 - b.y1 - gap).abs() < 1e-3, "b sits on a, a surface gap apart");
+    // Only the outer end of the stack is rounded.
+    assert_eq!(
+        (layout.series[0].bar_round[0], layout.series[1].bar_round[0]),
+        (false, true)
+    );
     assert!(layout.y_scale.domain().1 >= 6.0);
 }
 
@@ -160,7 +166,8 @@ fn labels_measured_with_outliner_and_drawn() {
     let layout = chart.layout().unwrap();
     let title = &layout.labels[0];
     // BoxFont: 6 chars, last square ends at 5 × 0.6 em + 0.5 em = 3.5 em.
-    assert!((title.width - 3.5 * 16.0).abs() < 0.5, "{}", title.width);
+    let size = layout.theme.title_size;
+    assert!((title.width - 3.5 * size).abs() < 0.5, "{}", title.width);
     let with_text = chart.to_scene().unwrap().commands().len();
     let without = sample().to_scene().unwrap().commands().len();
     assert!(with_text > without);
@@ -168,12 +175,12 @@ fn labels_measured_with_outliner_and_drawn() {
 
 #[test]
 fn long_category_labels_rotate_without_overlap() {
-    let cats: Vec<String> = (0..24).map(|i| format!("category number {i}")).collect();
+    let cats: Vec<String> = (0..8).map(|i| format!("category number {i}")).collect();
     let chart = Chart::new(500, 300)
         .categories(cats)
-        .series(Series::bar("v", (0..24).map(f64::from).collect::<Vec<_>>()));
+        .series(Series::bar("v", (0..8).map(f64::from).collect::<Vec<_>>()));
     let layout = chart.layout().unwrap();
-    assert_ne!(layout.x_label_rotation, 0.0);
+    assert_eq!((layout.x_label_rotation, layout.x_label_stride), (-45.0, 1));
     let gap_needed = layout.theme.tick_size * chart_flat::layout::LINE_HEIGHT;
     let xs: Vec<f32> = layout
         .labels
@@ -181,9 +188,33 @@ fn long_category_labels_rotate_without_overlap() {
         .filter(|l| l.rotation == layout.x_label_rotation)
         .map(|l| l.x)
         .collect();
+    assert_eq!(xs.len(), 8);
     let sin = layout.x_label_rotation.abs().to_radians().sin();
     for w in xs.windows(2) {
         assert!((w[1] - w[0]) * sin >= gap_needed - 1e-3);
+    }
+    // Every label stays on the canvas.
+    assert!(layout.labels.iter().all(|l| l.bounds.x0 >= 0.0), "{:?}", layout.labels);
+}
+
+#[test]
+fn dense_category_labels_thin_to_a_regular_step() {
+    let cats: Vec<String> = (0..48).map(|i| format!("{:02}:{:02}", i / 2, (i % 2) * 30)).collect();
+    let chart = Chart::new(500, 300)
+        .categories(cats)
+        .series(Series::bar("v", (0..48).map(f64::from).collect::<Vec<_>>()));
+    let layout = chart.layout().unwrap();
+    assert_eq!(layout.x_label_rotation, 0.0);
+    assert!(chart_flat::layout::THIN_STEPS.contains(&layout.x_label_stride));
+    let mut ticks: Vec<_> = layout
+        .labels
+        .iter()
+        .filter(|l| l.anchor == chart_flat::layout::Anchor::Middle && l.y > layout.plot.y1)
+        .collect();
+    ticks.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(ticks.len(), 48usize.div_ceil(layout.x_label_stride));
+    for w in ticks.windows(2) {
+        assert!(w[1].bounds.x0 - w[0].bounds.x1 >= layout.theme.label_gap - 1e-3);
     }
 }
 
@@ -317,7 +348,13 @@ fn pie_angles_follow_values_and_hit_test_in_polar_coordinates() {
     let layout = chart.layout().unwrap();
     let pie = layout.pie.as_ref().unwrap();
     assert!(layout.grid.is_empty() && layout.series.is_empty());
-    assert_eq!(layout.legend.len(), 3);
+    // Every slice is named outside, so no legend repeats the names; the
+    // percentage goes inside where it fits.
+    assert!(layout.legend.is_empty());
+    for (s, name) in pie.slices.iter().zip(["a", "b", "c"]) {
+        assert_eq!(layout.labels[s.outside_label.unwrap()].text, name);
+    }
+    assert_eq!(layout.labels[pie.slices[0].label.unwrap()].text, "50%");
     let tau = std::f32::consts::TAU;
     let first = &pie.slices[0];
     assert!(
@@ -361,12 +398,19 @@ fn small_slices_get_outside_labels_without_overlap() {
     let pie = layout.pie.as_ref().unwrap();
     let outside: Vec<_> = pie.slices.iter().filter(|s| s.leader.is_some()).collect();
     assert!(!outside.is_empty());
-    let lh = layout.theme.label_size * chart_flat::layout::LINE_HEIGHT;
+    let lh = (layout.theme.label_size * chart_flat::layout::LINE_HEIGHT).max(chart_flat::polar::OUTSIDE_LABEL_SPACING);
+    // Slices under 2% get no label.
+    assert!(
+        pie.slices
+            .iter()
+            .filter(|s| s.fraction < 0.02)
+            .all(|s| s.outside_label.is_none())
+    );
     for side in [true, false] {
         let mut ys: Vec<f32> = outside
             .iter()
             .filter(|s| (s.leader.unwrap()[2].x > pie.center.x) == side)
-            .map(|s| layout.labels[s.label.unwrap()].y)
+            .map(|s| layout.labels[s.outside_label.unwrap()].y)
             .collect();
         ys.sort_by(f32::total_cmp);
         for w in ys.windows(2) {
@@ -397,11 +441,12 @@ fn bubbles_scale_by_area_and_hit_as_circles() {
     let layout = chart.layout().unwrap();
     let g = &layout.series[0];
     let t = &layout.theme;
+    // r = r_max · √(size / size_max), clamped to the theme range.
     assert_eq!(g.radii[0], t.bubble_min_radius);
     assert_eq!(g.radii[2], t.bubble_max_radius);
-    let expect =
-        (t.bubble_min_radius.powi(2) + (t.bubble_max_radius.powi(2) - t.bubble_min_radius.powi(2)) * 0.25).sqrt();
-    assert!((g.radii[1] - expect).abs() < 1e-4);
+    assert!((g.radii[1] - t.bubble_max_radius * 0.5).abs() < 1e-4);
+    // Largest first in drawing order.
+    assert_eq!(layout.bubble_order, vec![(0, 2), (0, 1), (0, 0)]);
     // The largest bubble fits inside the plot.
     let (p, r) = (g.points[2], g.radii[2]);
     assert!(p.y - r >= layout.plot.y0 - 0.5 && p.x + r <= layout.plot.x1 + 0.5);

@@ -9,8 +9,10 @@
 //! * **One draw list for every backend.** PNG, RGBA8, GPU and SVG output
 //!   all come from the same commands, so what differs between backends is
 //!   only their anti-aliasing, never the geometry.
-//! * **Few, cacheable commands.** Gridlines are one stroke, each bar
-//!   series one fill, each scatter series one fill. Text is one document
+//! * **Few, cacheable commands.** Gridlines are one stroke and each bar
+//!   series one fill. Scatter points and bubbles get one surface ring and
+//!   one fill each, so overlapping marks stay apart (scatter series past
+//!   [`MAX_RINGED_MARKERS`] points batch their rings). Text is one document
 //!   pushed with [`VectorScene::push_document`]. The scene is cleared and
 //!   refilled in place, so a host redrawing every frame reuses its memory.
 //! * **Marks are clipped to the plot.** Series are drawn inside a layer
@@ -43,7 +45,7 @@ use svg_flat::{
 
 use crate::ChartError;
 use crate::data::Mark;
-use crate::layout::{ChartLayout, PieGeometry, SWATCH, SeriesGeometry, num};
+use crate::layout::{ChartLayout, MAX_RINGED_MARKERS, PieGeometry, SWATCH, SeriesGeometry, SwatchShape, num};
 use crate::polar;
 
 /// Writes `layout` into `scene`, replacing its contents.
@@ -90,6 +92,7 @@ pub(crate) fn emit(
         }
         series(scene, g, layout, &opts)?;
     }
+    bubbles(scene, layout)?;
     scene.pop_layer()?;
     if let Some(pie) = &layout.pie {
         pie_chart(scene, pie, layout)?;
@@ -104,27 +107,34 @@ pub(crate) fn emit(
     }
     for dot in &layout.highlights {
         let c = dot.center;
-        if theme.background.a > 0 {
+        if theme.background.a > 0 && dot.ring > 0.0 {
             fill(
                 scene,
-                Path::circle(c.x, c.y, theme.highlight_radius + 1.0),
+                Path::circle(c.x, c.y, dot.radius + dot.ring),
                 theme.background.into(),
             )?;
         }
-        fill(scene, Path::circle(c.x, c.y, theme.highlight_radius), dot.color.into())?;
+        fill(scene, Path::circle(c.x, c.y, dot.radius), dot.color.into())?;
     }
 
     for entry in &layout.legend {
-        match &entry.icon {
-            Some(icon) => icon_at(scene, icon, entry.swatch, &opts)?,
-            None => {
-                let s = entry.swatch;
+        let s = entry.swatch;
+        let (cx, cy) = ((s.x0 + s.x1) / 2.0, (s.y0 + s.y1) / 2.0);
+        match (&entry.icon, entry.shape) {
+            (Some(icon), _) => icon_at(scene, icon, s, &opts)?,
+            (None, SwatchShape::Line) => {
                 fill(
                     scene,
-                    Path::rect(s.x0, s.y0, s.width(), s.height(), 2.0, 2.0),
+                    Path::rect(s.x0, cy - 1.0, s.width(), 2.0, 1.0, 1.0),
                     entry.color.into(),
                 )?;
             }
+            (None, SwatchShape::Dot) => fill(scene, Path::circle(cx, cy, 4.0), entry.color.into())?,
+            (None, _) => fill(
+                scene,
+                Path::rect(s.x0, s.y0, s.width(), s.height(), 2.0, 2.0),
+                entry.color.into(),
+            )?,
         }
     }
     for a in &layout.annotations {
@@ -156,7 +166,7 @@ fn series(
     match g.mark {
         Mark::Line | Mark::Area => {
             if g.mark == Mark::Area {
-                area(scene, g, layout.plot, theme.area_opacity)?;
+                area(scene, g, layout.plot, theme.area_opacity, theme.area_floor_opacity)?;
             }
             let width = if layout.sparkline {
                 theme.sparkline_line_width
@@ -179,39 +189,48 @@ fn series(
                 fill(scene, dots, color.into())?;
             }
         }
-        Mark::Bubble => {
-            if !g.points.is_empty() {
-                let mut path = Path::new();
-                for (p, &r) in g.points.iter().zip(&g.radii) {
-                    path.extend(&Path::circle(p.x, p.y, r));
+        Mark::Bubble | Mark::Pie => {}
+        Mark::Scatter => {
+            // Icons sit in a box one ring wider than the circle marker.
+            let r = theme.point_radius + theme.marker_ring / 2.0;
+            let ring = (theme.background.a > 0).then(|| theme.background.with_opacity(g.opacity));
+            match &g.icon {
+                Some(icon) => {
+                    for p in &g.points {
+                        if let Some(bg) = ring {
+                            fill(scene, Path::circle(p.x, p.y, r + theme.marker_ring), bg.into())?;
+                        }
+                        icon_at(scene, icon, Rect::from_xywh(p.x - r, p.y - r, 2.0 * r, 2.0 * r), opts)?;
+                    }
                 }
-                let body = g.color.with_opacity(g.opacity * theme.bubble_opacity);
-                fill(scene, path.clone(), body.into())?;
-                stroke(scene, path, color, StrokeStyle::new(1.0))?;
+                None if g.points.len() <= MAX_RINGED_MARKERS => {
+                    for p in &g.points {
+                        if let Some(bg) = ring {
+                            let outer = theme.point_radius + theme.marker_ring;
+                            fill(scene, Path::circle(p.x, p.y, outer), bg.into())?;
+                        }
+                        fill(scene, Path::circle(p.x, p.y, theme.point_radius), color.into())?;
+                    }
+                }
+                None => {
+                    let (mut rings, mut dots) = (Path::new(), Path::new());
+                    for p in &g.points {
+                        rings.extend(&Path::circle(p.x, p.y, theme.point_radius + theme.marker_ring));
+                        dots.extend(&Path::circle(p.x, p.y, theme.point_radius));
+                    }
+                    if let Some(bg) = ring {
+                        fill(scene, rings, bg.into())?;
+                    }
+                    fill(scene, dots, color.into())?;
+                }
             }
         }
-        Mark::Pie => {}
-        Mark::Scatter => match &g.icon {
-            Some(icon) => {
-                let r = theme.point_radius * 2.0;
-                for p in &g.points {
-                    icon_at(scene, icon, Rect::from_xywh(p.x - r, p.y - r, 2.0 * r, 2.0 * r), opts)?;
-                }
-            }
-            None if !g.points.is_empty() => {
-                let mut path = Path::new();
-                for p in &g.points {
-                    path.extend(&Path::circle(p.x, p.y, theme.point_radius));
-                }
-                fill(scene, path, color.into())?;
-            }
-            None => {}
-        },
         Mark::Bar => {
             if !g.bars.is_empty() {
                 let mut path = Path::new();
-                for (r, &neg) in g.bars.iter().zip(&g.bar_negative) {
-                    rounded_bar(&mut path, r, theme.bar_radius, neg);
+                for ((r, &neg), &round) in g.bars.iter().zip(&g.bar_negative).zip(&g.bar_round) {
+                    let radius = if round { theme.bar_radius } else { 0.0 };
+                    rounded_bar(&mut path, r, radius, neg);
                 }
                 fill(scene, path, color.into())?;
             }
@@ -220,9 +239,29 @@ fn series(
     Ok(())
 }
 
+/// Bubbles of every series, largest first, each on a surface-colored ring
+/// so overlaps stay readable.
+fn bubbles(scene: &mut VectorScene, layout: &ChartLayout) -> Result<(), ChartError> {
+    let theme = &layout.theme;
+    for &(gi, pi) in &layout.bubble_order {
+        let Some(g) = layout.series.get(gi) else { continue };
+        let (Some(p), Some(&r)) = (g.points.get(pi), g.radii.get(pi)) else {
+            continue;
+        };
+        if theme.background.a > 0 && theme.marker_ring > 0.0 {
+            let ring = theme.background.with_opacity(g.opacity);
+            fill(scene, Path::circle(p.x, p.y, r + theme.marker_ring), ring.into())?;
+        }
+        let body = g.color.with_opacity(g.opacity * theme.bubble_opacity);
+        fill(scene, Path::circle(p.x, p.y, r), body.into())?;
+    }
+    Ok(())
+}
+
 /// The gradient-filled area under a line: each run of two or more points
-/// is closed to the baseline on its own.
-fn area(scene: &mut VectorScene, g: &SeriesGeometry, plot: Rect, opacity: f32) -> Result<(), ChartError> {
+/// is closed to the baseline on its own. The gradient runs from `opacity`
+/// at the highest point to `floor` at the baseline.
+fn area(scene: &mut VectorScene, g: &SeriesGeometry, plot: Rect, opacity: f32, floor: f32) -> Result<(), ChartError> {
     let mut path = Path::new();
     for run in g.segments() {
         let (Some(first), Some(last)) = (run.first(), run.last()) else {
@@ -243,16 +282,15 @@ fn area(scene: &mut VectorScene, g: &SeriesGeometry, plot: Rect, opacity: f32) -
     let c = g.color;
     let stops: Arc<[GradientStop]> = Arc::from([
         GradientStop::new(0.0, c.with_opacity(opacity)),
-        GradientStop::new(1.0, c.with_opacity(0.0)),
+        GradientStop::new(1.0, c.with_opacity(floor)),
     ]);
     let mut gradient = LinearGradient::new(0.0, top, 0.0, g.baseline.max(top + 1.0), stops);
     gradient.opacity = g.opacity;
     fill(scene, path, Paint::LinearGradient(Box::new(gradient)))
 }
 
-/// Draws a pie or donut: one fill per slice (plus a rounding stroke when
-/// corners are rounded), inside a group layer when it is translucent, then
-/// the leader lines.
+/// Draws a pie or donut: one fill per slice, inside a group layer when it
+/// is translucent, then the leader lines.
 fn pie_chart(scene: &mut VectorScene, pie: &PieGeometry, layout: &ChartLayout) -> Result<(), ChartError> {
     let theme = &layout.theme;
     let group = pie.opacity < 1.0;
@@ -272,16 +310,9 @@ fn pie_chart(scene: &mut VectorScene, pie: &PieGeometry, layout: &ChartLayout) -
             continue;
         }
         let pad = if full { 0.0 } else { pie.pad };
-        let Some((path, rc)) =
+        if let Some(path) =
             polar::slice_outline(pie.center, pie.inner, pie.outer, s.start, s.end, pad, pie.corner_radius)
-        else {
-            continue;
-        };
-        if rc > 0.0 {
-            fill(scene, path.clone(), s.color.into())?;
-            let style = StrokeStyle::new(2.0 * rc).join(LineJoin::Round);
-            stroke(scene, path, s.color, style)?;
-        } else {
+        {
             fill(scene, path, s.color.into())?;
         }
     }

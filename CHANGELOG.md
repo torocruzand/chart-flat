@@ -24,7 +24,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   scatter with circle or SVG icon markers.
 - `ChartState`, `AnimationState` and `Easing` (cubic and spring).
 - Uniform-grid hit testing (`Chart::hit_test`, `ChartLayout::hit_test`).
-- Light and dark OKLCh themes.
+- Light and dark themes.
 - `ChartLimits` and cooperative cancellation (`Chart::cancel_flag`).
 - Gaps: line and area series split at missing values (`CleanSeries::breaks`,
   `SeriesGeometry::breaks` and `segments`); `Series::span_gaps` bridges them.
@@ -38,5 +38,42 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   maximum and last point (`Chart::highlights`, `Highlights`).
 - Golden PNG regression tests (`tests/golden.rs`) and examples
   (`line_area`, `bars`, `donut`, `animated_transition`).
+- Default look from the chart-flat design manual (`docs/DESIGN_SYSTEM.md`):
+  validated 8-slot light and dark palettes (`theme::LIGHT_PALETTE`,
+  `theme::DARK_PALETTE`) and chrome colors; scatter and bubble series
+  capped to slots 1–3 (`Theme::point_palette_slots`); 14 / 12 / 11 px type
+  scale, 22 px title row, 20 px legend rows and 8 px label gap.
+- Direct labels (`Chart::direct_labels`, on by default): end dots and end
+  values for up to four line or area series, and the tallest grouped bar's
+  value at its tip.
+- Legend swatches follow the mark (`layout::SwatchShape`).
+- Bars at most 24 px wide with 2 px gaps; stacked segments separated by
+  2 px with only the outer end rounded (`SeriesGeometry::bar_round`).
+- Scatter points and bubbles get a 2 px surface ring; bubbles are drawn
+  largest first (`ChartLayout::bubble_order`) at 78% opacity.
+- Pie and donut: exact slice outlines with per-corner arcs and a 2 px
+  straight gap (`Theme::slice_gap`), apex rounding that shrinks with the
+  slice angle, slices named outside on leader lines with percentages
+  inside where they fit, no legend when every slice is named, and a donut
+  center callout (`Series::center_text`).
+- `SeriesGeometry::values` (drawn value per point or bar) and
+  `HighlightDot::radius` / `ring`.
+- The monoline vector test font (`tests/support/vector_font.rs`) replaces
+  the 5 × 7 pixel font.
+
+### Changed
+
+- X labels rotate only to 45°, then thin to strides 1, 2, 3, 4, 6, 8, 12,
+  24 (`layout::THIN_STEPS`) instead of rotating to 90°.
+- The y domain is rounded to the same nice step as its ticks, so the top
+  gridline is always labeled; y ticks are denser (about every 26 px).
+- The axis line sits at zero when the domain spans it.
+- The x axis has no gridlines unless `Axis::grid(true)` is set
+  (`Axis::grid_setting` replaces `Axis::has_grid`).
+- Bubble radius is `r_max · √(size / size_max)` clamped to 4..=28 px.
+- Donut inner radius is 60%; `Theme::bar_gap` is now a gap in pixels;
+  `Theme::slice_pad_angle` is replaced by `Theme::slice_gap`;
+  `polar::MIN_LABEL_FRACTION` is 2%; percentages are whole numbers.
+- Bubble padding no longer moves axis bounds the caller fixed.
 - Governance and design documents, and CI (fmt, clippy, tests in debug and
   release, docs, wasm32, Miri, AddressSanitizer).

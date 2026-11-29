@@ -1,93 +1,173 @@
 # Design system
 
-The defaults chart-flat draws with, and why. `src/theme.rs` implements
-this page: change both together, and add the change to `CHANGELOG.md`.
-Every value is in CSS pixels at 1× scale.
+The defaults chart-flat draws with, and why. They follow the chart-flat
+design manual; `src/theme.rs` and the layout constants implement this
+page. Change code and page together, and add the change to
+`CHANGELOG.md`. Every value is in CSS pixels at 1× scale. The golden PNGs
+in `tests/golden/` are the regression reference for what these values
+look like.
 
 ## Color
 
 ### Categorical palette
 
-Series colors are generated in OKLCh (`svg_flat::Color::oklch`), so equal
-lightness and chroma give equal visual weight: no series dominates because
-its hue happens to be brighter in sRGB.
+Series take palette slots in order. The order is a colour-blind safety
+mechanism, not decoration: the values were checked with a palette
+validator, and adjacent pairs keep a colour-blind ΔE of at least 8 (worst
+11.8 light, 10.1 dark) and a normal-vision ΔE of at least 15 (worst 20.5
+light, 21.1 dark). The palette repeats after eight series; use
+`Series::color` for meaning-bearing colors.
 
-| Theme | Lightness | Chroma |
-|---|---|---|
-| Light | 0.62 | 0.15 |
-| Dark | 0.72 | 0.14 |
+| Slot | Hue | Light surface (`#ffffff`) | Dark surface (`#191919`) |
+|---|---|---|---|
+| 1 | blue | `#257de0` | `#338ced` |
+| 2 | orange | `#f47230` | `#e76624` |
+| 3 | aqua | `#00b894` | `#00a888` |
+| 4 | yellow | `#f2a600` | `#d28e05` |
+| 5 | magenta | `#ee7fac` | `#e24d8b` |
+| 6 | green | `#008a17` | `#0aac23` |
+| 7 | violet | `#6a4ce2` | `#9887ef` |
+| 8 | red | `#ec4647` | `#eb6263` |
 
-Hues, in order (`theme::PALETTE_HUES`): 255 (blue), 45 (orange), 150
-(green), 330 (magenta), 85 (yellow-olive), 200 (teal), 290 (violet),
-20 (red). Adjacent entries are far apart on the hue circle, so the first
-two or three series are easy to tell apart, including for the common
-red-green deficiencies (blue and orange lead). Colors outside sRGB are
-clipped per channel by svg-flat. The palette repeats after eight series;
-use `Series::color` for more distinct series or for meaning-bearing colors.
+`theme::LIGHT_PALETTE` and `theme::DARK_PALETTE` hold these values.
 
-### Neutrals
+* On white, orange, aqua, yellow and magenta are under 3:1 contrast, so
+  those series should carry a direct label or have a table view. On the
+  dark surface all eight clear 3:1.
+* **Scatter and bubble use slots 1–3 only** (`Theme::point_palette_slots`,
+  default `theme::POINT_PALETTE_SLOTS = 3`). Points of every series
+  overlap, so every pair must pass, not only neighbours: slots 1–3 have a
+  worst colour-blind ΔE of 12.6 light and 12.8 dark. A fourth point series
+  would put orange beside yellow, which fails, so point series past the
+  third are drawn in the secondary ink; fold them into "Other" or facet.
+
+### Chrome
 
 | Role | Light | Dark |
 |---|---|---|
-| Background | white | oklch(0.18 0.01 260) |
-| Text | oklch(0.25 0.01 260) | oklch(0.93 0.01 260) |
-| Muted text (ticks, axis titles) | oklch(0.50 0.01 260) | oklch(0.70 0.01 260) |
-| Gridlines | oklch(0.92 0.005 260) | oklch(0.27 0.01 260) |
-| Axis baseline | oklch(0.75 0.01 260) | oklch(0.42 0.01 260) |
+| Chart surface | `#ffffff` | `#191919` |
+| Primary ink (title, data labels, outside slice labels) | `#191919` | `#efefef` |
+| Secondary ink (ticks, axis titles, legend) | `#666666` | `#9c9c9c` |
+| Gridline | `#e7e7e7` | `#303030` |
+| Axis / zero line, leader lines | `#c2c2c2` | `#474747` |
 
-Neutrals carry a slight blue tint (hue 260) so they sit with the palette
-rather than looking grey-green next to it.
-
-### Gridline contrast
-
-Gridlines are reference marks, not data. They stay at a lightness
-difference of about 0.08–0.09 from the background, enough to read values
-across the plot, well below the data marks (about 0.38 in the light theme).
-The axis baseline is darker than the grid so the zero or bottom edge reads
-as an edge. Text contrast against the background meets WCAG AA for the
-muted tick labels in both themes.
+Gridlines sit one step off the surface: enough to read values across the
+plot, far quieter than the data. The axis line is one step darker so the
+zero line reads as an edge.
 
 ## Typography
 
-| Role | Size | Weight |
-|---|---|---|
-| Title | 16 | 600 |
-| Axis titles | 12 | 500 |
-| Legend | 12 | 400 |
-| Tick labels | 11 | 400 |
-| Annotation labels | 11 | 500 |
+chart-flat bundles no font. These sizes are what the layout measures; the
+face is whatever the host's `GlyphOutliner` shapes. The reference face is
+Inter, with tabular figures for tick labels.
+
+| Role | Size | Weight | Ink |
+|---|---|---|---|
+| Chart title | 14 | 600 | primary |
+| Axis title | 12 | 500 | secondary |
+| Legend | 12 | 400 | secondary |
+| Tick label | 11 | 400 | secondary |
+| Data label (end values, bar tip, slice percentage) | 11 | 600 | primary (white or `#191919` inside a slice) |
+| Outside slice label | 12 | 400 | primary |
+| Donut center title | 24 | 600 | primary |
+| Donut center subtitle | 12 | 400 | secondary |
+| Annotation label | 11 | 500 | primary |
 
 * Default family: `Inter, system-ui, sans-serif`, passed verbatim to the
   host's `GlyphOutliner`.
-* Line height is 1.2 em for every label; baselines sit at 0.8 em below a
-  label's top. These are layout constants, independent of the font, so a
-  font change moves widths only.
-* Gaps: 16 outer padding, 6 between a tick label and the plot, the legend
-  separated from the plot by two gaps.
-* X labels rotate to −45° or −90° only when horizontal labels would
-  collide, and take at most 35% of the canvas height.
+* Line height is 1.2 em for every label. These are layout constants,
+  independent of the font, so a font change moves widths only.
+
+## Spacing
+
+| Space | Value | Where |
+|---|---|---|
+| Outer padding | 16 | `Theme::padding` |
+| Tick label to plot | 8 | `Theme::label_gap` |
+| Title row | 22 | `Theme::title_row` |
+| Legend row | 20 | `Theme::legend_row` |
+| Legend swatch to text | 6 | `layout::LEGEND_SWATCH_GAP` |
+| Legend item gap | 16 | `layout::LEGEND_ITEM_GAP` |
+| Bar and stack gap | 2 | `Theme::bar_gap` |
+| Marker ring | 2 | `Theme::marker_ring` |
+
+## Layout
+
+Layout is computed, never fixed:
+
+1. Every label is measured with the host's glyph outliner (a fixed
+   per-character estimate without one).
+2. Margins: the widest y tick label plus 8 px on the left; the title row
+   (22 px) and each legend row (20 px) on top, then 8 px before the plot;
+   room for end-value labels on the right when a chart has them.
+3. X labels stay horizontal when the widest fits its band with 8 px to
+   spare; else they rotate 45° (taking at most
+   `layout::MAX_X_LABEL_SHARE` of the canvas height, shortened with an
+   ellipsis past it); else every k-th label is kept, horizontal, k from
+   `layout::THIN_STEPS` = 1, 2, 3, 4, 6, 8, 12, 24.
+4. The legend sits under the title and wraps by row, up to
+   `layout::MAX_LEGEND_ROWS`. Swatches follow the mark: a short line for
+   lines and areas, a dot for scatter and bubble, a rounded square for bars
+   and slices. With the default `LegendMode::Auto` it appears for two or
+   more series, and on a pie only when some slice is left unnamed.
+
+Y ticks use nice steps (1, 2, 5 × 10ⁿ) about every 26 px of plot height;
+the domain is rounded to the same step, so the top and bottom gridlines
+are labeled. The y axis has gridlines and the x axis does not, unless
+`Axis::grid` says otherwise.
 
 ## Marks
 
 | Mark | Default |
 |---|---|
 | Line | 2 px, round joins and caps |
-| Area | the line plus a vertical gradient: series color at 28% (dark: 35%) opacity at the top of the data, 0% at the baseline |
-| Bar | rounded corners of 3 px on the end away from the baseline (capped at half the bar's width and height); square at the baseline |
-| Bar grouping | 20% of each category band left empty between groups, 10% of each bar's slot between bars |
-| Scatter | 3.5 px radius circles, or the series icon fitted to 14 × 14 px |
+| End value | charts with one to four line or area series: a dot of radius 4 with a 2 px surface ring on the last point, the value beside it in the data label style; labels are spread so they never overlap (`Chart::direct_labels(false)` turns them off) |
+| Area | the line over a vertical gradient: series hue at 28% opacity at the highest point, 2% at the baseline |
+| Gaps | a missing value ends the line and the area; a point isolated between gaps is drawn as a dot; `.span_gaps(true)` bridges them |
+| Bar | at most 24 px wide, leftover band space left empty; 4 px rounded data end, square at the baseline; no border strokes |
+| Grouped bars | 2 px surface gap between adjacent bars; 20% of each band left around the group; the tallest bar's value at its tip |
+| Stacked bars | positive and negative stacks kept apart on either side of zero; 2 px surface gap between segments; only the outer end of each stack rounded |
+| Scatter | circles of radius 4 (8 px across) with a 2 px surface ring; an icon marker fits a 10 px box with the same ring |
+| Bubble | `r = r_max · √(size / size_max)` clamped to 4..=28 px, so area is proportional to size; 78% fill opacity with a 2 px surface ring; drawn largest first, ties by series then point |
+| Pie / donut | starts at 12 o'clock, clockwise in data order; 2 px straight gap between slices (constant width, not an angle); 3 px corner radius; donut inner radius 60% |
 | Gridlines | 1 px, snapped to pixel centers so they render crisp |
-| Legend swatch | 10 × 10 px, 2 px corner radius |
-| Bubble | radius 3–24 px, area proportional to size; fill at 60% (dark: 55%) opacity with a 1 px opaque outline |
-| Pie / donut slice | palette color by slice; 1° gap at the outer radius, kept at constant width; 3 px rounded corners; donut inner radius 55% |
-| Pie labels | 12 px, 600 inside the slice (white on darker fills, near-black on lighter ones), 500 outside in the text color with a 1 px leader in the axis color; no label under 0.5% |
-| Sparkline | 1.5 px line, no background or chrome, plot inset by the dot radius |
-| Highlight dots | 2.5 px radius with a 1 px ring in the background color; min oklch(0.60 0.19 25), max oklch(0.62 0.15 150) (dark: 0.72 / 0.76), last in the series color |
-| Gaps | a missing value ends the line and the area; an isolated point is drawn as a dot |
+| Axis line | 1 px in the axis tone, at zero when the domain spans it, else along the bottom |
+| Sparkline | 1.5 px line; no title, axes, gridlines, legend or background; y fits the data (bars include zero) |
+| Highlight dots | sparklines: 5 px across (radius 2.5) with a 1 px surface ring; min and max in the secondary ink, last point in the series color; the plot is inset by radius plus ring so no dot is clipped |
+
+When the surface is transparent, rings and surface gaps between touching
+marks are left out (there is no surface color to cut with).
+
+### Slice geometry
+
+Each slice is an exact outline filled once: every straight edge moves
+1 px into the slice (half the gap), and every corner is a circular arc
+tangent to both sides. The corner radius is capped at half the ring's
+thickness and at what the slice's angle leaves room for. Where the edges
+meet before the inner radius (every pie slice, thin donut slices), the
+apex is rounded by `3 px × sin(half angle)`, so narrow wedges taper
+cleanly into the center instead of pinching. Slices wider than half a
+turn are cut around the center by an arc of radius 1 px.
+
+### Slice labels
+
+* Every slice with at least 2% of the total (`polar::MIN_LABEL_FRACTION`)
+  is named outside the pie on a leader line in the axis tone: a pie slice
+  shows its category outside and its percentage inside when the
+  percentage fits with 7 px on either side (`polar::INSIDE_PAD`);
+  otherwise, and on every donut slice, the outside label reads
+  `Category 9%`.
+* Outside labels on each side are kept at least 16 px apart
+  (`polar::OUTSIDE_LABEL_SPACING`); a label that cannot fit is dropped,
+  and the legend then appears so no slice goes unnamed.
+* Text inside a fill is white, or `#191919` where white would fall under
+  2.3:1 contrast (the yellows).
+* A donut can show a center callout (`Series::center_text`): the title at
+  24 px / 600 in the primary ink and an optional subtitle at 12 px in the
+  secondary ink. It is left out when it does not fit the hole.
 
 Bars and areas always include zero in the y domain (linear scales), so
-bar lengths stay proportional to values. Sparklines fit their data
-instead, except bars. Line and scatter charts fit the
+bar lengths stay proportional to values. Line and scatter charts fit the
 data, expanded to nice tick steps.
 
 ## Motion
@@ -101,8 +181,9 @@ data, expanded to nice tick steps.
 `Easing::SPRING` is 1.2 oscillations over the duration with a damping
 ratio of 0.55: one small overshoot, settled by the end. Axes do not
 animate: transitions keep the scales of the target data, so only marks
-move. Hosts that respect a reduced-motion preference should pass a
-duration of zero, which jumps to the target.
+move. A pie grows from zero by sweeping open from 12 o'clock. Hosts that
+respect a reduced-motion preference should pass a duration of zero, which
+jumps to the target.
 
 ## Interaction
 

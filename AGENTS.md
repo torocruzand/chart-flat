@@ -92,7 +92,7 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 | `tests/sanitization.rs` | Hostile data: NaN, infinities, empty, mismatched, extreme, 1M points |
 | `tests/api.rs` | Scene emission, PNG / SVG outputs, hit testing, animation, text, icons, gaps, pie, bubble, sparkline |
 | `tests/golden.rs`, `tests/golden/` | Golden PNG regression images (`CHART_FLAT_BLESS=1` regenerates) |
-| `tests/support/pixel_font.rs` | Deterministic 5 × 7 pixel `GlyphOutliner` for golden tests and examples |
+| `tests/support/vector_font.rs` | Deterministic monoline vector `GlyphOutliner` for golden tests and examples |
 | `examples/` | Runnable examples: line / area, bars, donut, animated transition |
 | `docs/ARCHITECTURE.md` | The five-stage pipeline and its invariants |
 | `docs/DESIGN_SYSTEM.md` | Palettes, themes, typography, grid contrast, easing, proportions |

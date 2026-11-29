@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/chart-flat-horizontal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/chart-flat-horizontal.svg">
+    <img alt="chart-flat" src="assets/chart-flat-horizontal.svg" width="420">
+  </picture>
+</p>
+
 # chart-flat
 
 Renderer-agnostic charts for Rust, built on
@@ -109,7 +117,7 @@ let spark = Chart::sparkline(120, 28)
     .series(Series::line("cpu", vec![3.0, 5.0, 4.0, 8.0, 6.0]));
 let donut = Chart::new(320, 240)
     .categories(["Build", "Test", "Docs"])
-    .series(Series::donut("hours", vec![38.0, 24.0, 6.0]));
+    .series(Series::donut("hours", vec![38.0, 24.0, 6.0]).center_text("68", "hours"));
 ```
 
 Runnable examples, which write PNG files to a directory you pass (or the
@@ -122,9 +130,12 @@ cargo run --example donut
 cargo run --release --example animated_transition
 ```
 
-They draw text with `tests/support/pixel_font.rs`, a small 5 × 7 pixel
-`GlyphOutliner` written for tests and demos; real apps pass their own
-font shaper.
+They draw text with `tests/support/vector_font.rs`, a small monoline
+sans-serif `GlyphOutliner` (stroked Bézier centerlines, no font files)
+written for tests and demos; real apps pass their own font shaper.
+
+The default look (palette, type scale, spacing and mark geometry) is
+documented in [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md).
 
 ## Limits
 

@@ -8,8 +8,8 @@
 
 #![expect(clippy::print_stdout, reason = "the example reports timings and files")]
 
-#[path = "../tests/support/pixel_font.rs"]
-mod pixel_font;
+#[path = "../tests/support/vector_font.rs"]
+mod vector_font;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let out = std::env::args_os()
         .nth(1)
         .map_or_else(std::env::temp_dir, PathBuf::from);
-    let font = Arc::new(pixel_font::PixelFont);
+    let font = Arc::new(vector_font::VectorFont::new());
 
     // Data changes from `before` to `after`; the axes come from `after`.
     let before = vec![12.0, 18.0, 15.0, 22.0, 19.0, 25.0, 21.0];

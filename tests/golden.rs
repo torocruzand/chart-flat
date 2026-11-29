@@ -1,8 +1,8 @@
 //! Golden pixel tests: each chart below is rendered and compared with a
 //! reviewed PNG under `tests/golden/`.
 //!
-//! Text is drawn with the deterministic pixel font in
-//! `tests/support/pixel_font.rs`, so the images cover labels too. The
+//! Text is drawn with the deterministic vector font in
+//! `tests/support/vector_font.rs`, so the images cover labels too. The
 //! comparison allows small anti-aliasing differences (std's `sin` / `cos`
 //! can differ in the last bit between platforms), not changed geometry.
 //!
@@ -12,24 +12,24 @@
 //! CHART_FLAT_BLESS=1 cargo test --test golden
 //! ```
 
-#[path = "support/pixel_font.rs"]
-mod pixel_font;
+#[path = "support/vector_font.rs"]
+mod vector_font;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use chart_flat::svg_flat::image::decode_png;
 use chart_flat::{Annotation, Axis, Chart, Highlights, Series, Theme};
-use pixel_font::PixelFont;
+use vector_font::VectorFont;
 
 /// Largest per-channel difference that counts as anti-aliasing noise.
-const CHANNEL_TOLERANCE: u8 = 24;
+const CHANNEL_TOLERANCE: u8 = 16;
 
 /// Most pixels (per million) allowed past the channel tolerance.
 const MAX_BAD_PPM: usize = 500;
 
-fn font() -> Arc<PixelFont> {
-    Arc::new(PixelFont)
+fn font() -> Arc<VectorFont> {
+    Arc::new(VectorFont::new())
 }
 
 /// Renders `chart` and compares it with `tests/golden/<name>.png`.
@@ -67,15 +67,73 @@ fn check(name: &str, chart: &Chart) {
     );
 }
 
-fn months() -> Vec<&'static str> {
-    vec!["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+fn quarters() -> Vec<&'static str> {
+    vec!["Q1", "Q2", "Q3", "Q4"]
+}
+
+/// The design manual's line and area example.
+fn requests(theme: Theme) -> Chart {
+    Chart::new(360, 240)
+        .glyph_outliner(font())
+        .theme(theme)
+        .title("Requests")
+        .x_axis(Axis::new().title("hour"))
+        .series(Series::area("api", vec![3.0, 5.0, 4.0, 8.0, 6.0]))
+        .series(Series::line("web", vec![2.0, f64::NAN, 3.5, 4.0, 7.0]))
+}
+
+/// The design manual's grouped bar example.
+fn deploys(theme: Theme) -> Chart {
+    Chart::new(360, 240)
+        .glyph_outliner(font())
+        .theme(theme)
+        .title("Deploys per quarter")
+        .categories(quarters())
+        .series(Series::bar("North", vec![12.0, 18.0, 15.0, 22.0]))
+        .series(Series::bar("South", vec![9.0, 14.0, 17.0, 19.0]))
+        .series(Series::bar("West", vec![6.0, 8.0, 11.0, 13.0]))
+}
+
+/// The design manual's bubble example.
+fn traffic(theme: Theme) -> Chart {
+    let latency = vec![27.0, 29.0, 32.0, 54.0, 60.0, 63.0, 66.0, 84.0, 88.0];
+    let cost = vec![54.0, 29.0, 13.0, 54.0, 83.0, 22.0, 15.0, 52.0, 48.0];
+    let traffic = vec![30.0, 90.0, 12.0, 45.0, 100.0, 6.0, 1.5, 1.0, 2.0];
+    let jobs_latency = vec![48.0, 50.0, 51.0, 53.0, 70.0, 71.0, 76.0, 85.0, 87.0];
+    let jobs_cost = vec![68.0, 31.0, 41.0, 42.0, 84.0, 56.0, 79.0, 18.0, 65.0];
+    let jobs_traffic = vec![50.0, 50.0, 30.0, 8.0, 50.0, 4.0, 50.0, 4.0, 1.0];
+    Chart::new(360, 240)
+        .glyph_outliner(font())
+        .theme(theme)
+        .title("Cost vs. latency, sized by traffic")
+        .x_axis(Axis::new().title("p95 latency (ms)").min(0.0).max(100.0))
+        .y_axis(Axis::new().min(0.0).max(100.0))
+        .series(Series::bubble("Services", cost, traffic).with_x(latency))
+        .series(Series::bubble("Jobs", jobs_cost, jobs_traffic).with_x(jobs_latency))
+}
+
+/// The design manual's donut example.
+fn hours(theme: Theme) -> Chart {
+    Chart::new(360, 240)
+        .glyph_outliner(font())
+        .theme(theme)
+        .title("Hours by activity")
+        .categories(["Build", "Test", "Docs"])
+        .series(Series::donut("hours", vec![38.0, 24.0, 6.0]).center_text("68", "hours"))
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn line_and_area() {
+    check("line_area", &requests(Theme::light()));
+    check("line_area_dark", &requests(Theme::dark()));
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn line_area_with_gaps() {
     let nan = f64::NAN;
-    let chart = Chart::new(360, 220)
+    let chart = Chart::new(360, 240)
         .glyph_outliner(font())
         .title("Latency with outages")
         .x_axis(Axis::new().title("minute"))
@@ -101,27 +159,21 @@ fn line_area_with_gaps() {
 #[test]
 #[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn grouped_bars() {
-    let chart = Chart::new(360, 220)
-        .glyph_outliner(font())
-        .title("Signups by month")
-        .categories(months())
-        .series(Series::bar("web", vec![12.0, 15.0, 9.0, 18.0, 21.0, 17.0]))
-        .series(Series::bar("ios", vec![8.0, 9.0, 11.0, 10.0, 14.0, 16.0]))
-        .series(Series::bar("android", vec![5.0, 7.0, 6.0, 9.0, 8.0, 12.0]));
-    check("bars_grouped", &chart);
+    check("bars_grouped", &deploys(Theme::light()));
+    check("bars_grouped_dark", &deploys(Theme::dark()));
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn stacked_bars_with_negatives() {
-    let chart = Chart::new(360, 220)
+    let chart = Chart::new(360, 240)
         .glyph_outliner(font())
-        .title("Net flow")
+        .title("Net revenue (stacked)")
         .stacked(true)
-        .categories(months())
-        .series(Series::bar("in", vec![12.0, 15.0, 9.0, 18.0, 21.0, 17.0]))
-        .series(Series::bar("refunds", vec![-3.0, -2.0, -5.0, -1.0, -4.0, -2.0]))
-        .series(Series::bar("upgrades", vec![4.0, 6.0, 3.0, 5.0, 7.0, 6.0]));
+        .categories(quarters())
+        .series(Series::bar("New", vec![8.0, 10.0, 12.0, 9.0]))
+        .series(Series::bar("Expansion", vec![4.0, 5.0, 3.0, 6.0]))
+        .series(Series::bar("Churn", vec![-3.0, -2.0, -4.0, -2.0]));
     check("bars_stacked", &chart);
 }
 
@@ -129,7 +181,7 @@ fn stacked_bars_with_negatives() {
 #[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn scatter_and_bubbles() {
     let xs: Vec<f64> = (0..12).map(f64::from).collect();
-    let chart = Chart::new(360, 220)
+    let chart = Chart::new(360, 240)
         .glyph_outliner(font())
         .title("Accounts")
         .series(
@@ -148,6 +200,8 @@ fn scatter_and_bubbles() {
             .with_x(xs),
         );
     check("scatter_bubble", &chart);
+    check("bubble_traffic", &traffic(Theme::light()));
+    check("bubble_traffic_dark", &traffic(Theme::dark()));
 }
 
 #[test]
@@ -155,41 +209,51 @@ fn scatter_and_bubbles() {
 fn pie_with_outside_labels() {
     let chart = Chart::new(360, 240)
         .glyph_outliner(font())
-        .title("Browser share")
-        .categories(["Chrome", "Safari", "Edge", "Firefox", "Opera", "Other"])
-        .series(Series::pie("share", vec![64.0, 19.0, 5.0, 3.0, 1.5, 7.5]));
+        .title("Storage by type")
+        .categories(["Video", "Images", "Docs", "Code", "Logs", "Other"])
+        .series(Series::pie("storage", vec![46.0, 27.0, 14.0, 9.0, 3.0, 1.0]));
     check("pie", &chart);
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
-fn donut_dark() {
-    let chart = Chart::new(360, 240)
-        .glyph_outliner(font())
-        .theme(Theme::dark())
-        .title("Storage")
-        .categories(["Photos", "Video", "Apps", "Docs"])
-        .series(Series::donut("used", vec![42.0, 28.0, 18.0, 12.0]));
-    check("donut_dark", &chart);
+fn donuts() {
+    check("donut", &hours(Theme::light()));
+    check("donut_dark", &hours(Theme::dark()));
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
-fn line_dark() {
-    let chart = Chart::new(360, 220)
+fn crowded_labels() {
+    let regions = [
+        "North America",
+        "South America",
+        "Western Europe",
+        "Eastern Europe",
+        "Middle East",
+        "South Asia",
+        "East Asia",
+        "Oceania",
+    ];
+    let rotated = Chart::new(360, 240)
         .glyph_outliner(font())
-        .theme(Theme::dark())
-        .title("Throughput")
-        .y_axis(Axis::new().title("req/s"))
-        .series(Series::line(
-            "api",
-            vec![120.0, 180.0, 150.0, 210.0, 260.0, 240.0, 300.0],
-        ))
-        .series(Series::area(
-            "cache",
-            vec![80.0, 95.0, 90.0, 120.0, 140.0, 130.0, 160.0],
+        .title("Labels wider than their band rotate 45°")
+        .categories(regions)
+        .series(Series::bar(
+            "users",
+            vec![42.0, 18.0, 35.0, 22.0, 15.0, 28.0, 39.0, 11.0],
         ));
-    check("line_dark", &chart);
+    check("labels_rotated", &rotated);
+    let hours: Vec<String> = (0..48).map(|h| format!("{:02}:{:02}", h / 2, (h % 2) * 30)).collect();
+    let load: Vec<f64> = (0..48)
+        .map(|i| 20.0 + 13.0 * (f64::from(i) / 7.0).sin() + f64::from(i % 5))
+        .collect();
+    let thinned = Chart::new(360, 240)
+        .glyph_outliner(font())
+        .title("Dense labels thin to a regular step")
+        .categories(hours)
+        .series(Series::bar("load", load));
+    check("labels_thinned", &thinned);
 }
 
 #[test]
@@ -198,17 +262,17 @@ fn sparklines() {
     let data = vec![4.0, 6.0, 5.0, 9.0, 7.0, 3.0, 8.0, 10.0, 6.0, 7.5, 9.0, 8.0];
     check(
         "sparkline_line",
-        &Chart::sparkline(160, 36)
+        &Chart::sparkline(120, 28)
             .highlights(Highlights::ALL)
             .series(Series::line("cpu", data.clone())),
     );
     check(
         "sparkline_area",
-        &Chart::sparkline(160, 36).series(Series::area("mem", data.clone())),
+        &Chart::sparkline(120, 28).series(Series::area("mem", data.clone())),
     );
     check(
         "sparkline_bar_dark",
-        &Chart::sparkline(160, 36)
+        &Chart::sparkline(120, 28)
             .theme(Theme::dark())
             .highlights(Highlights {
                 max: true,

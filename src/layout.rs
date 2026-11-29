@@ -17,13 +17,17 @@
 //!   chosen rotation (and the x title), the top margin fits the title and
 //!   legend. The layout is a single deterministic pass: y tick values
 //!   depend only on the domain, so they are known before the plot height.
-//! * **X labels never overlap.** For each stride (every label, every
-//!   second label, …) the solver tries 0°, then 45°, then 90°, and keeps
-//!   the first that fits: at 0° the widest label plus a gap must fit the
-//!   tick spacing; rotated labels are parallel, so they are apart when
-//!   `spacing × stride × sin θ ≥ line height + gap`. Labels too long for
-//!   the bottom margin cap (35% of the canvas height) are shortened with
-//!   an ellipsis.
+//! * **X labels never overlap.** Labels stay horizontal when the widest
+//!   one plus the 8 px label gap fits the tick spacing. Otherwise they
+//!   rotate 45° when that separates them (rotated labels are parallel, so
+//!   they are apart when `spacing × sin 45° ≥ line height + gap`).
+//!   Otherwise every k-th label is kept, horizontal, k from
+//!   [`THIN_STEPS`] (or larger when even every 24th label is too dense). Rotated labels too long for [`MAX_X_LABEL_SHARE`] of the
+//!   canvas height are shortened with an ellipsis.
+//! * **Direct labels.** A chart with one to [`MAX_DIRECT_LABELS`] line or
+//!   area series labels each line's last value next to an end dot; a
+//!   grouped bar chart labels the tallest bar at its tip
+//!   ([`Chart::direct_labels`]).
 //! * **Bounded.** Measurements are capped by the tick, series and
 //!   annotation limits; each label is truncated to
 //!   [`ChartLimits::max_label_chars`]; the stride search runs at most once
@@ -69,6 +73,25 @@ pub const MAX_LEGEND_ROWS: usize = 3;
 
 /// Side of a legend swatch or icon, in pixels.
 pub const SWATCH: f32 = 10.0;
+
+/// Gap between a legend swatch and its text, in pixels.
+pub const LEGEND_SWATCH_GAP: f32 = 6.0;
+
+/// Gap between legend items, in pixels.
+pub const LEGEND_ITEM_GAP: f32 = 16.0;
+
+/// Strides tried, in order, when x labels must be thinned.
+pub const THIN_STEPS: [usize; 8] = [1, 2, 3, 4, 6, 8, 12, 24];
+
+/// Most line or area series that get a direct end-value label.
+pub const MAX_DIRECT_LABELS: usize = 4;
+
+/// Scatter series with more points than this draw their surface rings in
+/// one batch under all points instead of one ring per point.
+pub const MAX_RINGED_MARKERS: usize = 1024;
+
+/// Gap between an end dot and its value label, in pixels.
+const END_LABEL_GAP: f32 = 6.0;
 
 /// Scatter series with more points than this draw circles instead of
 /// their icon (each icon is a document build per frame).
@@ -122,6 +145,30 @@ pub struct PlacedLabel {
     pub bounds: Rect,
 }
 
+/// The shape of a legend swatch, from the series' mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SwatchShape {
+    /// A rounded square (bars and pie slices).
+    Square,
+    /// A short line (line and area series).
+    Line,
+    /// A dot (scatter and bubble series).
+    Dot,
+}
+
+impl SwatchShape {
+    /// The swatch shape for `mark`.
+    #[must_use]
+    pub fn for_mark(mark: Mark) -> Self {
+        match mark {
+            Mark::Line | Mark::Area => SwatchShape::Line,
+            Mark::Scatter | Mark::Bubble => SwatchShape::Dot,
+            Mark::Bar | Mark::Pie => SwatchShape::Square,
+        }
+    }
+}
+
 /// A legend entry.
 #[derive(Clone, Debug)]
 pub struct LegendEntry {
@@ -131,6 +178,8 @@ pub struct LegendEntry {
     pub slice: Option<usize>,
     /// Swatch (or icon) box.
     pub swatch: Rect,
+    /// Shape drawn in the swatch box.
+    pub shape: SwatchShape,
     /// Swatch color.
     pub color: Color,
     /// Icon drawn instead of the swatch.
@@ -152,6 +201,8 @@ pub struct SeriesGeometry {
     pub opacity: f32,
     /// Point positions (line, area, scatter and bubble).
     pub points: Vec<Point>,
+    /// The drawn value of each point, or of each bar.
+    pub values: Vec<f64>,
     /// Indices into [`points`](Self::points) where a new run of a line or
     /// area starts (sorted, never 0); see [`segments`](Self::segments).
     pub breaks: Vec<usize>,
@@ -161,6 +212,9 @@ pub struct SeriesGeometry {
     pub bars: Vec<Rect>,
     /// `true` for bars that extend below the baseline (rounded at the bottom).
     pub bar_negative: Vec<bool>,
+    /// `true` for bars whose data end is rounded: every grouped bar, and
+    /// only the outer segment of each stack.
+    pub bar_round: Vec<bool>,
     /// Baseline y in pixels (area fill and bars start here).
     pub baseline: f32,
     /// Icon drawn at each point (scatter series with few enough points).
@@ -217,6 +271,10 @@ pub struct HighlightDot {
     pub kind: HighlightKind,
     /// Center in pixels.
     pub center: Point,
+    /// Radius in pixels.
+    pub radius: f32,
+    /// Width of the surface-colored ring around it, in pixels.
+    pub ring: f32,
     /// Fill color.
     pub color: Color,
 }
@@ -237,8 +295,12 @@ pub struct SliceGeometry {
     pub end: f32,
     /// Fill color.
     pub color: Color,
-    /// Index of the slice's percentage label in [`ChartLayout::labels`].
+    /// Index of the slice's percentage label inside the slice in
+    /// [`ChartLayout::labels`].
     pub label: Option<usize>,
+    /// Index of the slice's label outside the pie (its category, with the
+    /// percentage when that did not fit inside).
+    pub outside_label: Option<usize>,
     /// Leader line (slice edge, elbow, label end) for a label placed
     /// outside the pie.
     pub leader: Option<[Point; 3]>,
@@ -263,6 +325,8 @@ pub struct PieGeometry {
     pub opacity: f32,
     /// Slices in drawing order.
     pub slices: Vec<SliceGeometry>,
+    /// Indices of the donut's center title and subtitle labels.
+    pub center_labels: [Option<usize>; 2],
 }
 
 /// A placed annotation.
@@ -291,7 +355,8 @@ pub struct ChartLayout {
     pub y_scale: Scale,
     /// Gridline segments, snapped to the pixel grid.
     pub grid: Vec<(Point, Point)>,
-    /// The x axis baseline.
+    /// The axis line: at zero when the y domain spans it, else along the
+    /// bottom of the plot.
     pub baseline: (Point, Point),
     /// Every label: title, axis titles, tick labels, legend, annotations.
     pub labels: Vec<PlacedLabel>,
@@ -305,8 +370,11 @@ pub struct ChartLayout {
     pub series: Vec<SeriesGeometry>,
     /// Annotations.
     pub annotations: Vec<AnnotationGeometry>,
-    /// Highlight dots.
+    /// Highlight and end dots.
     pub highlights: Vec<HighlightDot>,
+    /// Bubbles in drawing order, largest first (ties by series, then
+    /// point): `(index into series, index into its points)`.
+    pub bubble_order: Vec<(usize, usize)>,
     /// The pie or donut, for a chart with a pie series (axes, grid and the
     /// other series are then empty).
     pub pie: Option<PieGeometry>,
@@ -482,6 +550,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         return crate::polar::layout_pie(chart, pie, &clean, reports, state, theme, &mut text);
     }
     let spark = chart.sparkline;
+    let colors = series_colors(chart, &theme);
 
     // Scales: kinds and domains (ranges are set once margins are known).
     let has_bars = chart.series.iter().any(|s| s.mark() == Mark::Bar);
@@ -502,7 +571,6 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         None
     };
     let y_kind = chart.y_axis.scale_kind();
-    let y_domain = y_domain(chart, &clean, stacks.as_ref(), y_kind);
 
     // Title and legend (top margin).
     let mut labels = Vec::new();
@@ -514,26 +582,37 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         let items = chart
             .series
             .iter()
+            .zip(&colors)
             .enumerate()
-            .map(|(i, s)| LegendItem {
+            .map(|(i, (s, &color))| LegendItem {
                 series: i,
                 slice: None,
                 name: s.name(),
-                color: s.color_override().unwrap_or_else(|| theme.series_color(i)),
+                color,
+                shape: SwatchShape::for_mark(s.mark()),
                 icon: s.icon_document().cloned(),
             })
             .collect();
-        legend_block(chart, &theme, &mut text, &mut labels, &mut legend, items, top, w)
+        let below = legend_block(chart, &theme, &mut text, &mut labels, &mut legend, items, top, w);
+        // Room for the top tick label when no legend separates it from
+        // the title.
+        if legend.is_empty() && chart.title.is_some() {
+            below + theme.label_gap
+        } else {
+            below
+        }
     };
 
     // Y ticks: values depend only on the domain.
     let est_plot_h = (h - top - theme.padding - 3.0 * theme.tick_size * LINE_HEIGHT).max(1.0);
-    let y_hint = clamp_f32(est_plot_h / 30.0, 2.0, chart.y_axis.tick_hint().max(2) as f32) as usize;
+    let y_hint = clamp_f32(est_plot_h / 26.0, 2.0, chart.y_axis.tick_hint().max(2) as f32) as usize;
+    let (y_domain, y_step_nice) = y_domain(chart, &clean, stacks.as_ref(), y_kind, y_hint);
     let y_probe = Scale::new(y_kind, y_domain, (0.0, 1.0));
-    let y_ticks = if spark {
-        Vec::new()
-    } else {
-        y_probe.ticks(y_hint, max_ticks, &[])
+    let y_ticks = match y_step_nice {
+        _ if spark => Vec::new(),
+        // The nice domain's own step, so the top and bottom get ticks.
+        Some(step) => crate::scale::ticks_at_step(y_probe.domain().0, y_probe.domain().1, step, max_ticks),
+        None => y_probe.ticks(y_hint, max_ticks, &[]),
     };
     let y_tick_labels: Vec<(f64, String, f32)> = y_ticks
         .into_iter()
@@ -549,7 +628,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     } else {
         0.0
     };
-    let left = theme.padding + y_title_w + y_label_w + theme.label_gap;
+    let mut left = theme.padding + y_title_w + y_label_w + theme.label_gap;
     let x_title_h = if chart.x_axis.title_text().is_some() && !spark {
         theme.label_size * LINE_HEIGHT + theme.label_gap
     } else {
@@ -591,6 +670,13 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         }
     }
     let max_w = x_labels.iter().map(|t| t.2).fold(0.0, f32::max);
+    // Rotated labels hang left of their tick: keep the first on the canvas.
+    if sin > 0.0
+        && let (Some(first), Some(&pos)) = (x_labels.first(), positions.first())
+    {
+        let hang = first.2 * rotation.to_radians().cos().abs() + tick_h * sin / 2.0;
+        left = left.max(theme.padding + hang - (pos - x_probe_range.0 as f32));
+    }
     let x_extent = if sin > 0.0 {
         (max_w * sin + tick_h * rotation.to_radians().cos().abs()).min(max_extent)
     } else {
@@ -601,11 +687,28 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     } else {
         0.0
     };
-    let right = theme.padding.max(overhang);
+    // Direct end-value labels need room right of the plot.
+    let y_step = y_tick_labels
+        .windows(2)
+        .find_map(|w| match w {
+            [a, b] => Some((b.0 - a.0).abs()),
+            _ => None,
+        })
+        .unwrap_or_else(|| (y_domain.1 - y_domain.0).abs() / 5.0);
+    let end_texts = end_label_texts(chart, &clean, state, spark, y_step, &theme, &mut text);
+    let end_w = end_texts.iter().flatten().map(|e| e.2).fold(0.0, f32::max);
+    let end_room = if end_w > 0.0 {
+        theme.end_dot_radius + END_LABEL_GAP + end_w + theme.padding / 2.0
+    } else {
+        0.0
+    };
+    let right = theme.padding.max(overhang).max(end_room);
     let bottom = theme.padding + x_extent + theme.label_gap + x_title_h;
     let plot = if spark {
         // Room for the highlight dots and the line's round caps.
-        let inset = (theme.highlight_radius + 1.0).max(theme.sparkline_line_width).ceil();
+        let inset = (theme.highlight_radius + theme.highlight_ring)
+            .max(theme.sparkline_line_width)
+            .ceil();
         let inset = inset.min((w / 4.0).floor()).min((h / 4.0).floor());
         Rect {
             x0: inset,
@@ -625,8 +728,8 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     let (x_domain, y_domain) = if chart.series.iter().any(|s| s.mark() == Mark::Bubble) {
         let r = theme.bubble_max_radius;
         (
-            pad_domain(x_kind, x_domain, r, plot.width()),
-            pad_domain(y_kind, y_domain, r, plot.height()),
+            pad_domain(x_kind, x_domain, r, plot.width(), chart.x_axis.fixed_bounds()),
+            pad_domain(y_kind, y_domain, r, plot.height(), chart.y_axis.fixed_bounds()),
         )
     } else {
         (x_domain, y_domain)
@@ -639,7 +742,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     let snap = |v: f32| (v - 0.5).round() + 0.5;
     for (value, s, tw) in y_tick_labels {
         let Some(py) = y_scale.map(value) else { continue };
-        if chart.y_axis.has_grid() {
+        if chart.y_axis.grid_setting().unwrap_or(true) {
             let y = snap(py);
             grid.push((Point::new(plot.x0, y), Point::new(plot.x1, y)));
         }
@@ -657,7 +760,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
     }
     for (k, (value, s, tw)) in x_labels.into_iter().enumerate() {
         let Some(px) = x_scale.map(value) else { continue };
-        if chart.x_axis.has_grid() && x_kind != ScaleKind::Categorical {
+        if chart.x_axis.grid_setting().unwrap_or(false) && x_kind != ScaleKind::Categorical {
             let x = snap(px);
             grid.push((Point::new(x, plot.y0), Point::new(x, plot.y1)));
         }
@@ -724,13 +827,24 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
             theme.text_muted,
         ));
     }
-    let base_y = snap(plot.y1);
+    let (dlo, dhi) = y_scale.domain();
+    let zero_y = if y_kind == ScaleKind::Log || dlo > 0.0 || dhi < 0.0 {
+        None
+    } else {
+        y_scale.map(0.0)
+    };
+    let base_y = snap(zero_y.unwrap_or(plot.y1));
     let baseline = (Point::new(plot.x0, base_y), Point::new(plot.x1, base_y));
 
     // Marks.
-    let (series, items) = mark_geometry(chart, &clean, state, &theme, &x_scale, &y_scale, plot)?;
+    let (series, items) = mark_geometry(chart, &clean, state, &theme, &colors, &x_scale, &y_scale, plot)?;
     let hit = HitIndex::build(plot, items);
-    let highlights = highlight_dots(chart.highlights, &series, &theme);
+    let mut highlights = highlight_dots(chart.highlights, &series, &theme);
+    end_labels(&series, end_texts, plot, &theme, &mut labels, &mut highlights);
+    if chart.direct_labels && !chart.stacked && !spark {
+        peak_bar_label(&series, y_step, &theme, &mut text, &mut labels);
+    }
+    let bubble_order = bubble_order(&series);
 
     // Annotations.
     let mut annotations = Vec::new();
@@ -777,6 +891,7 @@ pub(crate) fn compute(chart: &Chart, state: Option<&ChartState>) -> Result<Chart
         series,
         annotations,
         highlights,
+        bubble_order,
         pie: None,
         sparkline: spark,
         reports,
@@ -814,7 +929,7 @@ pub(crate) fn title_label(
         labels.push(label(
             t,
             theme.padding,
-            top + theme.title_size * ASCENT,
+            top + theme.title_row / 2.0 + theme.title_size * 0.35,
             theme.title_size,
             600,
             tw,
@@ -822,9 +937,175 @@ pub(crate) fn title_label(
             0.0,
             theme.text,
         ));
-        top += theme.title_size * LINE_HEIGHT + theme.label_gap;
+        top += theme.title_row.max(theme.title_size * LINE_HEIGHT);
     }
     top
+}
+
+/// The drawn color of every series: its override, else its palette slot.
+/// Scatter and bubble series count only among themselves and fall back to
+/// the secondary ink past [`Theme::point_palette_slots`].
+pub(crate) fn series_colors(chart: &Chart, theme: &Theme) -> Vec<Color> {
+    let mut points = 0usize;
+    chart
+        .series
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let slot = if matches!(s.mark(), Mark::Scatter | Mark::Bubble) {
+                points += 1;
+                theme.point_series_color(points - 1)
+            } else {
+                theme.series_color(i)
+            };
+            s.color_override().unwrap_or(slot)
+        })
+        .collect()
+}
+
+/// A data value formatted for a direct label: the precision of a tenth of
+/// the tick step, trailing zeros dropped.
+pub(crate) fn value_text(v: f64, step: f64) -> String {
+    let s = crate::scale::format_number(v, crate::scale::decimals_for(step / 10.0).min(6), step);
+    if s.contains('.') && !s.contains('e') {
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        s
+    }
+}
+
+/// End-value label texts, one slot per series: `(drawn last value, text,
+/// width)` for line and area series when the chart has one to
+/// [`MAX_DIRECT_LABELS`] of them.
+fn end_label_texts(
+    chart: &Chart,
+    clean: &[CleanSeries],
+    state: Option<&ChartState>,
+    spark: bool,
+    step: f64,
+    theme: &Theme,
+    text: &mut TextEngine<'_>,
+) -> Vec<Option<(f64, String, f32)>> {
+    let lines = chart.series.iter().filter(|s| s.mark().is_line()).count();
+    let on = chart.direct_labels && !spark && (1..=MAX_DIRECT_LABELS).contains(&lines);
+    chart
+        .series
+        .iter()
+        .zip(clean)
+        .enumerate()
+        .map(|(i, (s, c))| {
+            if !on || !s.mark().is_line() {
+                return None;
+            }
+            let j = c.points.len().checked_sub(1)?;
+            let data = c.points.get(j)?.y;
+            let v = state
+                .and_then(|st| st.values.get(i))
+                .filter(|v| v.len() == c.points.len())
+                .and_then(|v| v.get(j))
+                .copied()
+                .filter(|v| v.is_finite())
+                .unwrap_or(data);
+            let t = value_text(v, step);
+            let w = text.width(&t, theme.data_label_size, 600);
+            Some((v, t, w))
+        })
+        .collect()
+}
+
+/// Places end dots and end-value labels, spread so they never overlap.
+fn end_labels(
+    series: &[SeriesGeometry],
+    texts: Vec<Option<(f64, String, f32)>>,
+    plot: Rect,
+    theme: &Theme,
+    labels: &mut Vec<PlacedLabel>,
+    dots: &mut Vec<HighlightDot>,
+) {
+    let mut wanted = Vec::new();
+    for (g, t) in series.iter().zip(texts) {
+        let Some((v, t, w)) = t else { continue };
+        // The last point must be the labeled one (a log scale may drop it).
+        let (Some(&p), Some(&last)) = (g.points.last(), g.values.last()) else {
+            continue;
+        };
+        if last.to_bits() != v.to_bits() {
+            continue;
+        }
+        // Marks are clipped to the plot; keep the dot with them while an
+        // animation overshoots.
+        let p = Point::new(p.x, clamp_f32(p.y, plot.y0, plot.y1));
+        dots.push(HighlightDot {
+            series: g.series,
+            kind: HighlightKind::Last,
+            center: p,
+            radius: theme.end_dot_radius,
+            ring: theme.marker_ring,
+            color: g.color.with_opacity(g.opacity),
+        });
+        wanted.push((p, t, w, g.opacity));
+    }
+    let lh = theme.data_label_size * LINE_HEIGHT;
+    let ys: Vec<f32> = wanted.iter().map(|w| w.0.y).collect();
+    let placed = crate::polar::spread(&ys, lh, plot.y0, plot.y1);
+    for ((p, t, w, opacity), y) in wanted.into_iter().zip(placed) {
+        let Some(y) = y else { continue };
+        labels.push(label(
+            t,
+            p.x + theme.end_dot_radius + END_LABEL_GAP,
+            y + theme.data_label_size * 0.35,
+            theme.data_label_size,
+            600,
+            w,
+            Anchor::Start,
+            0.0,
+            theme.text.with_opacity(opacity),
+        ));
+    }
+}
+
+/// Labels the tallest positive bar of a grouped bar chart at its tip.
+fn peak_bar_label(
+    series: &[SeriesGeometry],
+    step: f64,
+    theme: &Theme,
+    text: &mut TextEngine<'_>,
+    labels: &mut Vec<PlacedLabel>,
+) {
+    let mut best: Option<(f64, Rect, f32)> = None;
+    for g in series.iter().filter(|g| g.mark == Mark::Bar) {
+        for ((r, &v), &neg) in g.bars.iter().zip(&g.values).zip(&g.bar_negative) {
+            if !neg && v > 0.0 && best.is_none_or(|(b, _, _)| v > b) {
+                best = Some((v, *r, g.opacity));
+            }
+        }
+    }
+    let Some((v, r, opacity)) = best else { return };
+    let t = value_text(v, step);
+    let w = text.width(&t, theme.data_label_size, 600);
+    labels.push(label(
+        t,
+        (r.x0 + r.x1) / 2.0,
+        r.y0 - 4.0,
+        theme.data_label_size,
+        600,
+        w,
+        Anchor::Middle,
+        0.0,
+        theme.text.with_opacity(opacity),
+    ));
+}
+
+/// Bubbles in drawing order: largest first, ties by series then point.
+fn bubble_order(series: &[SeriesGeometry]) -> Vec<(usize, usize)> {
+    let mut order: Vec<(usize, usize, f32)> = series
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| g.mark == Mark::Bubble)
+        .flat_map(|(gi, g)| g.radii.iter().enumerate().map(move |(pi, &r)| (gi, pi, r)))
+        .collect();
+    order.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+    order.into_iter().map(|(gi, pi, _)| (gi, pi)).collect()
 }
 
 /// Highlight dots for line, area and bar series.
@@ -860,6 +1141,8 @@ fn highlight_dots(h: Highlights, series: &[SeriesGeometry], theme: &Theme) -> Ve
                 series: g.series,
                 kind,
                 center,
+                radius: theme.highlight_radius,
+                ring: theme.highlight_ring,
                 color,
             });
         };
@@ -938,26 +1221,43 @@ fn min_spacing(positions: &[f32]) -> Option<f32> {
         .fold(None, |acc: Option<f32>, d| Some(acc.map_or(d, |a| a.min(d))))
 }
 
-/// Chooses the x label rotation and stride (see the module docs).
+/// Chooses the x label rotation (0 or -45 degrees) and stride: horizontal
+/// when the widest label plus `gap` fits the tick `spacing`, else 45° when
+/// rotated labels are `line_h + gap` apart, else horizontal at the first
+/// stride of [`THIN_STEPS`] that fits, else at the smallest stride that
+/// fits.
+///
+/// ```
+/// use chart_flat::layout::solve_rotation;
+///
+/// assert_eq!(solve_rotation(62.0, 40.0, 13.2, 8.0, 8), (0.0, 1));
+/// assert_eq!(solve_rotation(62.0, 86.0, 13.2, 8.0, 8), (-45.0, 1));
+/// assert_eq!(solve_rotation(10.5, 31.0, 13.2, 8.0, 48), (0.0, 4));
+/// ```
 #[must_use]
 pub fn solve_rotation(spacing: f32, max_width: f32, line_h: f32, gap: f32, count: usize) -> (f32, usize) {
     if count <= 1 || !spacing.is_finite() || spacing <= 0.0 {
         return (0.0, 1);
     }
     let sin45 = std::f32::consts::FRAC_1_SQRT_2;
-    for stride in 1..=count {
-        let room = spacing * stride as f32;
-        if max_width + gap <= room {
-            return (0.0, stride);
-        }
-        if line_h + gap <= room * sin45 {
-            return (-45.0, stride);
-        }
-        if line_h + gap <= room {
-            return (-90.0, stride);
-        }
+    let flat = |k: usize| max_width + gap <= spacing * k as f32;
+    let tilted = |k: usize| line_h + gap <= spacing * k as f32 * sin45;
+    if flat(1) {
+        return (0.0, 1);
     }
-    (-90.0, count)
+    if tilted(1) {
+        return (-45.0, 1);
+    }
+    if let Some(k) = THIN_STEPS
+        .into_iter()
+        .skip(1)
+        .take_while(|&k| k < count)
+        .find(|&k| flat(k))
+    {
+        return (0.0, k);
+    }
+    let need = crate::num::to_count(((max_width + gap) / spacing).ceil(), count);
+    (0.0, need.clamp(1, count))
 }
 
 /// X domain for the scale kind.
@@ -980,8 +1280,15 @@ fn x_domain(chart: &Chart, clean: &[CleanSeries], kind: ScaleKind, n_categories:
 }
 
 /// Y domain: data extents (or stacked sums), zero for bars and areas,
-/// fixed bounds, and nice rounding for linear scales.
-fn y_domain(chart: &Chart, clean: &[CleanSeries], stacks: Option<&(f64, f64)>, kind: ScaleKind) -> (f64, f64) {
+/// fixed bounds, and nice rounding for linear scales (with the step it
+/// rounded to).
+fn y_domain(
+    chart: &Chart,
+    clean: &[CleanSeries],
+    stacks: Option<&(f64, f64)>,
+    kind: ScaleKind,
+    hint: usize,
+) -> ((f64, f64), Option<f64>) {
     let mut ext = union(clean.iter().filter_map(CleanSeries::y_extent));
     if let Some(&(lo, hi)) = stacks {
         ext = union(ext.into_iter().chain([(lo, hi)]));
@@ -1001,22 +1308,25 @@ fn y_domain(chart: &Chart, clean: &[CleanSeries], stacks: Option<&(f64, f64)>, k
     if kind == ScaleKind::Linear && fmin.is_none() && fmax.is_none() && !chart.sparkline {
         let probe = Scale::new(kind, (lo, hi), (0.0, 1.0));
         let (dlo, dhi) = probe.domain();
-        let (nlo, nhi, _) = nice_domain(dlo, dhi, chart.y_axis.tick_hint());
-        return (nlo, nhi);
+        let (nlo, nhi, step) = nice_domain(dlo, dhi, hint);
+        return ((nlo, nhi), Some(step));
     }
-    (fmin.unwrap_or(lo), fmax.unwrap_or(hi))
+    ((fmin.unwrap_or(lo), fmax.unwrap_or(hi)), None)
 }
 
 /// Widens a linear or time `domain` so that `r` pixels fit at both ends of
-/// a `len`-pixel range. Other scale kinds are returned unchanged.
-fn pad_domain(kind: ScaleKind, domain: (f64, f64), r: f32, len: f32) -> (f64, f64) {
+/// a `len`-pixel range; ends the caller `fixed` stay put. Other scale kinds
+/// are returned unchanged.
+fn pad_domain(kind: ScaleKind, domain: (f64, f64), r: f32, len: f32, fixed: (Option<f64>, Option<f64>)) -> (f64, f64) {
     if !matches!(kind, ScaleKind::Linear | ScaleKind::Time) || len.is_nan() || len <= 4.0 * r {
         return domain;
     }
     let (lo, hi) = Scale::new(kind, domain, (0.0, 1.0)).domain();
     let pad = (hi - lo) * f64::from(r) / f64::from(len - 2.0 * r);
     let limit = crate::scale::MAX_DOMAIN;
-    (clamp_f64(lo - pad, -limit, limit), clamp_f64(hi + pad, -limit, limit))
+    let lo = if fixed.0.is_some() { lo } else { lo - pad };
+    let hi = if fixed.1.is_some() { hi } else { hi + pad };
+    (clamp_f64(lo, -limit, limit), clamp_f64(hi, -limit, limit))
 }
 
 /// Union of extents.
@@ -1065,6 +1375,7 @@ pub(crate) struct LegendItem<'a> {
     pub(crate) slice: Option<usize>,
     pub(crate) name: &'a str,
     pub(crate) color: Color,
+    pub(crate) shape: SwatchShape,
     pub(crate) icon: Option<Arc<SvgDocument>>,
 }
 
@@ -1089,14 +1400,19 @@ pub(crate) fn legend_block(
     if !show {
         return top;
     }
-    let row_h = theme.label_size * LINE_HEIGHT;
+    let row_h = theme.legend_row.max(theme.label_size * LINE_HEIGHT);
     let (x_start, x_end) = (theme.padding, (w - theme.padding).max(theme.padding + 1.0));
     let (mut x, mut row) = (x_start, 0usize);
     for item in items {
         let name = truncate_chars(item.name, chart.limits.max_label_chars);
         let tw = text.width(&name, theme.label_size, 400);
-        let entry_w = SWATCH + 6.0 + tw + 16.0;
-        if x > x_start && x + entry_w > x_end {
+        let sw = if item.shape == SwatchShape::Line && item.icon.is_none() {
+            12.0
+        } else {
+            SWATCH
+        };
+        let entry_w = sw + LEGEND_SWATCH_GAP + tw + LEGEND_ITEM_GAP;
+        if x > x_start && x + entry_w - LEGEND_ITEM_GAP > x_end {
             row += 1;
             x = x_start;
         }
@@ -1106,19 +1422,20 @@ pub(crate) fn legend_block(
         let cy = top + row as f32 * row_h + row_h / 2.0;
         labels.push(label(
             name,
-            x + SWATCH + 6.0,
+            x + sw + LEGEND_SWATCH_GAP,
             cy + theme.label_size * 0.35,
             theme.label_size,
             400,
             tw,
             Anchor::Start,
             0.0,
-            theme.text,
+            theme.text_muted,
         ));
         legend.push(LegendEntry {
             series: item.series,
             slice: item.slice,
-            swatch: Rect::from_xywh(x, cy - SWATCH / 2.0, SWATCH, SWATCH),
+            swatch: Rect::from_xywh(x, cy - SWATCH / 2.0, sw, SWATCH),
+            shape: item.shape,
             color: item.color,
             icon: item.icon,
             label: labels.len() - 1,
@@ -1130,15 +1447,17 @@ pub(crate) fn legend_block(
     } else {
         (row + 1).min(MAX_LEGEND_ROWS)
     };
-    top + rows as f32 * row_h + if rows > 0 { theme.label_gap * 2.0 } else { 0.0 }
+    top + rows as f32 * row_h + if rows > 0 { theme.label_gap } else { 0.0 }
 }
 
 /// Pixel geometry and hit items for every series.
+#[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
 fn mark_geometry(
     chart: &Chart,
     clean: &[CleanSeries],
     state: Option<&ChartState>,
     theme: &Theme,
+    colors: &[Color],
     x_scale: &Scale,
     y_scale: &Scale,
     plot: Rect,
@@ -1159,10 +1478,22 @@ fn mark_geometry(
         .map(|(i, _)| i)
         .collect();
     let n_cat = clamp_f64(x_scale.domain().1 - x_scale.domain().0, 1.0, 1.0e9) as usize;
-    let mut pos_acc = if chart.stacked { vec![0.0f64; n_cat] } else { Vec::new() };
+    let stack_slots = if chart.stacked { n_cat.min(1 << 20) } else { 0 };
+    let mut pos_acc = vec![0.0f64; stack_slots];
     let mut neg_acc = pos_acc.clone();
-    let band = x_scale.band_width();
-    let group = band * (1.0 - theme.bar_group_gap);
+    // The outer segment of each stack so far: (geometry, bar) per slot.
+    let mut pos_top: Vec<Option<(usize, usize)>> = vec![None; stack_slots];
+    let mut neg_top = pos_top.clone();
+    // Bar widths: at most `bar_max_width`, `bar_gap` apart, centered in
+    // the band; leftover band space stays empty.
+    let bars_per_group = if chart.stacked { 1 } else { bar_series.len().max(1) };
+    let avail = x_scale.band_width() * (1.0 - theme.bar_group_gap);
+    let per = avail / bars_per_group as f32;
+    let gap = theme.bar_gap.min(per * 0.5);
+    let bar_w = ((avail - gap * (bars_per_group - 1) as f32) / bars_per_group as f32)
+        .min(theme.bar_max_width)
+        .max(0.0);
+    let group_w = bar_w * bars_per_group as f32 + gap * (bars_per_group - 1) as f32;
     // Largest bubble size over all bubble series: drawn at the max radius.
     let max_size = chart
         .series
@@ -1197,26 +1528,26 @@ fn mark_geometry(
         let mut g = SeriesGeometry {
             series: i,
             mark: s.mark(),
-            color: s.color_override().unwrap_or_else(|| theme.series_color(i)),
+            color: colors.get(i).copied().unwrap_or_else(|| theme.series_color(i)),
             opacity,
             points: Vec::new(),
+            values: Vec::new(),
             breaks: Vec::new(),
             radii: Vec::new(),
             bars: Vec::new(),
             bar_negative: Vec::new(),
+            bar_round: Vec::new(),
             baseline,
             icon: None,
         };
         if s.mark() == Mark::Bar {
             let k = bar_series.iter().position(|&b| b == i).unwrap_or(0);
-            let slots = if chart.stacked { 1 } else { bar_series.len().max(1) };
-            let slot = group / slots as f32;
-            let bar_w = slot * (1.0 - theme.bar_gap);
             let offset = if chart.stacked { 0 } else { k };
             for (j, p) in c.points.iter().enumerate() {
                 let Some(cx) = x_scale.map(p.x.floor()) else { continue };
                 let v = value(j, p.y);
-                let (from, to) = match category_slot(p.x, n_cat).filter(|_| chart.stacked) {
+                let slot = category_slot(p.x, stack_slots);
+                let (from, to) = match slot {
                     Some(slot_i) => {
                         let acc = if v >= 0.0 {
                             pos_acc.get_mut(slot_i)
@@ -1237,13 +1568,22 @@ fn mark_geometry(
                 let (Some(y_from), Some(y_to)) = (y_scale.map(from), y_scale.map(to)) else {
                     continue;
                 };
-                let x0 = cx - group / 2.0 + offset as f32 * slot + (slot - bar_w) / 2.0;
-                let rect = Rect {
+                let x0 = cx - group_w / 2.0 + offset as f32 * (bar_w + gap);
+                let negative = to < from;
+                let mut rect = Rect {
                     x0,
                     y0: y_from.min(y_to),
                     x1: x0 + bar_w,
                     y1: y_from.max(y_to),
                 };
+                // A stacked segment leaves a surface gap to the one below.
+                if slot.is_some() && from != base_value {
+                    if negative {
+                        rect.y0 = (rect.y0 + theme.bar_gap).min(rect.y1);
+                    } else {
+                        rect.y1 = (rect.y1 - theme.bar_gap).max(rect.y0);
+                    }
+                }
                 items.push(HitItem {
                     series: i,
                     index: p.index,
@@ -1253,8 +1593,16 @@ fn mark_geometry(
                     rect,
                     shape: HitShape::Rect,
                 });
+                if let Some(slot_i) = slot {
+                    let tops = if negative { &mut neg_top } else { &mut pos_top };
+                    if let Some(t) = tops.get_mut(slot_i) {
+                        *t = Some((out.len(), g.bars.len()));
+                    }
+                }
                 g.bars.push(rect);
-                g.bar_negative.push(to < from);
+                g.values.push(v);
+                g.bar_negative.push(negative);
+                g.bar_round.push(slot.is_none());
             }
         } else {
             let point_r = theme.point_radius.max(theme.line_width);
@@ -1266,7 +1614,8 @@ fn mark_geometry(
                 while next_break.next_if(|&b| b <= j).is_some() {
                     need_break = true;
                 }
-                let (Some(px), Some(py)) = (x_scale.map(p.x), y_scale.map(value(j, p.y))) else {
+                let v = value(j, p.y);
+                let (Some(px), Some(py)) = (x_scale.map(p.x), y_scale.map(v)) else {
                     // A point the scale cannot show (log of a value <= 0).
                     need_break = true;
                     continue;
@@ -1276,6 +1625,7 @@ fn mark_geometry(
                 }
                 need_break = false;
                 g.points.push(Point::new(px, py));
+                g.values.push(v);
                 let (r, shape) = if s.mark() == Mark::Bubble {
                     let size = sizes.get(p.index).copied().unwrap_or(0.0);
                     let r = bubble_radius(size, max_size, theme);
@@ -1301,11 +1651,27 @@ fn mark_geometry(
         }
         out.push(g);
     }
+    // Round only the outer end of each stack.
+    for (gi, bi) in pos_top.into_iter().chain(neg_top).flatten() {
+        if let Some(r) = out.get_mut(gi).and_then(|g| g.bar_round.get_mut(bi)) {
+            *r = true;
+        }
+    }
     Ok((out, items))
 }
 
-/// Radius of a bubble of `size` when the largest size is `max_size`: the
-/// circle's area grows linearly from the minimum to the maximum radius.
+/// Radius of a bubble of `size` when the largest size is `max_size`:
+/// `r_max · √(size / max_size)`, so area is proportional to size, clamped
+/// to the theme's `bubble_min_radius ..= bubble_max_radius`.
+///
+/// ```
+/// use chart_flat::{Theme, layout::bubble_radius};
+///
+/// let t = Theme::light();
+/// assert_eq!(bubble_radius(100.0, 100.0, &t), 28.0);
+/// assert_eq!(bubble_radius(25.0, 100.0, &t), 14.0);
+/// assert_eq!(bubble_radius(0.0, 100.0, &t), 4.0);
+/// ```
 #[must_use]
 pub fn bubble_radius(size: f64, max_size: f64, theme: &Theme) -> f32 {
     let (lo, hi) = (
@@ -1317,7 +1683,7 @@ pub fn bubble_radius(size: f64, max_size: f64, theme: &Theme) -> f32 {
     } else {
         0.0
     };
-    (lo * lo + (hi * hi - lo * lo) * t).sqrt()
+    clamp_f32(hi * t.sqrt(), lo, hi)
 }
 
 /// One SVG document holding every label, drawn through the host outliner.
@@ -1380,11 +1746,15 @@ mod tests {
 
     #[test]
     fn rotation_solver_prefers_horizontal() {
-        assert_eq!(solve_rotation(100.0, 40.0, 13.0, 6.0, 10), (0.0, 1));
-        assert_eq!(solve_rotation(30.0, 80.0, 13.0, 6.0, 10), (-45.0, 1));
-        assert_eq!(solve_rotation(20.0, 80.0, 13.0, 6.0, 10), (-90.0, 1));
-        assert_eq!(solve_rotation(5.0, 80.0, 13.0, 6.0, 10), (-90.0, 4));
-        assert_eq!(solve_rotation(f32::NAN, 80.0, 13.0, 6.0, 10), (0.0, 1));
+        assert_eq!(solve_rotation(100.0, 40.0, 13.0, 8.0, 10), (0.0, 1));
+        assert_eq!(solve_rotation(30.0, 80.0, 13.0, 8.0, 10), (-45.0, 1));
+        // Too dense to rotate: thinned, horizontal where that fits.
+        assert_eq!(solve_rotation(20.0, 30.0, 13.0, 8.0, 10), (0.0, 2));
+        assert_eq!(solve_rotation(20.0, 80.0, 13.0, 8.0, 10), (0.0, 6));
+        // Past the last step: the smallest stride that fits.
+        assert_eq!(solve_rotation(1.0, 80.0, 13.0, 8.0, 500), (0.0, 88));
+        assert_eq!(solve_rotation(0.5, 80.0, 13.0, 8.0, 5000), (0.0, 176));
+        assert_eq!(solve_rotation(f32::NAN, 80.0, 13.0, 8.0, 10), (0.0, 1));
     }
 
     #[test]

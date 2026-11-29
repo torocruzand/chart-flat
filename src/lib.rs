@@ -53,7 +53,7 @@ pub mod data;
 pub mod hit;
 pub mod layout;
 mod num;
-mod polar;
+pub mod polar;
 pub mod scale;
 pub mod scene;
 pub mod theme;
@@ -310,6 +310,7 @@ pub struct Chart {
     pub(crate) cancel: Option<Arc<AtomicBool>>,
     pub(crate) sparkline: bool,
     pub(crate) highlights: Highlights,
+    pub(crate) direct_labels: bool,
     cache: OnceLock<Result<Arc<ChartLayout>, ChartError>>,
 }
 
@@ -342,7 +343,7 @@ impl Chart {
             title: None,
             series: Vec::new(),
             categories: Vec::new(),
-            x_axis: Axis::new().grid(false),
+            x_axis: Axis::new(),
             y_axis: Axis::new(),
             theme: Theme::light(),
             limits: ChartLimits::default(),
@@ -353,6 +354,7 @@ impl Chart {
             cancel: None,
             sparkline: false,
             highlights: Highlights::NONE,
+            direct_labels: true,
             cache: OnceLock::new(),
         }
     }
@@ -388,6 +390,15 @@ impl Chart {
     #[must_use]
     pub fn highlights(mut self, highlights: Highlights) -> Self {
         self.highlights = highlights;
+        self.touch()
+    }
+
+    /// Turns direct data labels on or off (on by default): the value at the
+    /// end of each line or area when a chart has one to four of them, and
+    /// the value at the tip of the tallest bar of a grouped bar chart.
+    #[must_use]
+    pub fn direct_labels(mut self, on: bool) -> Self {
+        self.direct_labels = on;
         self.touch()
     }
 

@@ -12,16 +12,26 @@
 //!   growing every value from 0 sweeps the pie open from 12 o'clock. If
 //!   the interpolated values add up to more than the data, they are
 //!   normalized by their own sum and never exceed a full turn.
-//! * **Labels never overlap.** A percentage label goes inside its slice
-//!   when its width fits the chord at the label radius and the ring is
-//!   thick enough; otherwise outside, on the slice's side, with a leader
-//!   line. Outside labels on each side are sorted by height and pushed
-//!   apart to one line height; labels that still do not fit between the
-//!   top and bottom of the plot are dropped. Slices under
-//!   [`MIN_LABEL_FRACTION`] get no label.
+//! * **Slices are named outside.** Every slice with at least
+//!   [`MIN_LABEL_FRACTION`] of the total gets a label outside the pie on a
+//!   leader line: on a pie, its category, with the percentage drawn
+//!   inside the slice when it fits with [`INSIDE_PAD`] on either side and
+//!   added to the outside label when it does not; on a donut, the
+//!   category and percentage, leaving the hole for [`Series::center_text`].
+//!   Outside labels on each side are sorted by height and kept
+//!   [`OUTSIDE_LABEL_SPACING`] apart; labels that do not fit between the
+//!   top and bottom of the plot are dropped. With [`LegendMode::Auto`] the
+//!   legend is shown only when a labeled slice ended up without a name
+//!   (the layout then runs once more with the legend).
+//! * **Exact slice outlines.** Gaps keep a constant straight width and
+//!   corners are true circular arcs, computed per corner (see
+//!   `slice_outline`); near the center the corner radius shrinks with
+//!   the slice's angle, so narrow wedges still meet cleanly.
 //! * **Bounded.** Slices are capped by `ChartLimits::max_categories` in
 //!   sanitization; every loop here is linear in the slices, apart from
-//!   one sort per side.
+//!   one sort per side, and the layout runs at most twice.
+//!
+//! [`Series::center_text`]: crate::Series::center_text
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -31,22 +41,31 @@ use crate::anim::ChartState;
 use crate::data::{CleanSeries, SanitizeReport};
 use crate::hit::{HitIndex, HitItem, HitShape};
 use crate::layout::{
-    Anchor, ChartLayout, LINE_HEIGHT, LegendItem, PieGeometry, SliceGeometry, TextEngine, label, label_doc,
-    legend_block, title_label, truncate_chars,
+    ASCENT, Anchor, ChartLayout, LINE_HEIGHT, LegendItem, PieGeometry, SliceGeometry, SwatchShape, TextEngine, label,
+    label_doc, legend_block, title_label, truncate_chars,
 };
 use crate::num::clamp_f32;
 use crate::scale::{Scale, ScaleKind};
 use crate::theme::Theme;
-use crate::{Chart, ChartError};
+use crate::{Chart, ChartError, LegendMode};
 
-/// Slices with a smaller share of the total get no percentage label.
-pub const MIN_LABEL_FRACTION: f64 = 0.005;
+/// Slices with a smaller share of the total get no label.
+pub const MIN_LABEL_FRACTION: f64 = 0.02;
 
-/// Length of the radial part of a leader line, in pixels.
-const LEADER: f32 = 10.0;
+/// Horizontal padding an inside label needs on either side, in pixels.
+pub const INSIDE_PAD: f32 = 7.0;
 
-/// Horizontal gap between the elbow of a leader line and its label.
-const LEADER_RUN: f32 = 8.0;
+/// Smallest distance between the centers of neighbouring outside labels.
+pub const OUTSIDE_LABEL_SPACING: f32 = 16.0;
+
+/// Gap between the pie and the start of a leader line, in pixels.
+const LEADER_GAP: f32 = 3.0;
+
+/// Radius past the pie where a leader line bends, in pixels.
+const LEADER: f32 = 12.0;
+
+/// Horizontal run from the bend to the label, in pixels.
+const LEADER_RUN: f32 = 10.0;
 
 /// A label waiting to be placed outside the pie.
 struct Outside {
@@ -67,36 +86,62 @@ pub(crate) fn layout_pie(
     theme: Theme,
     text: &mut TextEngine<'_>,
 ) -> Result<ChartLayout, ChartError> {
+    let legend = chart.legend == LegendMode::Show;
+    let (layout, unnamed) = pie_pass(chart, pie, clean, reports.clone(), state, theme.clone(), text, legend)?;
+    if unnamed && chart.legend == LegendMode::Auto {
+        return Ok(pie_pass(chart, pie, clean, reports, state, theme, text, true)?.0);
+    }
+    Ok(layout)
+}
+
+/// One layout of the pie, with or without a legend; also returns whether
+/// a slice that should be named got no outside label.
+#[expect(clippy::too_many_arguments, reason = "a private stage of the pie layout")]
+#[expect(clippy::too_many_lines, reason = "one linear pass over the slices")]
+fn pie_pass(
+    chart: &Chart,
+    pie: usize,
+    clean: &[CleanSeries],
+    reports: Vec<SanitizeReport>,
+    state: Option<&ChartState>,
+    theme: Theme,
+    text: &mut TextEngine<'_>,
+    with_legend: bool,
+) -> Result<(ChartLayout, bool), ChartError> {
     let (width, height) = (chart.width, chart.height);
     let (w, h) = (width as f32, height as f32);
     let empty = CleanSeries::default();
     let c = clean.get(pie).unwrap_or(&empty);
     let series = chart.series.get(pie);
+    let max_chars = chart.limits.max_label_chars;
     let name_of = |index: usize| -> String {
-        chart.categories.get(index).map_or_else(
-            || (index + 1).to_string(),
-            |s| truncate_chars(s, chart.limits.max_label_chars),
-        )
+        chart
+            .categories
+            .get(index)
+            .map_or_else(|| (index + 1).to_string(), |s| truncate_chars(s, max_chars))
     };
 
-    // Title and legend (one entry per slice).
+    // Title and, when asked for, the legend (one entry per slice).
     let mut labels = Vec::new();
     let mut legend = Vec::new();
-    let top = title_label(chart, &theme, text, &mut labels);
+    let mut top = title_label(chart, &theme, text, &mut labels);
     let names: Vec<String> = c.points.iter().map(|p| name_of(p.index)).collect();
-    let items = c
-        .points
-        .iter()
-        .zip(&names)
-        .map(|(p, name)| LegendItem {
-            series: pie,
-            slice: Some(p.index),
-            name,
-            color: theme.series_color(p.index),
-            icon: None,
-        })
-        .collect();
-    let top = legend_block(chart, &theme, text, &mut labels, &mut legend, items, top, w);
+    if with_legend {
+        let items = c
+            .points
+            .iter()
+            .zip(&names)
+            .map(|(p, name)| LegendItem {
+                series: pie,
+                slice: Some(p.index),
+                name,
+                color: theme.series_color(p.index),
+                shape: SwatchShape::Square,
+                icon: None,
+            })
+            .collect();
+        top = legend_block(chart, &theme, text, &mut labels, &mut legend, items, top, w);
+    }
     let plot = Rect {
         x0: theme.padding,
         y0: top,
@@ -144,53 +189,59 @@ pub(crate) fn layout_pie(
             end: angle as f32,
             color: theme.series_color(p.index),
             label: None,
+            outside_label: None,
             leader: None,
         });
     }
 
-    // Radius: as large as the plot allows, minus room for outside labels
-    // when some label does not fit inside at that size.
+    // Label texts: the percentage (inside a pie slice) and the outside
+    // text (the name, or name and percentage).
     let ratio = series.map_or(0.0, crate::Series::inner_radius_ratio);
-    let size = theme.label_size;
-    let lh = size * LINE_HEIGHT;
-    let label_texts: Vec<Option<(String, f32)>> = slices
+    let donut = ratio > 0.0;
+    let (in_size, out_size) = (theme.data_label_size, theme.label_size);
+    let (in_lh, lh) = (in_size * LINE_HEIGHT, out_size * LINE_HEIGHT);
+    let texts: Vec<Option<LabelTexts>> = slices
         .iter()
-        .map(|s| {
-            (s.fraction >= MIN_LABEL_FRACTION && s.end - s.start > 0.0).then(|| {
-                let t = percent(s.fraction);
-                let tw = text.width(&t, size, 600);
-                (t, tw)
+        .zip(&names)
+        .map(|(s, name)| {
+            (s.fraction >= MIN_LABEL_FRACTION && s.end > s.start).then(|| {
+                let pct = percent(s.fraction);
+                let pct_w = text.width(&pct, in_size, 600);
+                let full = format!("{name} {pct}");
+                let full_w = text.width(&full, out_size, 400);
+                let name_w = text.width(name, out_size, 400);
+                LabelTexts {
+                    pct,
+                    pct_w,
+                    name: name.clone(),
+                    name_w,
+                    full,
+                    full_w,
+                }
             })
         })
         .collect();
+    let fits = |r: f32, s: &SliceGeometry, tw: f32| {
+        if donut {
+            return false;
+        }
+        let rm = label_radius(r * ratio, r);
+        let half = ((s.end - s.start) / 2.0).min(FRAC_PI_2);
+        2.0 * rm * half.sin() >= tw + 2.0 * INSIDE_PAD && r >= in_lh * 2.0
+    };
+    // Without a legend every labeled slice is named outside; with one,
+    // only slices whose percentage does not fit inside.
     let (pw, ph) = (plot.width(), plot.height());
     let r_full = (pw.min(ph) / 2.0 - 1.0).max(1.0);
-    let fits = |r: f32, s: &SliceGeometry, tw: f32| {
-        let (ro, ri) = (r, r * ratio);
-        let rm = label_radius(ri, ro);
-        let sweep = s.end - s.start;
-        let chord = if sweep >= PI {
-            2.0 * rm
-        } else {
-            2.0 * rm * (sweep / 2.0).sin()
-        };
-        chord >= tw + 6.0 && ro - ri >= lh + 2.0
-    };
-    let all_fit = slices
-        .iter()
-        .zip(&label_texts)
-        .all(|(s, t)| t.as_ref().is_none_or(|(_, tw)| fits(r_full, s, *tw)));
-    // Room for outside labels is reserved only on the sides that need it.
-    // Fitting inside only gets easier as the radius grows, so the sides
-    // found at the both-sides radius cover every label at the final one.
-    let widest = label_texts.iter().flatten().map(|t| t.1).fold(0.0, f32::max);
+    let widest = texts.iter().flatten().map(|t| t.full_w).fold(0.0, f32::max);
     let h_room = widest + LEADER + LEADER_RUN + 4.0;
-    let v_room = lh + LEADER;
+    let v_room = LEADER + lh / 2.0;
     let r_both = ((pw - 2.0 * h_room) / 2.0).min((ph - 2.0 * v_room) / 2.0);
+    let wants_outside = |s: &SliceGeometry, t: &LabelTexts, r: f32| !with_legend || !fits(r, s, t.pct_w);
     let mut sides = [false; 2];
-    for (s, t) in slices.iter().zip(&label_texts) {
-        if let Some((_, tw)) = t
-            && !fits(r_both, s, *tw)
+    for (s, t) in slices.iter().zip(&texts) {
+        if let Some(t) = t
+            && wants_outside(s, t, r_both)
         {
             let mid = (s.start + s.end) / 2.0;
             if let Some(side) = sides.get_mut(usize::from(mid.cos() < 0.0)) {
@@ -202,7 +253,8 @@ pub(crate) fn layout_pie(
     let [right_side, left_side] = sides;
     let (left, right) = (room(left_side), room(right_side));
     let r_sides = ((pw - left - right) / 2.0).min((ph - 2.0 * v_room) / 2.0);
-    let (outer, outside_ok, cx) = if all_fit {
+    let any_outside = left_side || right_side;
+    let (outer, outside_ok, cx) = if !any_outside {
         (r_full, false, (plot.x0 + plot.x1) / 2.0)
     } else if r_sides >= 16.0 {
         let slack = (pw - left - right - 2.0 * r_sides).max(0.0);
@@ -214,71 +266,134 @@ pub(crate) fn layout_pie(
     let center = Point::new(cx, (plot.y0 + plot.y1) / 2.0);
 
     // Inside labels, and candidates for outside placement.
+    let mut unnamed = false;
     let mut outside: [Vec<Outside>; 2] = [Vec::new(), Vec::new()];
-    for (k, (s, t)) in slices.iter_mut().zip(label_texts).enumerate() {
-        let Some((t, tw)) = t else { continue };
+    for (k, (s, t)) in slices.iter_mut().zip(texts).enumerate() {
+        let Some(t) = t else { continue };
         let mid = (s.start + s.end) / 2.0;
         let (sin, cos) = mid.sin_cos();
-        if fits(outer, s, tw) {
+        let inside = fits(outer, s, t.pct_w);
+        if inside {
             let rm = label_radius(inner, outer);
             labels.push(label(
-                t,
+                t.pct,
                 center.x + rm * cos,
-                center.y + rm * sin + size * 0.35,
-                size,
+                center.y + rm * sin + in_size * 0.35,
+                in_size,
                 600,
-                tw,
+                t.pct_w,
                 Anchor::Middle,
                 0.0,
-                on_color(s.color, &theme),
+                on_color(s.color, &theme).with_opacity(opacity),
             ));
             s.label = Some(labels.len() - 1);
-        } else if outside_ok {
-            let side = usize::from(cos < 0.0);
-            if let Some(list) = outside.get_mut(side) {
-                list.push(Outside {
-                    slice: k,
-                    mid,
-                    y: center.y + (outer + LEADER) * sin,
-                    text: t,
-                    width: tw,
-                });
-            }
+        }
+        if inside && with_legend {
+            continue;
+        }
+        if !outside_ok {
+            unnamed |= !with_legend || !inside;
+            continue;
+        }
+        let (text, width) = if inside { (t.name, t.name_w) } else { (t.full, t.full_w) };
+        if let Some(list) = outside.get_mut(usize::from(cos < 0.0)) {
+            list.push(Outside {
+                slice: k,
+                mid,
+                y: center.y + (outer + LEADER) * sin,
+                text,
+                width,
+            });
         }
     }
+    let gap = OUTSIDE_LABEL_SPACING.max(lh);
     let (y_min, y_max) = (plot.y0 + lh / 2.0, plot.y1 - lh / 2.0);
     for (side, list) in outside.iter_mut().enumerate() {
-        let ys = spread(&list.iter().map(|o| o.y).collect::<Vec<_>>(), lh, y_min, y_max);
+        let ys = spread(&list.iter().map(|o| o.y).collect::<Vec<_>>(), gap, y_min, y_max);
         let dir = if side == 0 { 1.0 } else { -1.0 };
         for (o, y) in list.drain(..).zip(ys) {
-            let Some(y) = y else { continue };
+            let Some(y) = y else {
+                unnamed = true;
+                continue;
+            };
             let (sin, cos) = o.mid.sin_cos();
-            let edge = Point::new(center.x + outer * cos, center.y + outer * sin);
-            // The elbow takes the label's height, so the last segment is
-            // horizontal and leaders of neighbouring labels do not cross; it
-            // stays on or outside the circle of radius `outer + LEADER`, so
-            // the leader never cuts through the pie.
+            let edge = Point::new(
+                center.x + (outer + LEADER_GAP) * cos,
+                center.y + (outer + LEADER_GAP) * sin,
+            );
+            // The bend takes the label's height, so the last run is
+            // horizontal and leaders of neighbouring labels do not cross;
+            // it stays on or outside the circle of radius `outer + LEADER`,
+            // so the leader never cuts through the pie.
             let reach = outer + LEADER;
             let dy = y - center.y;
             let ex = (reach * cos).abs().max((reach * reach - dy * dy).max(0.0).sqrt());
             let elbow = Point::new(center.x + dir * ex, y);
-            let x_text = center.x + dir * (outer + LEADER + LEADER_RUN);
-            let end = Point::new(x_text - dir * 3.0, y);
+            let x_text = center.x + dir * (ex.max(outer + LEADER) + LEADER_RUN);
+            let end = Point::new(x_text - dir * 4.0, y);
             let anchor = if side == 0 { Anchor::Start } else { Anchor::End };
             labels.push(label(
                 o.text,
                 x_text,
-                y + size * 0.35,
-                size,
-                500,
+                y + out_size * 0.35,
+                out_size,
+                400,
                 o.width,
                 anchor,
                 0.0,
-                theme.text,
+                theme.text.with_opacity(opacity),
             ));
             if let Some(s) = slices.get_mut(o.slice) {
-                s.label = Some(labels.len() - 1);
+                s.outside_label = Some(labels.len() - 1);
                 s.leader = Some([edge, elbow, end]);
+            }
+        }
+    }
+
+    // The donut's center callout, when it fits the hole.
+    let mut center_labels = [None, None];
+    if let (true, Some(series)) = (donut, series) {
+        let (title, subtitle) = series.center_labels();
+        let room = 2.0 * inner - 2.0 * INSIDE_PAD;
+        let ts = theme.center_title_size;
+        let sub = subtitle
+            .map(|t| truncate_chars(t, max_chars))
+            .map(|t| (text.width(&t, out_size, 400), t))
+            .filter(|(w, _)| *w <= room && inner * 2.0 >= ts + lh);
+        if let Some(t) = title.map(|t| truncate_chars(t, max_chars)) {
+            let tw = text.width(&t, ts, 600);
+            if tw <= room && inner * 2.0 >= ts {
+                let baseline = if sub.is_some() {
+                    center.y + ts * ASCENT * 0.5 - lh * 0.5
+                } else {
+                    center.y + ts * 0.35
+                };
+                labels.push(label(
+                    t,
+                    center.x,
+                    baseline,
+                    ts,
+                    600,
+                    tw,
+                    Anchor::Middle,
+                    0.0,
+                    theme.text.with_opacity(opacity),
+                ));
+                center_labels[0] = Some(labels.len() - 1);
+                if let Some((sw, st)) = sub {
+                    labels.push(label(
+                        st,
+                        center.x,
+                        baseline + lh + 2.0,
+                        out_size,
+                        400,
+                        sw,
+                        Anchor::Middle,
+                        0.0,
+                        theme.text_muted.with_opacity(opacity),
+                    ));
+                    center_labels[1] = Some(labels.len() - 1);
+                }
             }
         }
     }
@@ -310,13 +425,10 @@ pub(crate) fn layout_pie(
         })
         .collect();
     let hit = HitIndex::build(plot, items);
-    let pad_deg = series
-        .and_then(crate::Series::pad_angle_override)
-        .unwrap_or(theme.slice_pad_angle);
-    let pad_deg = if pad_deg.is_finite() {
-        clamp_f32(pad_deg, 0.0, 30.0)
-    } else {
-        0.0
+    let pad = match series.and_then(crate::Series::pad_angle_override) {
+        Some(deg) if deg.is_finite() => outer * (clamp_f32(deg, 0.0, 30.0).to_radians() / 2.0).sin(),
+        Some(_) => 0.0,
+        None => theme.slice_gap / 2.0,
     };
     let corner = series
         .and_then(crate::Series::corner_radius_override)
@@ -327,16 +439,17 @@ pub(crate) fn layout_pie(
         center,
         outer,
         inner,
-        pad: outer * (pad_deg.to_radians() / 2.0).sin(),
+        pad,
         corner_radius: corner,
         opacity,
         slices,
+        center_labels,
     };
     let label_doc = label_doc(chart.outliner_ref(), &labels, width, height, &theme)?;
     let x_scale = Scale::new(ScaleKind::Linear, (0.0, 1.0), (f64::from(plot.x0), f64::from(plot.x1)));
     let y_scale = Scale::new(ScaleKind::Linear, (0.0, 1.0), (f64::from(plot.y1), f64::from(plot.y0)));
     let base = Point::new(plot.x0, plot.y1);
-    Ok(ChartLayout {
+    let layout = ChartLayout {
         width,
         height,
         plot,
@@ -351,13 +464,25 @@ pub(crate) fn layout_pie(
         series: Vec::new(),
         annotations: Vec::new(),
         highlights: Vec::new(),
+        bubble_order: Vec::new(),
         pie: Some(pie_geometry),
         sparkline: false,
         reports,
         theme,
         hit,
         label_doc,
-    })
+    };
+    Ok((layout, unnamed))
+}
+
+/// The label texts of one slice and their widths.
+struct LabelTexts {
+    pct: String,
+    pct_w: f32,
+    name: String,
+    name_w: f32,
+    full: String,
+    full_w: f32,
 }
 
 /// Radius at which a slice's inside label is centered.
@@ -369,39 +494,40 @@ fn label_radius(inner: f32, outer: f32) -> f32 {
     }
 }
 
-/// A share formatted as a percentage: one decimal below 10%.
+/// A share formatted as a whole percentage (labeled slices are at least
+/// [`MIN_LABEL_FRACTION`], so never under 2%).
 fn percent(fraction: f64) -> String {
-    let pct = fraction * 100.0;
-    if pct >= 9.95 {
-        format!("{pct:.0}%")
-    } else {
-        format!("{pct:.1}%")
-    }
+    format!("{:.0}%", fraction * 100.0)
 }
 
-/// Text color with contrast on `fill`: the theme's background-like white
-/// on darker fills, the theme's text color on lighter ones. Luminance uses
-/// a squared approximation of the sRGB curve (plain arithmetic, the same on
-/// every platform).
-fn on_color(fill: Color, theme: &Theme) -> Color {
+/// Smallest contrast white text must keep on a fill; below it (the
+/// yellows) the near-black ink is used instead.
+const MIN_WHITE_CONTRAST: f32 = 2.3;
+
+/// Text color for a label inside `fill`: white, or near-black `#191919`
+/// where white would fall under [`MIN_WHITE_CONTRAST`]. Contrast uses WCAG
+/// relative luminance.
+fn on_color(fill: Color, _theme: &Theme) -> Color {
     let lin = |c: u8| {
         let v = f32::from(c) / 255.0;
-        v * v
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
     };
     let y = 0.2126 * lin(fill.r) + 0.7152 * lin(fill.g) + 0.0722 * lin(fill.b);
-    if y > 0.3 {
-        Color::oklch(0.22, 0.01, 260.0, 1.0)
-    } else if theme.background.a > 0 && lin(theme.background.g) > 0.5 {
-        theme.background
-    } else {
+    if 1.05 / (y + 0.05) >= MIN_WHITE_CONTRAST {
         Color::rgb(255, 255, 255)
+    } else {
+        crate::theme::hex(0x19_1919)
     }
 }
 
 /// Spreads desired label centers `ys` so neighbours are at least `gap`
 /// apart within `lo..=hi`, keeping their order. Labels that cannot fit are
 /// `None`. Returned in the input order.
-fn spread(ys: &[f32], gap: f32, lo: f32, hi: f32) -> Vec<Option<f32>> {
+pub(crate) fn spread(ys: &[f32], gap: f32, lo: f32, hi: f32) -> Vec<Option<f32>> {
     let mut order: Vec<usize> = (0..ys.len()).collect();
     order.sort_by(|&a, &b| {
         let (ya, yb) = (ys.get(a).copied().unwrap_or(0.0), ys.get(b).copied().unwrap_or(0.0));
@@ -482,84 +608,107 @@ pub(crate) fn arc(path: &mut Path, c: Point, r: f32, a0: f32, a1: f32) {
 }
 
 /// The outline of a slice from `a0` to `a1` between radii `inner` and
-/// `outer`, with straight edges moved `pad` pixels into the slice (so gaps
-/// keep a constant width) and corners rounded by `corner`.
+/// `outer`, to be filled with the non-zero rule.
 ///
-/// Rounding works by insetting: the returned path is the slice shrunk by
-/// the returned corner radius; filling it and stroking it with twice that
-/// width and round joins gives the rounded slice. The radius is halved
-/// until the inset shape exists (at most eight times), then dropped.
-/// Returns `None` when the slice is too thin to draw.
-pub(crate) fn slice_outline(
-    c: Point,
-    inner: f32,
-    outer: f32,
-    a0: f32,
-    a1: f32,
-    pad: f32,
-    corner: f32,
-) -> Option<(Path, f32)> {
+/// * Each straight edge is moved `pad` pixels into the slice, so the gap
+///   between neighbouring slices keeps a constant width of `2 × pad`.
+/// * Each corner is a circular arc tangent to the edge and to the arc it
+///   joins. Outer corners use `corner`, capped at half the ring's
+///   thickness and at what the slice's angle leaves room for. Inner corners
+///   of a donut are capped the same way at the inner radius.
+/// * Where the moved edges meet before reaching the inner radius (every
+///   pie slice, thin donut slices), they meet at an apex. The apex is
+///   rounded by `corner × sin(half angle)` (never more than the edges have
+///   room for), so narrow wedges taper cleanly instead of pinching. A slice
+///   wider than half a turn has a reflex corner there instead, cut by an
+///   arc of radius `pad` around the center.
+///
+/// Returns `None` when the gap leaves nothing of the slice.
+pub(crate) fn slice_outline(c: Point, inner: f32, outer: f32, a0: f32, a1: f32, pad: f32, corner: f32) -> Option<Path> {
     let sweep = a1 - a0;
-    if sweep.is_nan() || sweep <= 0.0 || outer.is_nan() || outer <= inner {
+    if sweep.is_nan() || sweep <= 0.0 || inner.is_nan() || inner < 0.0 || outer.is_nan() || outer <= inner {
         return None;
     }
-    let mut rc = clamp_f32(corner, 0.0, (outer - inner) / 2.0);
-    for _ in 0..8 {
-        if rc < 0.25 {
-            break;
-        }
-        if let Some(path) = inset_slice(c, inner, outer, a0, a1, pad, rc) {
-            return Some((path, rc));
-        }
-        rc /= 2.0;
-    }
-    inset_slice(c, inner, outer, a0, a1, pad, 0.0).map(|p| (p, 0.0))
-}
-
-/// The slice shrunk by `rc` (see [`slice_outline`]).
-fn inset_slice(c: Point, inner: f32, outer: f32, a0: f32, a1: f32, pad: f32, rc: f32) -> Option<Path> {
+    let p = if pad.is_finite() { pad.max(0.0) } else { 0.0 };
+    let half = (sweep / 2.0).min(PI);
+    // Corner room scales with the half angle up to a quarter turn.
+    let s_lim = if half >= FRAC_PI_2 { 1.0 } else { half.sin() };
     let at = |r: f32, a: f32| Point::new(c.x + r * a.cos(), c.y + r * a.sin());
-    let sweep = a1 - a0;
-    let e = pad.max(0.0) + rc;
-    let ro = outer - rc;
-    if ro <= 0.0 || e >= ro {
+    // A point on a moved edge: `t` along the radial direction `a`, moved
+    // `off` pixels towards increasing angle.
+    let on_edge = |a: f32, t: f32, off: f32| {
+        let (s, k) = a.sin_cos();
+        Point::new(c.x + t * k - off * s, c.y + t * s + off * k)
+    };
+    let corner = if corner.is_finite() { corner.max(0.0) } else { 0.0 };
+    let room_out = outer * s_lim - p;
+    if room_out <= 0.0 {
         return None;
     }
-    let d_out = (e / ro).asin();
-    let (o0, o1) = (a0 + d_out, a1 - d_out);
-    if o1 <= o0 {
-        return None;
-    }
+    let rc = corner.min((outer - inner) / 2.0).min(0.999 * room_out / (1.0 + s_lim));
     let mut path = Path::new();
-    path.move_to(at(ro, o0));
-    arc(&mut path, c, ro, o0, o1);
-    let ri = if inner > 0.0 { inner + rc } else { 0.0 };
-    let inner_arc = (ri > e).then(|| {
-        let d_in = (e / ri).asin();
-        (a1 - d_in, a0 + d_in)
-    });
-    match inner_arc {
-        Some((i1, i0)) if i1 > i0 && ri < ro => {
-            path.line_to(at(ri, i1));
-            arc(&mut path, c, ri, i1, i0);
+
+    // Outer start corner, outer arc, outer end corner.
+    let ro = outer - rc;
+    let d_out = ((p + rc) / ro).min(1.0).asin();
+    let (th0, th1) = (a0 + d_out, a1 - d_out);
+    path.move_to(on_edge(a0, ro * d_out.cos(), p));
+    if rc > 1e-3 {
+        arc(&mut path, at(ro, th0), rc, a0 - FRAC_PI_2, th0);
+    }
+    if path.current_point() != at(outer, th0) {
+        path.line_to(at(outer, th0));
+    }
+    arc(&mut path, c, outer, th0, th1);
+    if rc > 1e-3 {
+        arc(&mut path, at(ro, th1), rc, th1, a1 + FRAC_PI_2);
+    } else {
+        path.line_to(on_edge(a1, ro * d_out.cos(), -p));
+    }
+
+    // Inner arc, or the apex where the moved edges meet.
+    let room_in = inner * s_lim - p;
+    if inner > 0.0 && room_in > 1e-3 {
+        let ri_max = if s_lim < 1.0 {
+            0.999 * room_in / (1.0 - s_lim)
+        } else {
+            f32::INFINITY
+        };
+        let rci = rc.min(ri_max);
+        let ri = inner + rci;
+        let d_in = ((p + rci) / ri).min(1.0).asin();
+        let (ph1, ph0) = (a1 - d_in, a0 + d_in);
+        path.line_to(on_edge(a1, ri * d_in.cos(), -p));
+        if rci > 1e-3 {
+            arc(&mut path, at(ri, ph1), rci, a1 + FRAC_PI_2, ph1 + PI);
         }
-        _ => {
-            let half = sweep / 2.0;
-            if half <= FRAC_PI_2 {
-                // The two moved edges meet at an apex on the bisector
-                // (outside any hole, since the inner arc collapsed).
-                let d = if e > 0.0 { e / half.sin().max(1e-6) } else { 0.0 };
-                if d >= ro {
-                    return None;
-                }
-                path.line_to(at(d, a0 + half));
-            } else {
-                // A reflex corner: the moved edges end where they are
-                // closest to the center, joined by an arc of radius `e`.
-                let (from, to) = (a1 - FRAC_PI_2, a0 + FRAC_PI_2);
-                path.line_to(at(e, from));
-                arc(&mut path, c, e, from, to);
-            }
+        arc(&mut path, c, inner, ph1, ph0);
+        if rci > 1e-3 {
+            arc(&mut path, at(ri, ph0), rci, ph0 + PI, a0 + 3.0 * FRAC_PI_2);
+        }
+    } else if half < FRAC_PI_2 {
+        let sh = half.sin();
+        let apex = p / sh;
+        if apex >= ro {
+            return None;
+        }
+        // Tangent points stay within the edge before the outer corner.
+        let ra = (corner * sh).min(0.5 * (ro - apex) * half.tan());
+        if ra > 1e-3 {
+            let dc = (p + ra) / sh;
+            let ca = at(dc, a0 + half);
+            let t = dc * half.cos();
+            path.line_to(on_edge(a1, t, -p));
+            arc(&mut path, ca, ra, a1 + FRAC_PI_2, a0 + 3.0 * FRAC_PI_2);
+        } else {
+            path.line_to(at(apex, a0 + half));
+        }
+    } else {
+        // A reflex corner: the moved edges reach the center's circle of
+        // radius `pad` and follow it around the far side.
+        path.line_to(on_edge(a1, 0.0, -p));
+        if p > 1e-3 {
+            arc(&mut path, c, p, a1 - FRAC_PI_2, a0 + FRAC_PI_2);
         }
     }
     path.close();
@@ -598,7 +747,7 @@ mod tests {
     #[test]
     fn percent_format() {
         assert_eq!(percent(0.5), "50%");
-        assert_eq!(percent(0.0123), "1.2%");
+        assert_eq!(percent(0.088), "9%");
         assert_eq!(percent(0.0996), "10%");
     }
 
@@ -611,21 +760,66 @@ mod tests {
         assert!(b.x0.abs() < 1e-4);
     }
 
+    /// Whether every flattened point of `path` lies in the annular sector
+    /// (with `slack` pixels of tolerance).
+    fn inside_sector(path: &Path, c: Point, inner: f32, outer: f32, a0: f32, a1: f32, slack: f32) -> bool {
+        path.flatten(0.05).iter().flat_map(|poly| poly.points.iter()).all(|q| {
+            let (dx, dy) = (q.x - c.x, q.y - c.y);
+            let r = dx.hypot(dy);
+            let mut a = dy.atan2(dx);
+            while a < a0 - 1e-3 {
+                a += TAU;
+            }
+            r <= outer + slack && r >= inner - slack && (r < slack || a <= a1 + 1e-3)
+        })
+    }
+
     #[test]
     fn slice_outline_stays_inside_the_slice() {
         let c = Point::new(100.0, 100.0);
-        let (path, rc) = slice_outline(c, 40.0, 80.0, 0.0, 1.0, 2.0, 4.0).unwrap();
-        assert_eq!(rc, 4.0);
-        let b = path.bounds().unwrap();
-        assert!(b.x1 <= 100.0 + 80.0 - 4.0 + 1e-3);
-        // Too thin to draw, even without rounding.
-        assert!(slice_outline(c, 40.0, 80.0, 0.0, 0.01, 2.0, 4.0).is_none());
-        // A pie slice (no hole) ends in an apex near the center.
-        let (pie, _) = slice_outline(c, 0.0, 80.0, 0.0, FRAC_PI_2, 0.0, 0.0).unwrap();
-        assert!(pie.segments().len() > 3);
-        // A slice of nearly a full turn with a gap is still drawn.
-        assert!(slice_outline(c, 0.0, 80.0, 0.0, TAU - 0.05, 2.0, 3.0).is_some());
+        let path = slice_outline(c, 40.0, 80.0, 0.0, 1.0, 1.0, 3.0).unwrap();
+        assert!(inside_sector(&path, c, 40.0, 80.0, 0.0, 1.0, 0.05));
+        // The rounded rim reaches the outer radius between the corners.
+        let far = path
+            .flatten(0.05)
+            .iter()
+            .flat_map(|p| p.points.iter())
+            .map(|q| (q.x - c.x).hypot(q.y - c.y))
+            .fold(0.0, f32::max);
+        assert!((far - 80.0).abs() < 0.05, "rim at {far}");
+        // Too thin to draw.
+        assert!(slice_outline(c, 40.0, 80.0, 0.0, 0.01, 1.0, 3.0).is_none());
+        // Pie slices of every width, including narrow and reflex ones.
+        for sweep in [0.05, 0.2, 1.0, FRAC_PI_2, 3.0, 4.0, TAU - 0.05] {
+            let path = slice_outline(c, 0.0, 80.0, 0.0, sweep, 1.0, 3.0).unwrap();
+            assert!(inside_sector(&path, c, 0.0, 80.0, 0.0, sweep, 0.05), "sweep {sweep}");
+        }
         assert!(slice_outline(c, 0.0, 80.0, 0.0, f32::NAN, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn narrow_wedges_reach_close_to_the_center() {
+        // The apex of a 6° pie wedge with a 1 px half gap sits at
+        // pad / sin(3°) ≈ 19 px; its rounding moves the tip out by about
+        // the corner radius (a full 3 px rounding would put it near 76 px).
+        let c = Point::new(0.0, 0.0);
+        let half = 3f32.to_radians();
+        let path = slice_outline(c, 0.0, 100.0, -half, half, 1.0, 3.0).unwrap();
+        let tip = path
+            .flatten(0.05)
+            .iter()
+            .flat_map(|p| p.points.iter())
+            .map(|q| q.x.hypot(q.y))
+            .fold(f32::INFINITY, f32::min);
+        assert!(tip < 1.0 / half.sin() + 3.5, "tip at {tip}");
+    }
+
+    #[test]
+    fn inside_label_ink() {
+        let t = Theme::light();
+        assert_eq!(on_color(crate::theme::hex(0x25_7de0), &t), Color::rgb(255, 255, 255));
+        assert_eq!(on_color(crate::theme::hex(0xf4_7230), &t), Color::rgb(255, 255, 255));
+        assert_eq!(on_color(crate::theme::hex(0xf2_a600), &t), crate::theme::hex(0x19_1919));
     }
 
     #[test]

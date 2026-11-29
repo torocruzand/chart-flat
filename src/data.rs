@@ -84,7 +84,7 @@ impl Mark {
 }
 
 /// Inner radius ratio of [`Series::donut`].
-pub const DONUT_INNER_RADIUS: f32 = 0.55;
+pub const DONUT_INNER_RADIUS: f32 = 0.60;
 
 /// One data series: values, the mark that draws them and optional styling.
 ///
@@ -104,6 +104,8 @@ pub struct Series {
     inner_radius: f32,
     pad_angle: Option<f32>,
     corner_radius: Option<f32>,
+    center_title: Option<String>,
+    center_subtitle: Option<String>,
 }
 
 /// A shared icon compared by identity (an `SvgDocument` has no structural
@@ -134,6 +136,8 @@ impl Series {
             inner_radius: 0.0,
             pad_angle: None,
             corner_radius: None,
+            center_title: None,
+            center_subtitle: None,
         }
     }
 
@@ -200,7 +204,7 @@ impl Series {
     }
 
     /// Inner radius of a pie series as a ratio of the outer radius: `0`
-    /// for a pie, about `0.5` for a donut. Clamped to `0..=0.95`; NaN is 0.
+    /// for a pie, [`DONUT_INNER_RADIUS`] for a donut. Clamped to `0..=0.95`; NaN is 0.
     #[must_use]
     pub fn inner_radius(mut self, ratio: f32) -> Self {
         self.inner_radius = crate::num::clamp_f32(ratio, 0.0, 0.95);
@@ -209,7 +213,7 @@ impl Series {
 
     /// Gap between pie slices, as an angle in degrees measured at the
     /// outer radius (the gap keeps that width all the way in). Defaults to
-    /// [`Theme::slice_pad_angle`](crate::Theme::slice_pad_angle).
+    /// a straight [`Theme::slice_gap`](crate::Theme::slice_gap) of 2 px.
     #[must_use]
     pub fn pad_angle(mut self, degrees: f32) -> Self {
         self.pad_angle = Some(degrees);
@@ -221,6 +225,28 @@ impl Series {
     #[must_use]
     pub fn corner_radius(mut self, px: f32) -> Self {
         self.corner_radius = Some(px);
+        self
+    }
+
+    /// A callout drawn in the hole of a donut: `title` in the theme's
+    /// center title size (24 px, weight 600, primary ink) and an optional
+    /// `subtitle` below it (12 px, secondary ink); pass `""` for none. Left
+    /// out when it does not fit the hole.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(320, 240)
+    ///     .categories(["Build", "Test", "Docs"])
+    ///     .series(Series::donut("hours", vec![38.0, 24.0, 6.0]).center_text("68", "hours"));
+    /// assert!(chart.layout()?.labels.iter().any(|l| l.text == "68"));
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn center_text(mut self, title: impl Into<String>, subtitle: impl Into<String>) -> Self {
+        let (t, s) = (title.into(), subtitle.into());
+        self.center_title = (!t.is_empty()).then_some(t);
+        self.center_subtitle = (!s.is_empty()).then_some(s);
         self
     }
 
@@ -312,6 +338,12 @@ impl Series {
     #[must_use]
     pub fn corner_radius_override(&self) -> Option<f32> {
         self.corner_radius
+    }
+
+    /// The donut center title and subtitle (see [`center_text`](Self::center_text)).
+    #[must_use]
+    pub fn center_labels(&self) -> (Option<&str>, Option<&str>) {
+        (self.center_title.as_deref(), self.center_subtitle.as_deref())
     }
 }
 

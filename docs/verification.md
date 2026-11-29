@@ -10,7 +10,7 @@ heavier tool runs in CI or in a standalone, unpublished crate.
 | Unit tests (`src/**`) | numeric helpers, nice numbers, tick generators, time formatting, LTTB, easing curves, hit index, rotation solver, SVG serializer pieces | every PR (`ci.yml`), debug and release |
 | `tests/sanitization.rs` | hostile data through the whole pipeline (see below) | every PR, debug and release |
 | `tests/api.rs` | scene emission, PNG / RGBA8 / SVG outputs, frame reuse, hit testing, stacking, animation, text through a mock outliner, icons, limits, cancellation, gaps, bubbles, pie geometry and labels, sparklines | every PR, debug and release |
-| `tests/golden.rs` | golden PNGs of every chart type in both themes, text drawn with the pixel font | every PR, debug and release (not under Miri) |
+| `tests/golden.rs` | golden PNGs of every chart type in both themes, text drawn with the vector font | every PR, debug and release (not under Miri) |
 | Examples | `examples/*.rs` build with `--all-targets` | every PR |
 | Doctests | examples in the API docs | every PR |
 | rustdoc with `-D warnings` | broken links, missing docs | every PR |
@@ -39,25 +39,39 @@ current output:
 * Gaps: leading, trailing, consecutive and single interior `NaN` values
   give the expected runs, in sanitization and in the layout's segments.
 * Pie: slice angles add up to a full turn starting at 12 o'clock, every
-  angle is proportional to its value, outside labels keep one line height
-  between neighbours, and a hit test at a slice's label anchor returns
-  that slice.
-* Bubbles: radii follow the square-root rule, and a hit just inside a
-  large bubble's edge hits while the bounding-box corner does not.
+  angle is proportional to its value, every slice of at least 2% is named
+  outside (so no legend is shown), outside labels keep 16 px between
+  neighbours, and a hit test at a slice's label anchor returns that slice.
+* Slice outlines: every flattened point of pie and donut slices of many
+  widths (6° to nearly a full turn) lies inside its sector, the rim
+  reaches the outer radius, and a 6° wedge's tip stays within a corner
+  radius of the gap's apex (`src/polar.rs`).
+* Bars: grouped bars are at most 24 px wide; stacked segments are 2 px
+  apart and only the outer one is rounded.
+* X labels: eight long category labels rotate 45° and stay apart; 48
+  dense labels stay horizontal at a stride from `THIN_STEPS`, at least
+  8 px apart.
+* Bubbles: radii follow `r_max · √(size / size_max)` clamped to the theme
+  range, bubbles are ordered largest first, and a hit just inside a large
+  bubble's edge hits while the bounding-box corner does not.
 
 ## Golden pixel tests
 
-`tests/golden.rs` renders a fixed set of charts (line and area with
-gaps, grouped and stacked bars, scatter with bubbles, pie, donut, line in
-the dark theme, three sparklines) and compares each with
-`tests/golden/<name>.png`. Text is drawn with the pixel font in
-`tests/support/pixel_font.rs`, which needs no font files and gives the
+`tests/golden.rs` renders a fixed set of charts, mostly the design
+manual's own examples (line and area, line and area with gaps, grouped and
+stacked bars, scatter with bubbles, a bubble chart, pie, donut with a
+center callout, rotated and thinned x labels, three sparklines; line,
+bars, bubbles and donut in both themes) and compares each with
+`tests/golden/<name>.png`. Text is drawn with the monoline vector font in
+`tests/support/vector_font.rs`, which needs no font files and gives the
 same outlines everywhere.
 
 The comparison tolerates anti-aliasing noise: std's `sin` and `cos` may
 differ in the last bit between platforms, which can move an edge pixel's
 coverage. A pixel counts as different when a channel differs by more
-than 24; the test fails when more than 500 per million pixels differ.
+than 16 (gridlines differ from the surface by 23 or more, so a missing or
+moved gridline is caught); the test fails when more than 500 per million
+pixels differ.
 
 The images guard against unintended changes. Regenerate them only for an
 intended change you have looked at, and call it out in the PR:
