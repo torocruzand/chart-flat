@@ -128,7 +128,9 @@ pub struct Theme {
     pub highlight_min: Color,
     /// Color of the maximum highlight dot.
     pub highlight_max: Color,
-    /// Default easing for state transitions.
+    /// Suggested easing for data-update transitions
+    /// (`docs/DESIGN_SYSTEM.md`, "Motion"). chart-flat does not apply it by
+    /// itself: pass it to [`AnimationState::new`](crate::AnimationState::new).
     pub easing: Easing,
 }
 

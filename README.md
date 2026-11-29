@@ -34,7 +34,7 @@ type table for what is implemented.
 | Draws line and area (split at gaps), bar (grouped and stacked), scatter, bubble, pie / donut and sparklines | Fetch data, read files or use the network |
 | Emits a `VectorScene` for CPU, GPU and SVG output | Depend on a GPU API: the host renders the scene |
 | Exports PNG (`Pixmap::encode_png`) and SVG strings | Draw labels when no font is provided (they are still laid out) |
-| Interpolates `ChartState` snapshots with cubic or spring easing | Run timers: the host calls `AnimationState::advance` per frame |
+| Animates every chart type: rise, left-to-right reveal, marker growth, pie sweep, and morphs between datasets of different lengths | Run timers: the host calls `AnimationState::advance` per frame |
 | Hit-tests marks for hover and selection | Use threads, so it runs unchanged on wasm32 |
 | Embeds `SvgDocument` icons in legends, markers and annotations | Accept unbounded input: every loop has a limit |
 
@@ -83,18 +83,41 @@ Labels are drawn when the chart has a text shaper:
 trait svg-flat uses for `<text>` (see svg-flat's integration guide for
 cosmic-text and rustybuzz examples).
 
-Animation:
+Animation: the host advances an `AnimationState` once per frame and draws
+its snapshot; the scales stay those of the target data, and a frame reuses
+the scene and the chart's cached sanitized data.
 
 ```rust
 use chart_flat::{AnimationState, Easing};
 
+// Entry: values rise from the baseline, markers grow from radius 0, pies
+// sweep open from 12 o'clock; `with_reveal(0.0)` also draws lines and
+// areas from left to right.
 let target = chart.state()?;
-let mut anim = AnimationState::new(target.with_baseline(0.0), target, 0.4, Easing::SPRING);
+let from = chart.entry_state()?.with_reveal(0.0);
+let mut anim = AnimationState::new(from, target, 0.5, Easing::QuartOut);
 while anim.advance(1.0 / 120.0) {
     chart.render_state_into(anim.state(), &mut scene)?;
     // hand `scene` to the renderer
 }
+
+// Data update: morph from the previous chart, even when series change
+// length (lines are resampled along x, new bars and markers grow in, pie
+// weights re-balance as a full circle).
+let next = chart.clone().series(Series::line("extra", vec![1.0, 2.0]));
+let anim = AnimationState::new(next.transition_from(&chart)?, next.state()?, 0.3, Easing::CubicInOut);
 ```
+
+| Chart | Entry | Update |
+|---|---|---|
+| Line, area | rise from the baseline; left-to-right reveal | points morph, resampled along x |
+| Bars | grow from the baseline, stacks in both directions | values morph; new bars grow |
+| Scatter, bubble | radii grow from 0, rings intact | positions morph; new points grow |
+| Pie, donut | clockwise sweep from 12 o'clock | slice weights morph |
+| Sparkline | as its marks, highlight dots following | as its marks |
+
+Easings: linear, cubic in / out / in-out, quartic out (Chart.js's
+default) and a damped spring.
 
 ## Chart types for v0.1
 
@@ -104,7 +127,7 @@ while anim.advance(1.0 / 120.0) {
 | Bar, grouped and stacked, rounded caps | `Series::bar`, `Chart::stacked` | separate positive and negative stacks |
 | Scatter (circles or SVG icon markers) | `Series::scatter` | |
 | Bubble (size channel) | `Series::bubble(name, ys, sizes)` | area proportional to size, radius bounded by the theme |
-| Pie and donut | `Series::pie`, `Series::donut` | inner radius, pad angle, rounded corners, labels inside or outside without overlap, sweep animation, polar hit testing |
+| Pie and donut | `Series::pie`, `Series::donut` | inner radius, pad angle, rounded corners, labels inside or outside without overlap, sweep and weight-morph animation, polar hit testing |
 | Sparklines | `Chart::sparkline(w, h)` | no chrome; min / max / last highlight dots (`Highlights`) |
 
 More sparkline and pie examples:
@@ -128,7 +151,11 @@ cargo run --example line_area
 cargo run --example bars
 cargo run --example donut
 cargo run --release --example animated_transition
+cargo run --release --example animation_showcase
 ```
+
+The two animation examples also write frame strips (progress 0, 0.25,
+0.5, 0.75 and 1 side by side) for visual inspection.
 
 They draw text with `tests/support/vector_font.rs`, a small monoline
 sans-serif `GlyphOutliner` (stroked Bézier centerlines, no font files)
@@ -143,7 +170,9 @@ documented in [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md).
 most 4,096 points per line, area or scatter series (LTTB keeps the visual
 extremes), and caps series (64), categories (10,000), ticks (64), label
 length (200 characters), annotations (256), scene commands (100,000) and
-SVG output (64 MiB). Lower them for constrained hosts. See
+SVG output (64 MiB), and refuses canvases larger than svg-flat's
+`raster::MAX_PIXELS` (8192 × 8192 pixels; `max_canvas_pixels` lowers it).
+Lower them for constrained hosts. See
 [SECURITY.md](SECURITY.md) for the threat model.
 
 ## License

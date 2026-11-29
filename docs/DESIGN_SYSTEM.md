@@ -174,14 +174,21 @@ data, expanded to nice tick steps.
 
 | Use | Easing | Duration |
 |---|---|---|
-| Data update | cubic in-out (theme default) | 250–400 ms |
-| Entry (from baseline) | cubic out, or `Easing::SPRING` | 400–600 ms |
-| Hover highlight | cubic out | 120–150 ms |
+| Data update (`Chart::transition_from`) | cubic in-out (`Theme::easing`) | 250–400 ms |
+| Entry (`Chart::entry_state`, `with_reveal`) | quartic out, cubic out, or `Easing::SPRING` | 400–600 ms |
+| Hover highlight (drawn by the host) | cubic out | 120–150 ms |
+
+`Theme::easing` is a suggestion the host passes to `AnimationState::new`;
+chart-flat does not apply it by itself.
 
 `Easing::SPRING` is 1.2 oscillations over the duration with a damping
 ratio of 0.55: one small overshoot, settled by the end. Axes do not
 animate: transitions keep the scales of the target data, so only marks
-move. A pie grows from zero by sweeping open from 12 o'clock. Hosts that
+move. A pie grows from zero by sweeping open from 12 o'clock, and its
+size and position never change during a transition. Lines and areas can
+draw themselves from left to right, with highlight dots following;
+scatter points and bubbles grow from radius 0 with their 2 px ring at full
+width. Hosts that
 respect a reduced-motion preference should pass a duration of zero, which
 jumps to the target.
 
@@ -189,5 +196,6 @@ jumps to the target.
 
 * Hit radius: 8 px around points; bars, bubbles and pie slices hit
   anywhere inside their exact shape, plus the radius.
-* Ties go to the lowest series index, then the lowest point index, so
-  hover results never flicker between equal candidates.
+* Ties go to the smaller bubble (the one drawn on top), then the lowest
+  series index, then the lowest point index, so hover results never
+  flicker between equal candidates.

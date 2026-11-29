@@ -138,5 +138,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A stacked segment of zero height (a bar growing from 0, or a value
   morphing through 0) no longer takes the rounded cap from the visible
   segment below it.
+- `Theme::easing` is documented as a suggestion the host passes to
+  `AnimationState::new`; it was described as the default easing, but
+  chart-flat never applied it.
+- Documentation brought in line with the code: the scene stage (exact
+  slice outlines, per-bubble surface rings, batched scatter rings, glyph
+  runs instead of text documents), animation capabilities, hit-test ties,
+  y label thinning, Miri scope and the new test suites.
 - Governance and design documents, and CI (fmt, clippy, tests in debug and
   release, docs, wasm32, Miri, AddressSanitizer).

@@ -32,6 +32,12 @@
 //! stacked bars, scatter, bubble, pie and donut ([`Series::pie`],
 //! [`Series::donut`]), and chrome-free sparklines ([`Chart::sparkline`]).
 //!
+//! Every chart type animates (see [`anim`]): entries from
+//! [`Chart::entry_state`] (rise, marker growth, pie sweep, plus a
+//! left-to-right reveal with [`ChartState::with_reveal`]) and data updates
+//! from [`Chart::transition_from`], drawn per frame with
+//! [`Chart::render_state_into`].
+//!
 //! ## Guarantees
 //!
 //! * `#![forbid(unsafe_code)]`, and one dependency: `svg-flat`.
@@ -532,7 +538,7 @@ impl Chart {
     }
 
     /// Sets a cooperative cancellation flag, polled during sanitization,
-    /// layout and emission.
+    /// layout, emission and rasterization.
     #[must_use]
     pub fn cancel_flag(mut self, flag: Arc<AtomicBool>) -> Self {
         self.cancel = Some(flag);

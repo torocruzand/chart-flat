@@ -212,15 +212,17 @@ impl Series {
     }
 
     /// Gap between pie slices, as an angle in degrees measured at the
-    /// outer radius (the gap keeps that width all the way in). Defaults to
-    /// a straight [`Theme::slice_gap`](crate::Theme::slice_gap) of 2 px.
+    /// outer radius (the gap keeps that width all the way in), clamped to
+    /// `0..=30`; a non-finite angle means no gap. Defaults to a straight
+    /// [`Theme::slice_gap`](crate::Theme::slice_gap) of 2 px.
     #[must_use]
     pub fn pad_angle(mut self, degrees: f32) -> Self {
         self.pad_angle = Some(degrees);
         self
     }
 
-    /// Corner radius of pie slices in pixels. Defaults to
+    /// Corner radius of pie slices in pixels (negative or non-finite means
+    /// none; reduced per slice to what fits). Defaults to
     /// [`Theme::slice_corner_radius`](crate::Theme::slice_corner_radius).
     #[must_use]
     pub fn corner_radius(mut self, px: f32) -> Self {

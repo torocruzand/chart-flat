@@ -10,12 +10,15 @@ heavier tool runs in CI or in a standalone, unpublished crate.
 | Unit tests (`src/**`) | numeric helpers, nice numbers, tick generators, time formatting, LTTB, easing curves, hit index, rotation solver, SVG serializer pieces | every PR (`ci.yml`), debug and release |
 | `tests/sanitization.rs` | hostile data through the whole pipeline (see below) | every PR, debug and release |
 | `tests/api.rs` | scene emission, PNG / RGBA8 / SVG outputs, frame reuse, hit testing, stacking, animation, text through a mock outliner, icons, limits, cancellation, gaps, bubbles, pie geometry and labels, sparklines | every PR, debug and release |
-| `tests/golden.rs` | golden PNGs of every chart type in both themes, text drawn with the vector font | every PR, debug and release (not under Miri) |
+| `tests/animation.rs` | every chart type's entry and update transitions at many progress values, against geometry derived from the target layout; buffer reuse; hostile timing and states | every PR, debug and release |
+| `tests/parity.rs` | Chart.js behavioral parity on known-convention datasets per chart type, axes and hit testing | every PR, debug and release |
+| `tests/destructive.rs` | every builder and output attacked with hostile numbers, canvases, limits, strings, sizes and timings; every scene finite and inside the coordinate limit | every PR, debug and release |
+| `tests/golden.rs` | golden PNGs of every chart type in both themes, and animation keyframes, text drawn with the vector font | every PR, debug and release (not under Miri) |
 | Examples | `examples/*.rs` build with `--all-targets` | every PR |
 | Doctests | examples in the API docs | every PR |
 | rustdoc with `-D warnings` | broken links, missing docs | every PR |
 | wasm32 build | `wasm32-unknown-unknown`, no threads or OS calls | every PR |
-| Miri | undefined behaviour, leaks and data races in the interpreter, over the unit tests and `tests/api.rs` | every push to `main` |
+| Miri | undefined behaviour, leaks and data races in the interpreter, over the unit tests, `tests/api.rs` and `tests/animation.rs` | every push to `main` |
 | AddressSanitizer | the full test suite with std rebuilt instrumented | every push to `main` |
 
 ## Analytic geometry and layout tests
@@ -55,14 +58,25 @@ current output:
   range, bubbles are ordered largest first, and a hit just inside a large
   bubble's edge hits while the bounding-box corner does not.
 
+* Animation (`tests/animation.rs`): a rising line sits at
+  `base + (target − base) · t`; a revealed line keeps every point left of
+  the cut and ends on the crossing segment at the cut; bubble radii are
+  `target · t` with each ring exactly 2 px wider; stacked bars keep their
+  direction and only the outer segment is rounded at every `t`; a donut's
+  swept angle is `t · 2π` from 12 o'clock; a pie morph stays a full turn;
+  the pie's center, radius and legend never change during a transition.
+
 ## Golden pixel tests
 
 `tests/golden.rs` renders a fixed set of charts, mostly the design
 manual's own examples (line and area, line and area with gaps, grouped and
 stacked bars, scatter with bubbles, a bubble chart, pie, donut with a
 center callout, rotated and thinned x labels, three sparklines; line,
-bars, bubbles and donut in both themes) and compares each with
-`tests/golden/<name>.png`. Text is drawn with the monoline vector font in
+bars, bubbles and donut in both themes; keyframes at progress 0, 0.25,
+0.5, 0.75 and 1 of the line and area entry, stacked bars growing, bubbles
+growing and the donut sweep, whose last frame must equal the static
+chart) and compares each with
+`tests/golden/<name>.png` (keyframes under `tests/golden/keyframes/`). Text is drawn with the monoline vector font in
 `tests/support/vector_font.rs`, which needs no font files and gives the
 same outlines everywhere.
 
@@ -99,20 +113,28 @@ SVG, and asserts that every emitted coordinate is finite:
 * labels with markup, quotes, control characters, U+FFFF and 10,000
   characters.
 
+`tests/destructive.rs` extends this to every public builder and output:
+subnormals and `f64::MIN`, 100,000 × 100,000 canvases (a clean
+`InvalidSize`), zero and `usize::MAX` limits, a million points per mark,
+50,000-character labels, hostile states, themes and series options, and
+animation `dt` of −1, NaN and 1e9.
+
 Add a case here for every new loop, allocation or input.
 
 ## Miri
 
 ```sh
 rustup toolchain install nightly --component miri
-cargo +nightly miri test --lib --test api
+cargo +nightly miri test --lib --test api --test animation
 ```
 
 chart-flat has no `unsafe`, but Miri also checks svg-flat's code paths as
 chart-flat drives them. The one-million-point test (in
 `tests/sanitization.rs`) and the three full-canvas raster tests in
-`tests/api.rs` and every golden test (`#[cfg_attr(miri, ignore)]`) are left out: rasterizing a
-whole canvas takes tens of minutes in the interpreter.
+`tests/api.rs`, the frame-heavy tests in `tests/animation.rs` and every
+golden test (`#[cfg_attr(miri, ignore)]`) are left out: rasterizing a
+whole canvas, or laying out dozens of frames, takes tens of minutes in
+the interpreter.
 
 ## wasm32
 

@@ -39,7 +39,7 @@ there (or here, and we will forward them).
 | Tick explosion (tiny span at huge magnitude) | `max_ticks`, and tick loops stop when the step no longer advances |
 | Hostile labels (markup, control characters, long strings) | XML-escaped, invalid characters replaced, truncated to `max_label_chars` |
 | Hostile themes (`NaN` sizes, empty palette) | `Theme::sanitized` replaces invalid values before layout |
-| Hostile animation input (`NaN` dt, values, opacities) | Ignored or replaced by target values; easing output clamped |
+| Hostile animation input (`NaN`, negative or huge dt; non-finite values, x values, marker scales, opacities or reveal; wrongly sized states) | Ignored or replaced by target or data values; easing output, marker scales and reveal clamped |
 | Hit-test blow-up | Grid capped at 64 × 64 cells and `MAX_ENTRIES` entries, linear fallback bounded by drawn marks |
 | Scene amplification (icons, many marks) | Host scene's `max_scene_commands`, `max_scene_commands` for scenes chart-flat creates, `MAX_ICON_MARKERS` |
 | Unbounded SVG output | `max_svg_bytes` |
@@ -51,7 +51,8 @@ there (or here, and we will forward them).
 - Lower `ChartLimits` to match your data (dashboards rarely need more than
   a few hundred thousand points per series).
 - Choose the canvas size yourself; do not take it from untrusted input
-  unchecked (sizes above svg-flat's `MAX_PIXELS` are rejected).
+  unchecked (sizes above `ChartLimits::max_canvas_pixels`, at most
+  svg-flat's `MAX_PIXELS`, are rejected; lower it for your host).
 - Render on a worker thread and set the cancel flag from a timer to bound
   wall-clock time.
 - `GlyphOutliner` implementations and icon documents are trusted host
