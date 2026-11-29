@@ -71,20 +71,32 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 
 - **Conventional Commits** (`feat:`, `fix:`, `docs:`, `test:`, `perf:`,
   `refactor:`, `ci:`, `chore:`), imperative subject, body explaining why.
-- **Issue first.** Every bug fix and every feature starts with a GitHub
-  issue on `torocruzand/chart-flat`. No issue, no code change.
-- **One branch per issue**, named `issue-<N>` after the issue number and
-  cut from an up-to-date `main`. One concern per branch.
-- **Every change lands through a pull request** whose description says
-  `Closes #<N>`. Never commit directly to `main`; `main` moves only by
-  merging a reviewed pull request, and only a maintainer merges.
+- **The workflow depends on the repository's visibility.** Check it with
+  `gh repo view torocruzand/chart-flat --json visibility` when unsure.
+  - **While the repository is private:** work directly on `main` in
+    clean, atomic Conventional Commits. Before every commit, run the local
+    verification suite: `cargo fmt --all -- --check`,
+    `cargo clippy --all-targets -- -D warnings`,
+    `cargo test --all-targets`,
+    `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` and
+    `cargo build --target wasm32-unknown-unknown` (the full
+    [Definition of done](#definition-of-done) still applies). GitHub
+    issues, `issue-<N>` branches and pull requests are not required.
+  - **Once the repository is public:** one issue, one branch, one pull
+    request, strictly. Every bug fix and feature starts with a GitHub
+    issue on `torocruzand/chart-flat`; the work happens on an `issue-<N>`
+    branch cut from an up-to-date `main`; it lands through a pull request
+    whose description says `Closes #<N>`. Never commit directly to
+    `main`; `main` moves only by merging a reviewed pull request, and
+    only a maintainer merges.
 - **No crates.io release yet.** Do not bump the version, cut a release
   section in `CHANGELOG.md`, tag or publish until svg-flat has been
   field-tested under chart-flat and a maintainer decides to release.
   Changelog entries go under **Unreleased**.
 - Never push, tag, publish to crates.io or change GitHub settings unless a
-  maintainer explicitly asks in the current conversation. Pushing an
-  `issue-<N>` branch and opening its pull request still needs that request.
+  maintainer explicitly asks in the current conversation. That holds in
+  both phases: pushing `main` while private, or an `issue-<N>` branch and
+  its pull request once public, still needs that request.
 
 ## Repository map
 
@@ -177,8 +189,10 @@ Also:
 
 - Do not push, tag, publish or edit GitHub settings without a maintainer's
   explicit request in the current conversation.
-- Do not commit to `main`, or start code changes without an issue and its
-  `issue-<N>` branch.
+- Do not commit to `main` while private without the local verification
+  suite passing. Once the repository is public, do not commit to `main`
+  at all, or start code changes without an issue and its `issue-<N>`
+  branch.
 - Do not release to crates.io (version bump, release changelog section,
   tag or `cargo publish`) until a maintainer says svg-flat is field-tested.
 - Do not weaken, delete or "fix" tests to make them pass.

@@ -13,9 +13,11 @@ before making any change. In short:
   `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`
   (debug and `--release`), `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`,
   `cargo build --target wasm32-unknown-unknown`.
-- Conventional Commits. Every bug or feature needs a GitHub issue first,
-  an `issue-<N>` branch and a pull request with `Closes #<N>`. Never
-  commit directly to `main`.
+- Conventional Commits. While the repository is private: atomic commits
+  directly on `main`, each after the local verification suite passes; no
+  issue, branch or pull request needed. Once it is public: a GitHub issue
+  first, an `issue-<N>` branch and a pull request with `Closes #<N>`,
+  never a direct commit to `main`.
 - No crates.io release (version bump, release changelog section, tag,
   publish) until svg-flat is field-tested and a maintainer decides.
 - Never push, tag or publish unless a maintainer asks.
