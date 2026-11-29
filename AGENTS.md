@@ -71,9 +71,20 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 
 - **Conventional Commits** (`feat:`, `fix:`, `docs:`, `test:`, `perf:`,
   `refactor:`, `ci:`, `chore:`), imperative subject, body explaining why.
-- **One issue per branch**, one concern per pull request.
+- **Issue first.** Every bug fix and every feature starts with a GitHub
+  issue on `torocruzand/chart-flat`. No issue, no code change.
+- **One branch per issue**, named `issue-<N>` after the issue number and
+  cut from an up-to-date `main`. One concern per branch.
+- **Every change lands through a pull request** whose description says
+  `Closes #<N>`. Never commit directly to `main`; `main` moves only by
+  merging a reviewed pull request, and only a maintainer merges.
+- **No crates.io release yet.** Do not bump the version, cut a release
+  section in `CHANGELOG.md`, tag or publish until svg-flat has been
+  field-tested under chart-flat and a maintainer decides to release.
+  Changelog entries go under **Unreleased**.
 - Never push, tag, publish to crates.io or change GitHub settings unless a
-  maintainer explicitly asks in the current conversation.
+  maintainer explicitly asks in the current conversation. Pushing an
+  `issue-<N>` branch and opening its pull request still needs that request.
 
 ## Repository map
 
@@ -166,6 +177,10 @@ Also:
 
 - Do not push, tag, publish or edit GitHub settings without a maintainer's
   explicit request in the current conversation.
+- Do not commit to `main`, or start code changes without an issue and its
+  `issue-<N>` branch.
+- Do not release to crates.io (version bump, release changelog section,
+  tag or `cargo publish`) until a maintainer says svg-flat is field-tested.
 - Do not weaken, delete or "fix" tests to make them pass.
 - Do not raise default limits to make a hostile test pass.
 - Do not add telemetry, network access, file-system access, threads or
