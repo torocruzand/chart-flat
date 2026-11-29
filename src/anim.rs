@@ -237,8 +237,8 @@ pub struct ChartState {
     /// means the chart's own. Pies keep their own.
     pub plot: Option<Rect>,
     /// Hovered marks and their emphasis (at most [`MAX_HOVER_MARKS`]): a
-    /// point grows and gets a halo, a bar lightens, a slice pops out, and
-    /// the crosshair follows. [`Chart::state`](crate::Chart::state) fills
+    /// point grows and gets a halo, a bar lightens, a slice grows outward,
+    /// and the crosshair follows. [`Chart::state`](crate::Chart::state) fills
     /// it from [`Chart::hover_at`](crate::Chart::hover_at) at emphasis 1,
     /// so retargeting an animation to a new pointer fades the old mark out
     /// and the new one in.

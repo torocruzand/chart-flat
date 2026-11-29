@@ -9,11 +9,16 @@
 //! Invariants:
 //!
 //! * **The card never leaves the canvas.** Candidate places around the
-//!   hovered mark (right or left of it, above or below, then centered) are
-//!   clamped [`EDGE_MARGIN`] inside the canvas; the first that covers
-//!   neither the mark, the title and legend rows, a donut's center callout
-//!   nor a slice's outside label wins, else the one covering the least
-//!   (the mark weighs most, then the callout, the header, slice labels). When the canvas is too
+//!   hovered mark (on a pie or donut first just outside the ring on the
+//!   slice's side; then right or left of it, above or below, then
+//!   centered) are clamped [`EDGE_MARGIN`] inside the canvas; the first
+//!   that covers none of the mark, the ring, a donut's center callout, the
+//!   crosshair, the title and legend rows, direct value labels, slice
+//!   labels and tick labels wins, else the one covering the least
+//!   (weighted in that order).
+//! * **Frames follow the hover.** During an animation frame the card
+//!   belongs to the most strongly hovered mark of the frame's
+//!   [`ChartState::hover`](crate::ChartState::hover) and fades with it. When the canvas is too
 //!   small, the padding shrinks (down to [`MIN_PADDING`]), rows that do not
 //!   fit are dropped (the hovered one is kept), text is shortened with an
 //!   ellipsis, and when even that cannot fit, no card is drawn.
@@ -79,16 +84,65 @@ pub struct Tooltip {
     pub card: Rect,
     /// One series color swatch per row: its box and color.
     pub swatches: Vec<(Rect, Color)>,
-    /// The title (when there is one), then one label per row.
+    /// The title (when there is one), then one label per row (their
+    /// colors already carry [`opacity`](Self::opacity)).
     pub labels: Vec<PlacedLabel>,
+    /// Opacity of the whole card: 1, or the hover emphasis of the mark it
+    /// follows during an animation frame.
+    pub opacity: f32,
 }
 
 /// The card for the marks under `at` in `layout`, or `None` when nothing
 /// is hit or the card cannot fit the canvas.
-#[expect(clippy::too_many_lines, reason = "measure, fit and place in one pass")]
 pub(crate) fn tooltip(chart: &Chart, layout: &ChartLayout, at: (f32, f32)) -> Option<Tooltip> {
-    let mut targets = crate::hover::targets(chart, layout, at);
-    let hit = *targets.first()?;
+    let hit = layout.hit_test(at.0, at.1)?;
+    card(chart, layout, hit, 1.0)
+}
+
+/// The card for an animation frame: it follows the frame's most strongly
+/// hovered mark ([`ChartState::hover`](crate::ChartState::hover)) and fades
+/// with its emphasis, so a hover moving between marks moves the card with
+/// it instead of showing the destination from the first frame. Without
+/// hover entries it is the pointer's card.
+pub(crate) fn frame_tooltip(
+    chart: &Chart,
+    layout: &ChartLayout,
+    at: (f32, f32),
+    hover: &[crate::anim::Hover],
+) -> Option<Tooltip> {
+    let strongest = hover
+        .iter()
+        .take(crate::anim::MAX_HOVER_MARKS)
+        .map(|h| (h, crate::hover::amount(std::slice::from_ref(h), h.series, h.index)))
+        .filter(|(_, a)| *a > 0.0)
+        .fold(None, |best: Option<(&crate::anim::Hover, f32)>, (h, a)| match best {
+            Some((_, b)) if b >= a => best,
+            _ => Some((h, a)),
+        });
+    let Some((h, amount)) = strongest else {
+        return tooltip(chart, layout, at);
+    };
+    let item = layout
+        .hit
+        .items()
+        .find(|i| (i.series, i.index) == (h.series, h.index))?;
+    let hit = HitResult {
+        series: item.series,
+        index: item.index,
+        x: item.x,
+        y: item.y,
+        anchor: item.anchor,
+        distance: 0.0,
+    };
+    card(chart, layout, hit, amount)
+}
+
+/// The card for the hovered mark `hit` (and, in index mode, its x
+/// neighbours), at `opacity`.
+#[expect(clippy::too_many_lines, reason = "measure, fit and place in one pass")]
+fn card(chart: &Chart, layout: &ChartLayout, hit: HitResult, opacity: f32) -> Option<Tooltip> {
+    let opacity = crate::num::clamp_f32(opacity, 0.0, 1.0);
+    let mut targets = crate::hover::targets_around(chart, layout, hit);
     // Rows in series order (the hovered row too), as Chart.js lists them.
     targets.sort_by_key(|t| (t.series, t.index));
     let title = title_of(chart, layout, &hit);
@@ -155,7 +209,7 @@ pub(crate) fn tooltip(chart: &Chart, layout: &ChartLayout, at: (f32, f32)) -> Op
         return None;
     }
 
-    let (x0, y0) = place(layout, hit.anchor, w, h, style.offset);
+    let (x0, y0) = place(chart, layout, &hit, w, h, style.offset, opacity);
     let card = Rect::from_xywh(x0, y0, w, h);
     let (tx, mut top) = (x0 + ix, y0 + iy);
     let mut labels = Vec::with_capacity(fitted.len() + 1);
@@ -170,7 +224,7 @@ pub(crate) fn tooltip(chart: &Chart, layout: &ChartLayout, at: (f32, f32)) -> Op
             tw,
             Anchor::Start,
             0.0,
-            style.title,
+            style.title.with_opacity(opacity),
         ));
         top += title_lh + style.line_gap;
     }
@@ -189,11 +243,11 @@ pub(crate) fn tooltip(chart: &Chart, layout: &ChartLayout, at: (f32, f32)) -> Op
             tw,
             Anchor::Start,
             0.0,
-            style.text,
+            style.text.with_opacity(opacity),
         ));
         swatches.push((
             Rect::from_xywh(tx, mid - style.swatch / 2.0, style.swatch, style.swatch),
-            color,
+            color.with_opacity(opacity),
         ));
         shown.push(t);
         top += row_h + style.line_gap;
@@ -204,21 +258,67 @@ pub(crate) fn tooltip(chart: &Chart, layout: &ChartLayout, at: (f32, f32)) -> Op
         card,
         swatches,
         labels,
+        opacity,
     })
 }
 
-/// Places a `w × h` card near `anchor`: the first candidate (right and
-/// above, left and above, right and below, left and below, beside, then
-/// centered above or below) that, clamped inside the canvas, covers none
-/// of the mark, the header (title and legend) and a donut's center
-/// callout; else the candidate covering the least.
-fn place(layout: &ChartLayout, anchor: Point, w: f32, h: f32, gap: f32) -> (f32, f32) {
+/// Something a card should not cover, and how much covering it costs per
+/// pixel.
+enum Obstacle {
+    Rect(Rect, f32),
+    Disc(Point, f32, f32),
+}
+
+impl Obstacle {
+    /// The cost of a card at `card`.
+    fn cost(&self, card: &Rect) -> f32 {
+        match *self {
+            Obstacle::Rect(r, w) => overlap(card, &r) * w,
+            Obstacle::Disc(c, radius, w) => disc_overlap(card, c, radius) * w,
+        }
+    }
+}
+
+/// Places a `w × h` card near the hovered mark: the first candidate that,
+/// clamped inside the canvas, covers none of the obstacles
+/// ([`obstacles`]), else the candidate covering the least. On a pie or
+/// donut the card starts just outside the (popped-out) ring on the slice's
+/// side; elsewhere right and above the mark, then left, below, beside and
+/// centered.
+fn place(chart: &Chart, layout: &ChartLayout, hit: &HitResult, w: f32, h: f32, gap: f32, pop: f32) -> (f32, f32) {
     let (cw, ch) = (layout.width as f32, layout.height as f32);
-    let avoid = avoid_rects(layout, anchor, gap);
+    let avoid = obstacles(chart, layout, hit, gap, pop);
+    let anchor = hit.anchor;
     let (right, left) = (anchor.x + gap, anchor.x - gap - w);
     let (above, below) = (anchor.y - gap - h, anchor.y + gap);
     let (mid_x, mid_y) = (anchor.x - w / 2.0, anchor.y - h / 2.0);
-    let candidates = [
+    let mut candidates = Vec::with_capacity(RING_STEPS + 8);
+    // On a pie: beyond the rim along the slice's middle angle first, then
+    // swinging around the ring 20° at a time either way, so the card stays
+    // outside the ring and off the title wherever there is room.
+    for k in 0..RING_STEPS {
+        let turn = (k.div_ceil(2) as f32) * if k % 2 == 1 { 1.0 } else { -1.0 };
+        let Some((out, dir)) = outside_ring(layout, hit, gap, pop, turn * 20f32.to_radians()) else {
+            break;
+        };
+        // The card's near corner (or edge, near the axes) touches that point.
+        let x = if dir.x.abs() < 0.35 {
+            out.x - w / 2.0
+        } else if dir.x > 0.0 {
+            out.x
+        } else {
+            out.x - w
+        };
+        let y = if dir.y.abs() < 0.35 {
+            out.y - h / 2.0
+        } else if dir.y > 0.0 {
+            out.y
+        } else {
+            out.y - h
+        };
+        candidates.push((x, y));
+    }
+    candidates.extend([
         (right, above),
         (left, above),
         (right, below),
@@ -227,15 +327,14 @@ fn place(layout: &ChartLayout, anchor: Point, w: f32, h: f32, gap: f32) -> (f32,
         (left, mid_y),
         (mid_x, above),
         (mid_x, below),
-    ];
+    ]);
     let mut best: Option<((f32, f32), f32)> = None;
     for (x, y) in candidates {
         // The card fits the room (checked by the caller), so this holds.
         let x = crate::num::clamp_f32(x, EDGE_MARGIN, cw - EDGE_MARGIN - w);
         let y = crate::num::clamp_f32(y, EDGE_MARGIN, ch - EDGE_MARGIN - h);
         let card = Rect::from_xywh(x, y, w, h);
-        // Covering the mark costs the most, then the header and callout.
-        let cost: f32 = avoid.iter().map(|(r, weight)| overlap(&card, r) * weight).sum();
+        let cost: f32 = avoid.iter().map(|o| o.cost(&card)).sum();
         if cost <= 0.0 {
             return (x, y);
         }
@@ -246,11 +345,31 @@ fn place(layout: &ChartLayout, anchor: Point, w: f32, h: f32, gap: f32) -> (f32,
     best.map_or((EDGE_MARGIN, EDGE_MARGIN), |(p, _)| p)
 }
 
-/// What a card should not cover, with weights: the hovered mark's
-/// neighbourhood, the title and legend, a donut's center callout.
-fn avoid_rects(layout: &ChartLayout, anchor: Point, gap: f32) -> Vec<(Rect, f32)> {
+/// Places tried around a pie's ring: the slice's middle angle, then up to
+/// 160° either way in 20° steps.
+const RING_STEPS: usize = 17;
+
+/// For a slice: the point `gap` pixels past the popped-out rim at its
+/// middle angle turned by `turn` radians, and that direction.
+fn outside_ring(layout: &ChartLayout, hit: &HitResult, gap: f32, pop: f32, turn: f32) -> Option<(Point, Point)> {
+    let pie = layout.pie.as_ref()?;
+    let s = pie.slices.iter().find(|s| s.index == hit.index)?;
+    let mid = (s.start + s.end) / 2.0 + turn;
+    let (sin, cos) = mid.sin_cos();
+    let r = pie.outer + pop * layout.theme.hover.slice_offset + gap;
+    Some((
+        Point::new(pie.center.x + r * cos, pie.center.y + r * sin),
+        Point::new(cos, sin),
+    ))
+}
+
+/// What a card should not cover, with weights per covered pixel: the
+/// hovered mark (most), the pie or donut ring, a donut's callout, the
+/// crosshair, the title and legend, direct value labels, slice labels.
+fn obstacles(chart: &Chart, layout: &ChartLayout, hit: &HitResult, gap: f32, pop: f32) -> Vec<Obstacle> {
+    let anchor = hit.anchor;
     let reach = (gap - 1.0).max(1.0);
-    let mut out = vec![(
+    let mut out = vec![Obstacle::Rect(
         Rect::from_xywh(anchor.x - reach, anchor.y - reach, 2.0 * reach, 2.0 * reach),
         100.0,
     )];
@@ -260,32 +379,78 @@ fn avoid_rects(layout: &ChartLayout, anchor: Point, gap: f32) -> Vec<(Rect, f32)
         .take(layout.header_labels)
         .map(|l| l.bounds)
         .chain(layout.legend.iter().map(|e| e.bounds));
-    out.extend(header.map(|r| (r, 1.0)));
+    out.extend(header.map(|r| Obstacle::Rect(r, 1.0)));
+    // Tick labels and other plot labels matter least, but still count.
+    out.extend(
+        layout
+            .labels
+            .iter()
+            .skip(layout.header_labels)
+            .map(|l| Obstacle::Rect(l.bounds, 0.25)),
+    );
+    out.extend(
+        layout
+            .data_labels
+            .iter()
+            .filter_map(|&i| layout.labels.get(i))
+            .map(|l| Obstacle::Rect(l.bounds, 1.0)),
+    );
+    // The crosshair the hovered mark draws.
+    if layout.pie.is_none()
+        && let Some(g) = chart.series.get(hit.series)
+        && crate::hover::crosshair_for(layout, g.mark())
+    {
+        let p = layout.plot;
+        out.push(Obstacle::Rect(
+            Rect::from_xywh(anchor.x - 2.0, p.y0, 4.0, p.height()),
+            3.0,
+        ));
+    }
     if let Some(pie) = &layout.pie {
-        // Slice names are worth keeping in view too, less than the callout.
+        // The ring itself (the hovered slice popped out), then the labels.
+        out.push(Obstacle::Disc(
+            pie.center,
+            pie.outer + pop * layout.theme.hover.slice_offset + 1.0,
+            5.0,
+        ));
         out.extend(
             pie.slices
                 .iter()
                 .filter_map(|s| s.outside_label)
                 .filter_map(|i| layout.labels.get(i))
-                .map(|l| (l.bounds, 0.5)),
+                .map(|l| Obstacle::Rect(l.bounds, 0.5)),
         );
         out.extend(
             pie.center_labels
                 .iter()
                 .flatten()
                 .filter_map(|&i| layout.labels.get(i))
-                .map(|l| (l.bounds, 4.0)),
+                .map(|l| Obstacle::Rect(l.bounds, 4.0)),
         );
-        if pie.inner > 0.0 {
-            let r = pie.inner * std::f32::consts::FRAC_1_SQRT_2;
-            out.push((
-                Rect::from_xywh(pie.center.x - r, pie.center.y - r, 2.0 * r, 2.0 * r),
-                2.0,
-            ));
-        }
     }
     out
+}
+
+/// Approximate area of `card` inside the disc around `c` of `radius` (a
+/// fixed 8 × 8 sample grid), plus a term for how deep the card's point
+/// nearest the center reaches in, so a corner grazing the rim between
+/// samples still counts.
+fn disc_overlap(card: &Rect, c: Point, radius: f32) -> f32 {
+    const N: usize = 8;
+    let near = Point::new(
+        crate::num::clamp_f32(c.x, card.x0, card.x1),
+        crate::num::clamp_f32(c.y, card.y0, card.y1),
+    );
+    let depth = (radius - (near.x - c.x).hypot(near.y - c.y)).max(0.0);
+    let inside = (0..N * N)
+        .filter(|k| {
+            let (i, j) = ((k % N) as f32 + 0.5, (k / N) as f32 + 0.5);
+            let x = card.x0 + card.width() * i / N as f32;
+            let y = card.y0 + card.height() * j / N as f32;
+            (x - c.x).hypot(y - c.y) < radius
+        })
+        .count();
+    card.width() * card.height() * inside as f32 / (N * N) as f32 + depth * depth
 }
 
 /// Area of the intersection of two rectangles.

@@ -62,6 +62,7 @@ pub struct Axis {
     max: Option<f64>,
     grid: Option<bool>,
     include_zero: bool,
+    crosshair: Option<bool>,
 }
 
 impl Default for Axis {
@@ -74,6 +75,7 @@ impl Default for Axis {
             max: None,
             grid: None,
             include_zero: false,
+            crosshair: None,
         }
     }
 }
@@ -151,6 +153,25 @@ impl Axis {
     #[must_use]
     pub fn tick_hint(&self) -> usize {
         self.tick_hint
+    }
+
+    /// Shows or hides the hover crosshair on this axis (only the x axis
+    /// draws one, a vertical line at the hovered x). By default it is shown
+    /// for hovered line and area points only, not for bars, scatter points
+    /// or bubbles; `true` shows it for every hovered mark, `false` never.
+    /// [`Theme::crosshair`](crate::Theme::crosshair) sets its color (`None`
+    /// turns it off everywhere).
+    #[must_use]
+    pub fn crosshair(mut self, on: bool) -> Self {
+        self.crosshair = Some(on);
+        self
+    }
+
+    /// The crosshair setting, `None` for the default (see
+    /// [`crosshair`](Self::crosshair)).
+    #[must_use]
+    pub fn crosshair_setting(&self) -> Option<bool> {
+        self.crosshair
     }
 
     /// The gridline setting, `None` for the axis's default (see

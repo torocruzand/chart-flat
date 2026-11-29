@@ -94,7 +94,8 @@ Inter, with tabular figures for tick labels.
 | Tooltip padding (vertical × horizontal) / corner / border | 8 × 11 / 6 / 1 | `TooltipStyle::padding_y`, `padding_x`, `corner_radius`, `border_width` |
 | Tooltip offset from the mark | 10 | `TooltipStyle::offset` |
 | Hover point growth / halo | 2 (4 → 6 px) / 4 at 22% | `HoverStyle::point_grow`, `halo`, `halo_opacity` |
-| Hover slice pop-out | 4 | `HoverStyle::slice_offset` |
+| Hover slice growth (outer radius) | 4 | `HoverStyle::slice_offset` |
+| Bubble room at each plot edge | largest radius + border + 2 | `layout::BUBBLE_EDGE_GAP` |
 
 ## Layout
 
@@ -136,7 +137,7 @@ are labeled. The y axis has gridlines and the x axis does not, unless
 | Grouped bars | 2 px surface gap between adjacent bars; 20% of each band left around the group; the tallest bar's value at its tip |
 | Stacked bars | positive and negative stacks kept apart on either side of zero; 2 px surface gap between segments; only the outer end of each stack rounded |
 | Scatter | circles of radius 4 (8 px across) with a 2 px surface ring; an icon marker fits a 10 px box with the same ring |
-| Bubble | `r = r_max · √(size / size_max)` clamped to 4..=28 px, so area is proportional to size; 70% fill opacity and a 1.5 px border in the series color (no surface ring), so overlapping bubbles blend and stay readable; drawn largest first, ties by series then point; auto domains are padded and fixed axis ends inset so every bubble stays inside the plot |
+| Bubble | `r = r_max · √(size / size_max)` clamped to 4..=28 px, so area is proportional to size; 70% fill opacity and a 1.5 px border in the series color (no surface ring), so overlapping bubbles blend and stay readable; drawn largest first, ties by series then point; auto domains leave the largest radius, the full border and 2 px on every side, so nothing is clipped; fixed axes are kept exactly (the zero line at the plot's edge) and edge bubbles are drawn whole into the margin, under the tick labels and below the header |
 | Pie / donut | a full circle from 12 o'clock, clockwise in data order; `Series::rotation_deg` and `circumference_deg` give half donuts and gauges (a partial arc is sized by its own bounds); 2 px straight gap between slices (constant width, not an angle); 3 px corner radius; donut inner radius 60% |
 | Gridlines | 1 px, snapped to pixel centers so they render crisp |
 | Axis line | 1 px in the axis tone, at zero when the domain spans it, else along the bottom |
@@ -162,10 +163,14 @@ with light text: the data under the card stays faintly visible.
   charts (Chart.js `mode: 'index'`), and the nearest mark on scatter,
   bubble, pie and mixed charts (`mode: 'nearest'`); `Chart::tooltip_mode`
   forces either.
-* **Placement.** 10 px right of and above the mark first, then left,
-  below, beside and centered; the first place that covers neither the
-  mark, the title and legend rows, a donut's center callout nor a slice's
-  outside label wins, else the one covering least. The card is clamped
+* **Placement.** On a pie or donut, just outside the ring on the hovered
+  slice's side, swinging around the ring in 20° steps when that is taken;
+  elsewhere 10 px right of and above the mark first, then left, below,
+  beside and centered. The first place that covers none of the mark, the
+  ring, a donut's center callout, the crosshair, the title and legend
+  rows, direct value labels (end values, the peak bar's value), slice
+  labels and tick labels wins, else the one covering least. The card is
+  drawn over the crosshair and clamped
   2 px inside the canvas; on small canvases the padding shrinks to 4 px,
   rows that do not fit are dropped (the hovered one stays) and long text
   is shortened with an ellipsis.
@@ -180,8 +185,8 @@ the marks the pointer selects, in the same mode as the tooltip:
 | Line, area, scatter point | grows from 4 to 6 px inside a 4 px halo of its series color at 22% opacity |
 | Bubble | the same halo around its border |
 | Bar | redrawn 8% lighter in OKLCH (`theme::lighten`), hue and chroma kept |
-| Pie / donut slice | moves 4 px out from the center along its middle angle |
-| Crosshair | cartesian charts with a hovered point: 1 px vertical line at its x, the full plot tall, in `Theme::crosshair` (`rgba(25, 25, 25, 0.22)` light, `rgba(239, 239, 239, 0.22)` dark); none for bars |
+| Pie / donut slice | its outer radius grows 4 px, so the gaps to its neighbours keep their even width |
+| Crosshair | a hovered line or area point: 1 px vertical line at its x, the full plot tall, in `Theme::crosshair` (`rgba(25, 25, 25, 0.22)` light, `rgba(239, 239, 239, 0.22)` dark); none for bars, scatter points and bubbles unless `Axis::crosshair(true)` (and `Axis::crosshair(false)` turns it off for lines) |
 
 Every emphasis scales with its `ChartState::hover` amount, so retargeting
 an animation to the new pointer's state fades the old mark out while the
@@ -197,7 +202,7 @@ titles or the legend, and the tooltip is always on top:
 3. area gradient washes;
 4. bars and line strokes (a hovered bar redrawn lighter);
 5. scatter points, then bubbles (3–5 clipped to the plot; bubbles at an
-   axis end the caller fixed are kept inside by insetting the scale);
+   axis end the caller fixed reach past the plot into the margin, whole);
 6. highlight and end dots, annotation markers, tick labels, axis titles,
    direct labels, slice labels and a donut's callout (pies draw their
    slices just before);

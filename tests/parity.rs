@@ -133,6 +133,7 @@ fn mixed_sign_stacks_grow_both_ways_from_zero() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn all_zero_bars_draw_nothing_but_axes() {
     let chart = Chart::new(300, 200)
         .categories(["a", "b", "c"])
@@ -172,6 +173,7 @@ fn one_to_five_hundred_categories() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn tiny_canvas_and_tight_labels() {
     let chart = Chart::new(120, 80)
         .title("Quarterly deploys by region")
@@ -329,6 +331,7 @@ fn single_full_slice_is_a_clean_ring() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn zero_and_negative_pies_are_empty() {
     for values in [vec![0.0, 0.0], vec![-1.0, -2.0], vec![]] {
         let chart = Chart::new(240, 240).series(Series::pie("p", values));
@@ -340,6 +343,7 @@ fn zero_and_negative_pies_are_empty() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn many_tiny_slices_drop_their_labels() {
     // One 90% slice and twenty of 0.5%: the tiny ones are below the 2%
     // label threshold, so only the large slice is named and no labels
@@ -392,6 +396,7 @@ fn inner_radius_extremes() {
 // ------------------------------------------------------ axes, hit tests
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn log_scale_drops_values_it_cannot_show() {
     let chart = Chart::new(300, 200)
         .y_axis(Axis::new().kind(ScaleKind::Log))
@@ -422,6 +427,7 @@ fn reversed_and_custom_axes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn empty_datasets_draw_axes_only() {
     for chart in [
         Chart::new(300, 200),
@@ -486,6 +492,7 @@ fn bubbles_are_translucent_with_a_series_border() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn overlapping_bubbles_blend_and_stay_hittable() {
     // A small orange bubble over a large blue one: the blue shows through
     // the orange, and the pointer still reaches the blue bubble around the
@@ -535,6 +542,7 @@ fn pies_are_full_circles_by_default() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn rotation_and_circumference_like_chart_js() {
     let base = || Series::donut("d", vec![1.0, 1.0, 2.0]);
     let at = |s: Series| Chart::new(320, 240).series(s);
@@ -685,6 +693,7 @@ fn hidden_series_leave_domains_groups_stacks_and_hits() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn hiding_every_series_draws_empty_axes() {
     let chart = Chart::new(360, 240)
         .glyph_outliner(Arc::new(vector_font::VectorFont::new()))
@@ -845,6 +854,7 @@ fn tooltips_bound_huge_labels_and_need_no_font() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn tooltips_draw_in_every_output_and_keep_the_layout() {
     let chart = Chart::new(320, 200)
         .glyph_outliner(Arc::new(vector_font::VectorFont::new()))
@@ -1000,7 +1010,8 @@ fn fill_cmds(chart: &Chart) -> Vec<(Paint, Rect, Transform)> {
 
 #[test]
 fn hovered_points_grow_inside_a_halo_with_a_crosshair() {
-    let chart = Chart::new(360, 240).series(Series::scatter("s", vec![1.0, 3.0, 2.0]));
+    // A line point grows inside its halo and gets the crosshair.
+    let chart = Chart::new(360, 240).series(Series::line("s", vec![1.0, 3.0, 2.0]));
     let l = chart.layout().unwrap();
     let p = l.series[0].points[1];
     let t = l.theme.clone();
@@ -1016,21 +1027,56 @@ fn hovered_points_grow_inside_a_halo_with_a_crosshair() {
         *paint == Paint::Solid(color.with_opacity(0.22)) && (b.width() - 2.0 * (r + t.hover.halo)).abs() < 1e-3
     });
     assert!(halo.is_some() && dot == halo.map(|h| h + 1), "{halo:?} {dot:?}");
-    // A 1 px crosshair at the point's x, the full plot tall.
+    // A 1 px crosshair at the point's x, the full plot tall, drawn before
+    // the halo (and so under any tooltip).
     let cross = t.crosshair.unwrap();
-    let line = cmds
+    let at = cmds
         .iter()
-        .find(|(paint, _, _)| *paint == Paint::Solid(cross))
-        .unwrap()
-        .1;
+        .position(|(paint, _, _)| *paint == Paint::Solid(cross))
+        .unwrap();
+    let line = cmds[at].1;
+    assert!(at < halo.unwrap());
     assert!((line.width() - 1.0).abs() < 1e-3 && (line.height() - l.plot.height()).abs() < 1e-3);
     assert!(((line.x0 + line.x1) / 2.0 - p.x).abs() <= 0.5);
     // No pointer, no emphasis; hidden series are never hovered.
     assert_eq!(fill_cmds(&chart).len() + 3, cmds.len());
     assert_eq!(
         fill_cmds(&chart.clone().hidden_series(&[0]).hover_at(Some((p.x, p.y)))).len(),
-        fill_cmds(&chart.hidden_series(&[0])).len()
+        fill_cmds(&chart.clone().hidden_series(&[0])).len()
     );
+    // The tooltip keeps clear of the crosshair line.
+    let tip = chart.pointer_at(Some((p.x, p.y))).tooltip().unwrap().unwrap();
+    assert!(tip.card.x0 > line.x1 || tip.card.x1 < line.x0, "{:?}", tip.card);
+}
+
+#[test]
+fn crosshairs_only_on_lines_and_areas_by_default() {
+    let t = Theme::light();
+    let has_cross = |c: &Chart, x: f32, y: f32| {
+        fill_cmds(&c.clone().hover_at(Some((x, y))))
+            .iter()
+            .any(|(paint, _, _)| *paint == Paint::Solid(t.crosshair.unwrap()))
+    };
+    let point = |c: &Chart| {
+        let p = c.layout().unwrap().series[0].points[1];
+        (p.x, p.y)
+    };
+    let scatter = Chart::new(360, 240).series(Series::scatter("s", vec![1.0, 3.0, 2.0]));
+    let bubble = Chart::new(360, 240).series(Series::bubble("b", vec![1.0, 3.0], vec![1.0, 2.0]));
+    let area = Chart::new(360, 240).series(Series::area("a", vec![1.0, 3.0, 2.0]));
+    for (c, want) in [(&scatter, false), (&bubble, false), (&area, true)] {
+        let (x, y) = point(c);
+        assert_eq!(has_cross(c, x, y), want);
+    }
+    // Axis::crosshair overrides the default either way; Theme::crosshair
+    // None turns it off.
+    let (x, y) = point(&scatter);
+    assert!(has_cross(&scatter.x_axis(Axis::new().crosshair(true)), x, y));
+    let (x, y) = point(&area);
+    assert!(!has_cross(&area.clone().x_axis(Axis::new().crosshair(false)), x, y));
+    let mut theme = Theme::light();
+    theme.crosshair = None;
+    assert!(!has_cross(&area.theme(theme), x, y));
 }
 
 #[test]
@@ -1062,11 +1108,30 @@ fn hovered_bars_lighten_and_slices_pop_out() {
         )
         .unwrap();
     assert_eq!(anchor.index, 2);
-    let cmds = fill_cmds(&pie.hover_at(Some((anchor.anchor.x, anchor.anchor.y))));
-    let moved: Vec<_> = cmds.iter().filter(|(_, _, at)| !at.is_identity()).collect();
-    assert_eq!(moved.len(), 1);
-    let at = moved[0].2;
-    assert!(((at.e as f32) - 4.0 * mid.cos()).abs() < 1e-3 && ((at.f as f32) - 4.0 * mid.sin()).abs() < 1e-3);
+    let cmds = fill_cmds(&pie.clone().hover_at(Some((anchor.anchor.x, anchor.anchor.y))));
+    assert!(cmds.iter().all(|(_, _, at)| at.is_identity()));
+    // The hovered slice grows outward by 4 px (its gaps stay even): its
+    // fill reaches that much further from the center, the others do not.
+    let center = l.pie.as_ref().unwrap().center;
+    let reach = |cmds: &[(Paint, Rect, Transform)], color: Color| {
+        cmds.iter()
+            .filter(|(paint, _, _)| *paint == Paint::Solid(color))
+            .map(|(_, b, _)| {
+                [b.x0 - center.x, b.x1 - center.x, b.y0 - center.y, b.y1 - center.y]
+                    .into_iter()
+                    .map(f32::abs)
+                    .fold(0.0, f32::max)
+            })
+            .fold(0.0, f32::max)
+    };
+    let before = fill_cmds(&pie);
+    let grown = reach(&cmds, s.color) - reach(&before, s.color);
+    assert!(
+        (grown - Theme::light().hover.slice_offset).abs() < 0.6,
+        "{grown} at {mid}"
+    );
+    let other = l.pie.as_ref().unwrap().slices[0].color;
+    assert!((reach(&cmds, other) - reach(&before, other)).abs() < 1e-3);
 }
 
 #[test]
@@ -1101,7 +1166,7 @@ fn layers_follow_the_documented_order() {
         .series(Series::scatter("dots", vec![2.0, 1.0, 3.0]))
         .series(Series::bubble("bubbles", vec![1.5, 2.5, 2.0], vec![1.0, 2.0, 3.0]));
     let l = chart.layout().unwrap();
-    let p = l.series[1].points[1];
+    let p = l.series[0].points[0];
     let hovered = chart.pointer_at(Some((p.x, p.y)));
     let scene = hovered.to_scene().unwrap();
     let t = &l.theme;
@@ -1136,19 +1201,183 @@ fn layers_follow_the_documented_order() {
 }
 
 #[test]
-fn fixed_axis_bubbles_stay_inside_the_plot() {
+fn fixed_axis_bubbles_are_whole_and_the_axes_exact() {
+    // Fixed axes are kept exactly: the zero line is the plot's bottom edge
+    // and 100 its top. Bubbles at the ends are drawn whole: the marks'
+    // clip reaches past the plot into the margin by the bubble room.
     let chart = Chart::new(360, 240)
         .x_axis(Axis::new().min(0.0).max(100.0))
         .y_axis(Axis::new().min(0.0).max(100.0))
         .series(Series::bubble("c", vec![100.0, 100.0, 0.0, 0.0], vec![4.0; 4]).with_x(vec![0.0, 100.0, 0.0, 100.0]));
     let l = chart.layout().unwrap();
-    // The domain stays the caller's.
     assert_eq!(l.x_scale.domain(), (0.0, 100.0));
     assert_eq!(l.y_scale.domain(), (0.0, 100.0));
+    assert!(
+        (l.baseline.0.y - l.plot.y1).abs() <= 0.5,
+        "zero line at the plot bottom"
+    );
+    assert_eq!(l.y_scale.map(100.0), Some(l.plot.y0));
+    let a = l.mark_area;
     let edge = l.theme.bubble_border_width / 2.0;
     for (p, r) in l.series[0].points.iter().zip(&l.series[0].radii) {
         let r = r + edge;
-        assert!(p.x - r >= l.plot.x0 - 0.5 && p.x + r <= l.plot.x1 + 0.5, "{p:?}");
-        assert!(p.y - r >= l.plot.y0 - 0.5 && p.y + r <= l.plot.y1 + 0.5, "{p:?}");
+        assert!(p.x - r >= a.x0 - 0.5 && p.x + r <= a.x1 + 0.5, "{p:?}");
+        assert!(p.y - r >= a.y0 - 0.5 && p.y + r <= a.y1 + 0.5, "{p:?}");
     }
+    // The scene's clip is that area.
+    let scene = chart.to_scene().unwrap();
+    let clip = scene
+        .commands()
+        .iter()
+        .find_map(|c| match c {
+            SceneCommand::PushLayer(l) => l.clip.as_ref().and_then(|c| c.shapes[0].path.bounds()),
+            _ => None,
+        })
+        .unwrap();
+    assert!((clip.x0 - a.x0).abs() < 1e-3 && (clip.y1 - a.y1).abs() < 1e-3);
+}
+
+#[test]
+fn auto_scaled_bubbles_never_clip() {
+    // Auto domains leave the largest radius, the full border and 2 px on
+    // every side, at several canvas sizes, so nothing is ever cut.
+    for (w, h) in [(360, 240), (320, 200), (240, 160)] {
+        let chart = Chart::new(w, h).series(
+            Series::bubble("b", vec![0.0, 85.0, 100.0, 50.0], vec![10.0, 10.0, 10.0, 1.0])
+                .with_x(vec![0.0, 50.0, 100.0, 20.0]),
+        );
+        let l = chart.layout().unwrap();
+        let room = l.theme.bubble_border_width + chart_flat::layout::BUBBLE_EDGE_GAP - 0.01;
+        for (p, r) in l.series[0].points.iter().zip(&l.series[0].radii) {
+            let (lo_x, hi_x) = (p.x - r - room, p.x + r + room);
+            let (lo_y, hi_y) = (p.y - r - room, p.y + r + room);
+            assert!(
+                lo_x >= l.plot.x0 - 0.5 && hi_x <= l.plot.x1 + 0.5,
+                "{w}x{h} {p:?} r {r}"
+            );
+            assert!(
+                lo_y >= l.plot.y0 - 0.5 && hi_y <= l.plot.y1 + 0.5,
+                "{w}x{h} {p:?} r {r}"
+            );
+        }
+        assert_eq!(l.mark_area, l.plot);
+    }
+}
+
+#[test]
+fn slice_tooltips_sit_outside_the_ring() {
+    let donut = Chart::new(360, 240)
+        .glyph_outliner(Arc::new(vector_font::VectorFont::new()))
+        .title("Hours by activity")
+        .categories(["Build", "Test", "Docs", "Review"])
+        .series(Series::donut("hours", vec![38.0, 24.0, 6.0, 14.0]).center_text("68", "hours"));
+    let l = donut.layout().unwrap();
+    let pie = l.pie.clone().unwrap();
+    let rim = pie.outer + l.theme.hover.slice_offset;
+    for s in &pie.slices {
+        let mid = (s.start + s.end) / 2.0;
+        let rm = (pie.inner + pie.outer) / 2.0;
+        let at = (pie.center.x + rm * mid.cos(), pie.center.y + rm * mid.sin());
+        let tip = donut.clone().pointer_at(Some(at)).tooltip().unwrap().unwrap();
+        // The point of the card closest to the center is outside the rim.
+        let c = tip.card;
+        let nx = pie.center.x.max(c.x0).min(c.x1);
+        let ny = pie.center.y.max(c.y0).min(c.y1);
+        let d = (nx - pie.center.x).hypot(ny - pie.center.y);
+        assert!(d >= rim, "slice {}: {d} < {rim}, card {c:?}", s.index);
+    }
+}
+
+#[test]
+fn tooltips_avoid_direct_value_labels() {
+    let font = Arc::new(vector_font::VectorFont::new());
+    let bars = Chart::new(360, 240)
+        .glyph_outliner(font)
+        .title("Deploys per quarter")
+        .categories(["Q1", "Q2", "Q3", "Q4"])
+        .series(Series::bar("North", vec![12.0, 18.0, 15.0, 22.0]))
+        .series(Series::bar("South", vec![9.0, 14.0, 17.0, 19.0]))
+        .series(Series::bar("West", vec![6.0, 8.0, 11.0, 13.0]));
+    let l = bars.layout().unwrap();
+    let peak = l.labels.iter().find(|t| t.text == "22").unwrap().bounds;
+    for g in &l.series {
+        for r in &g.bars {
+            let tip = bars
+                .clone()
+                .pointer_at(Some(((r.x0 + r.x1) / 2.0, r.y0 + 2.0)))
+                .tooltip()
+                .unwrap()
+                .unwrap();
+            let c = tip.card;
+            let hits = c.x0 < peak.x1 && peak.x0 < c.x1 && c.y0 < peak.y1 && peak.y0 < c.y1;
+            assert!(!hits, "card {c:?} covers the peak label {peak:?}");
+        }
+    }
+}
+
+#[test]
+fn gridlines_cover_the_plot_mid_transition() {
+    // From 0..30 to 0..20: early frames still reach 30, and the target's
+    // 5-step gridlines continue up there instead of leaving it bare.
+    let shown = Chart::new(360, 240)
+        .categories(["a", "b"])
+        .series(Series::bar("tall", vec![28.0, 25.0]))
+        .series(Series::bar("short", vec![12.0, 19.0]));
+    let hidden = shown.clone().hidden_series(&[0]);
+    let from = hidden.transition_from(&shown).unwrap();
+    let to = hidden.state().unwrap();
+    let mut a = AnimationState::new(from, to, 1.0, Easing::Linear);
+    a.advance(0.25);
+    let l = hidden.layout_with_state(a.state()).unwrap();
+    let (lo, hi) = l.y_scale.domain();
+    assert!(hi > 22.0, "{lo}..{hi}");
+    let top = l.grid.iter().map(|(p, _)| p.y).fold(f32::INFINITY, f32::min);
+    // A gridline within one 5-unit step of the plot top.
+    let step_px = l.y_scale.map(0.0).unwrap() - l.y_scale.map(5.0).unwrap();
+    assert!(
+        top - l.plot.y0 <= step_px + 1.0,
+        "top gridline {top}, plot top {}",
+        l.plot.y0
+    );
+    // The final frame is the static chart's grid.
+    a.advance(1.0);
+    assert_eq!(
+        hidden.layout_with_state(a.state()).unwrap().grid,
+        hidden.layout().unwrap().grid
+    );
+}
+
+#[test]
+fn frame_tooltips_follow_the_animated_hover() {
+    let chart = Chart::new(360, 240)
+        .glyph_outliner(Arc::new(vector_font::VectorFont::new()))
+        .series(Series::line("a", vec![1.0, 3.0, 2.0, 4.0]));
+    let pts = chart.layout().unwrap().series[0].points.clone();
+    let from = chart.clone().hover_at(Some((pts[0].x, pts[0].y))).state().unwrap();
+    let hovered = chart.pointer_at(Some((pts[3].x, pts[3].y)));
+    let to = hovered.state().unwrap();
+    let card_at = |t: f32| {
+        let mut a = AnimationState::new(from.clone(), to.clone(), 1.0, Easing::Linear);
+        a.advance(t);
+        let l = hovered.layout_with_state(a.state()).unwrap();
+        let _ = l;
+        let mut scene = VectorScene::default();
+        hovered.render_state_into(a.state(), &mut scene).unwrap();
+        // The card is the fill in the tooltip background color.
+        let bg = Theme::light().tooltip.background;
+        scene.commands().iter().find_map(|c| match c {
+            SceneCommand::Fill(f) if matches!(f.paint, Paint::Solid(col) if (col.r, col.g, col.b) == (bg.r, bg.g, bg.b)) => {
+                f.path.bounds().map(|b| (b, match f.paint { Paint::Solid(col) => col.a, _ => 0 }))
+            }
+            _ => None,
+        })
+    };
+    // Early on the card belongs to the first point, faded; at the end to
+    // the last, fully opaque.
+    let (early, early_a) = card_at(0.1).unwrap();
+    assert!(early.x0 < (pts[0].x + pts[3].x) / 2.0, "{early:?}");
+    assert!(early_a < Theme::light().tooltip.background.a);
+    let (late, late_a) = card_at(1.0).unwrap();
+    assert!(late.x1 > (pts[0].x + pts[3].x) / 2.0 || late.x0 > pts[1].x, "{late:?}");
+    assert_eq!(late_a, Theme::light().tooltip.background.a);
 }

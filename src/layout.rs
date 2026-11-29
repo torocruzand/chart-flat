@@ -44,9 +44,12 @@
 //!   label, a label closer than a line height to the previous one is left
 //!   out; its gridline stays.
 //! * **Bubbles fit.** Linear and time domains that the caller did not fix
-//!   are widened so the largest bubble and its border fit the plot; at an
-//!   end the caller fixed, the scale's range is inset by as much instead,
-//!   so a bubble at `(0, 100)` on a `0..=100` axis stays inside the plot.
+//!   are widened so the largest bubble, its full border and
+//!   [`BUBBLE_EDGE_GAP`] fit inside the plot on all four sides. At an end
+//!   the caller fixed, the plot keeps that range exactly (the zero line at
+//!   its edge) and [`ChartLayout::mark_area`], the marks' clip, reaches
+//!   past it by as much, so a bubble at `(0, 100)` on a `0..=100` axis is
+//!   drawn whole, under the tick labels and legend.
 //! * **Hidden series keep their place.** A series hidden with
 //!   [`Chart::hidden_series`] keeps its color and legend entry (muted,
 //!   struck through, still a click target) but takes no part in the axis
@@ -376,8 +379,12 @@ pub struct ChartLayout {
     pub width: u32,
     /// Canvas height in pixels.
     pub height: u32,
-    /// The plot area.
+    /// The plot area: the scales' range, where gridlines and the axis line
+    /// end.
     pub plot: Rect,
+    /// The rectangle marks are clipped to: the plot, or larger when
+    /// bubbles at a fixed axis end overflow it (see the module docs).
+    pub mark_area: Rect,
     /// X scale.
     pub x_scale: Scale,
     /// Y scale.
@@ -420,6 +427,11 @@ pub struct ChartLayout {
     /// Number of header labels (title and legend) at the start of
     /// [`labels`](Self::labels): drawn above the plot's labels.
     pub(crate) header_labels: usize,
+    /// The x axis's crosshair setting ([`Axis::crosshair`](crate::Axis::crosshair)).
+    pub(crate) crosshair: Option<bool>,
+    /// Indices of direct data labels (end values, the peak bar's value) in
+    /// [`labels`](Self::labels), which a tooltip avoids covering.
+    pub(crate) data_labels: Vec<usize>,
 }
 
 impl ChartLayout {
@@ -787,8 +799,35 @@ pub(crate) fn compute(
             y1: (h - bottom).max(top + 1.0),
         }
     };
+    // Bubbles at a fixed axis end overflow the plot there: keep at least
+    // the bubble room between that plot edge and the canvas edge (below
+    // the header at the top).
+    let plot = if chart.series.iter().any(|s| s.mark() == Mark::Bubble) && !spark {
+        let room = bubble_room(&theme);
+        let (fx, fy) = (chart.x_axis.fixed_bounds(), chart.y_axis.fixed_bounds());
+        let grow = |fixed: bool, edge: f32, len: f32| if fixed { edge.max(edge_room(room, len)) } else { edge };
+        let (pw, ph) = (plot.width(), plot.height());
+        let x0 = grow(fx.0.is_some() && x_kind != ScaleKind::Categorical, plot.x0, pw);
+        let x1 = w - grow(fx.1.is_some() && x_kind != ScaleKind::Categorical, w - plot.x1, pw);
+        let y1 = h - grow(fy.0.is_some(), h - plot.y1, ph);
+        // At the top the room goes below the title and legend, so a bubble
+        // at the fixed maximum never reaches the header.
+        let y0 = if fy.1.is_some() {
+            plot.y0 + edge_room(room, ph)
+        } else {
+            plot.y0
+        };
+        if x1 - x0 >= 1.0 && y1 - y0 >= 1.0 {
+            Rect { x0, y0, x1, y1 }
+        } else {
+            plot
+        }
+    } else {
+        plot
+    };
     // An animation frame may carry its own plot rectangle (a transition
-    // between two layouts); it must lie inside the canvas.
+    // between two layouts; already adjusted for bubbles); it must lie
+    // inside the canvas.
     let plot = state
         .and_then(|st| st.plot)
         .filter(|&r| crate::anim::valid_rect(r) && r.x0 >= 0.0 && r.y0 >= 0.0 && r.x1 <= w && r.y1 <= h)
@@ -796,7 +835,7 @@ pub(crate) fn compute(
     // Bubbles: widen linear domains so the largest bubble fits the plot.
     let (x_domain, y_domain) = if chart.series.iter().any(|s| s.mark() == Mark::Bubble) {
         // Half the border is drawn outside the bubble: it must fit too.
-        let r = theme.bubble_max_radius + theme.bubble_border_width / 2.0;
+        let r = bubble_room(&theme);
         (
             pad_domain(x_kind, x_domain, r, plot.width(), chart.x_axis.fixed_bounds()),
             pad_domain(y_kind, y_domain, r, plot.height(), chart.y_axis.fixed_bounds()),
@@ -812,10 +851,12 @@ pub(crate) fn compute(
     };
     let x_domain = state.and_then(|st| animated(st.x_domain, x_kind)).unwrap_or(x_domain);
     let y_domain = state.and_then(|st| animated(st.y_domain, y_kind)).unwrap_or(y_domain);
-    // Bubbles at an end the caller fixed cannot widen the domain there;
-    // the scale's range is inset instead, so they stay inside the plot.
+    // Bubbles at an end the caller fixed cannot widen the domain there:
+    // the plot keeps the caller's range exactly (the zero line at its
+    // edge) and the marks' clip reaches past it by the bubble room, into
+    // the margin under the tick labels and legend (drawn over the marks).
     let (xi, yi) = if chart.series.iter().any(|s| s.mark() == Mark::Bubble) {
-        let r = theme.bubble_max_radius + theme.bubble_border_width / 2.0;
+        let r = bubble_room(&theme);
         (
             fixed_inset(x_kind, chart.x_axis.fixed_bounds(), r, plot.width()),
             fixed_inset(y_kind, chart.y_axis.fixed_bounds(), r, plot.height()),
@@ -823,10 +864,29 @@ pub(crate) fn compute(
     } else {
         ((0.0, 0.0), (0.0, 0.0))
     };
-    let x_range = (f64::from(plot.x0 + xi.0), f64::from(plot.x1 - xi.1));
-    let y_range = (f64::from(plot.y1 - yi.0), f64::from(plot.y0 + yi.1));
-    let x_scale = Scale::new(x_kind, x_domain, x_range);
-    let y_scale = Scale::new(y_kind, y_domain, y_range);
+    let x_scale = Scale::new(x_kind, x_domain, (f64::from(plot.x0), f64::from(plot.x1)));
+    let y_scale = Scale::new(y_kind, y_domain, (f64::from(plot.y1), f64::from(plot.y0)));
+    let area = Rect {
+        x0: (plot.x0 - xi.0).max(0.0),
+        y0: (plot.y0 - yi.1).max(0.0),
+        x1: (plot.x1 + xi.1).min(w),
+        y1: (plot.y1 + yi.0).min(h),
+    };
+    // While an animated y domain reaches past the target's ticks, the
+    // target's step continues outside them, so no part of the plot loses
+    // its gridlines mid-transition (labelled where the margin fits them).
+    let y_tick_labels = match (y_step_nice, state.and_then(|st| animated(st.y_domain, y_kind))) {
+        (Some(step), Some(_)) if y_kind == ScaleKind::Linear && !spark => extend_ticks(
+            y_tick_labels,
+            y_scale.domain(),
+            step,
+            max_ticks,
+            y_label_w,
+            theme.tick_size,
+            &mut text,
+        ),
+        _ => y_tick_labels,
+    };
 
     // Gridlines and tick labels.
     let mut grid = Vec::new();
@@ -845,7 +905,7 @@ pub(crate) fn compute(
             let y = snap(py);
             grid.push((Point::new(plot.x0, y), Point::new(plot.x1, y)));
         }
-        if last_y_label.is_some_and(|last| (last - py).abs() < tick_h) {
+        if s.is_empty() || last_y_label.is_some_and(|last| (last - py).abs() < tick_h) {
             continue;
         }
         last_y_label = Some(py);
@@ -944,12 +1004,14 @@ pub(crate) fn compute(
     // Marks.
     let scales = (&x_scale, &y_scale);
     let (series, items) = mark_geometry(chart, clean, &shown, state, &theme, &colors, scales, plot)?;
-    let hit = HitIndex::build(plot, items);
+    let hit = HitIndex::build(area, items);
     let mut highlights = highlight_dots(chart.highlights, &series, &shown, &theme);
+    let first_data_label = labels.len();
     end_labels(&series, end_texts, plot, &theme, &mut labels, &mut highlights);
     if chart.direct_labels && !chart.stacked && !spark {
         peak_bar_label(&series, &shown, y_step, &theme, &mut text, &mut labels);
     }
+    let data_labels: Vec<usize> = (first_data_label..labels.len()).collect();
     let bubble_order = bubble_order(&series);
 
     // Annotations.
@@ -985,6 +1047,7 @@ pub(crate) fn compute(
         width,
         height,
         plot,
+        mark_area: area,
         x_scale,
         y_scale,
         grid,
@@ -1004,6 +1067,8 @@ pub(crate) fn compute(
         hit,
         pie_frame: None,
         header_labels,
+        crosshair: chart.x_axis.crosshair_setting(),
+        data_labels,
     })
 }
 
@@ -1428,7 +1493,8 @@ fn y_domain(
 /// a `len`-pixel range; ends the caller `fixed` stay put. Other scale kinds
 /// are returned unchanged.
 fn pad_domain(kind: ScaleKind, domain: (f64, f64), r: f32, len: f32, fixed: (Option<f64>, Option<f64>)) -> (f64, f64) {
-    if !matches!(kind, ScaleKind::Linear | ScaleKind::Time) || len.is_nan() || len <= 4.0 * r {
+    let r = edge_room(r, len);
+    if !matches!(kind, ScaleKind::Linear | ScaleKind::Time) || r <= 0.0 {
         return domain;
     }
     let (lo, hi) = Scale::new(kind, domain, (0.0, 1.0)).domain();
@@ -1439,10 +1505,67 @@ fn pad_domain(kind: ScaleKind, domain: (f64, f64), r: f32, len: f32, fixed: (Opt
     (clamp_f64(lo, -limit, limit), clamp_f64(hi, -limit, limit))
 }
 
-/// Pixels to inset a linear or time scale's range at each end the caller
-/// fixed, so `r` pixels fit there (none when the range is too short).
+/// Gap kept between the largest bubble's border and the plot edge, in
+/// pixels.
+pub const BUBBLE_EDGE_GAP: f32 = 2.0;
+
+/// Room a bubble chart keeps at each plot edge: the largest radius, the
+/// full border width and [`BUBBLE_EDGE_GAP`].
+fn bubble_room(theme: &Theme) -> f32 {
+    theme.bubble_max_radius + theme.bubble_border_width + BUBBLE_EDGE_GAP
+}
+
+/// `r`, capped at 40% of a `len`-pixel range so both ends fit on a short
+/// plot (0 for an empty or non-finite range).
+fn edge_room(r: f32, len: f32) -> f32 {
+    if len.is_finite() && len > 0.0 && r.is_finite() {
+        clamp_f32(r, 0.0, len * 0.4)
+    } else {
+        0.0
+    }
+}
+
+/// `ticks` (ascending target ticks) continued at `step` over the parts of
+/// `domain` they do not reach, at most `max_ticks` in all; continued
+/// labels wider than `max_w` (the margin) are blanked, their gridlines
+/// kept.
+fn extend_ticks(
+    ticks: Vec<(f64, String, f32)>,
+    domain: (f64, f64),
+    step: f64,
+    max_ticks: usize,
+    max_w: f32,
+    size: f32,
+    text: &mut TextEngine<'_>,
+) -> Vec<(f64, String, f32)> {
+    let (Some(first), Some(last)) = (ticks.first().map(|t| t.0), ticks.last().map(|t| t.0)) else {
+        return ticks;
+    };
+    let room = max_ticks.saturating_sub(ticks.len());
+    let extra: Vec<(f64, String, f32)> = crate::scale::ticks_at_step(domain.0, domain.1, step, max_ticks)
+        .into_iter()
+        .filter(|t| t.value < first - step * 1e-6 || t.value > last + step * 1e-6)
+        .take(room)
+        .map(|t| {
+            let w = text.width(&t.label, size, 400);
+            if w <= max_w {
+                (t.value, t.label, w)
+            } else {
+                (t.value, String::new(), 0.0)
+            }
+        })
+        .collect();
+    let mut all: Vec<(f64, String, f32)> = ticks.into_iter().chain(extra).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    all
+}
+
+/// Pixels the marks' clip reaches past each end of a linear or time scale
+/// the caller fixed, so bubbles there are not cut (`r`, capped by
+/// [`edge_room`]).
 fn fixed_inset(kind: ScaleKind, fixed: (Option<f64>, Option<f64>), r: f32, len: f32) -> (f32, f32) {
-    if !matches!(kind, ScaleKind::Linear | ScaleKind::Time) || len.is_nan() || len <= 4.0 * r {
+    let r = edge_room(r, len);
+    if !matches!(kind, ScaleKind::Linear | ScaleKind::Time) || r <= 0.0 {
         return (0.0, 0.0);
     }
     (

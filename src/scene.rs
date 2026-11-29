@@ -129,7 +129,7 @@ pub(crate) fn emit(
     // 3–5. Marks, clipped to the plot: area washes under every line and
     // bar, then lines and bars, then scatter points, then bubbles.
     let mut clip = LayerCommand::new(1.0);
-    let p = layout.plot;
+    let p = layout.mark_area;
     clip.clip = Some(ClipPath::new(vec![ClipShape::new(
         Path::rect(p.x0, p.y0, p.width(), p.height(), 0.0, 0.0),
         Transform::IDENTITY,
@@ -287,13 +287,18 @@ fn tooltip_card(
     fill(
         scene,
         Path::rect(c.x0, c.y0, c.width(), c.height(), r, r),
-        style.background.into(),
+        style.background.with_opacity(t.opacity).into(),
     )?;
     let bw = style.border_width.min(c.width() / 2.0).min(c.height() / 2.0);
     if bw > 0.0 {
         let (i, ri) = (bw / 2.0, (r - bw / 2.0).max(0.0));
         let border = Path::rect(c.x0 + i, c.y0 + i, c.width() - bw, c.height() - bw, ri, ri);
-        stroke(scene, border, style.border, StrokeStyle::new(bw))?;
+        stroke(
+            scene,
+            border,
+            style.border.with_opacity(t.opacity),
+            StrokeStyle::new(bw),
+        )?;
     }
     for &(s, color) in &t.swatches {
         fill(
@@ -553,8 +558,8 @@ fn area(scene: &mut VectorScene, g: &SeriesGeometry, plot: Rect, opacity: f32, f
     fill(scene, path, Paint::LinearGradient(Box::new(gradient)))
 }
 
-/// Draws a pie or donut: one fill per slice (a hovered slice moved out
-/// from the center by its emphasis times
+/// Draws a pie or donut: one fill per slice (a hovered slice's outer
+/// radius grown by its emphasis times
 /// [`HoverStyle::slice_offset`](crate::HoverStyle::slice_offset)), inside
 /// a group layer when it is translucent, then the leader lines.
 fn pie_chart(
@@ -581,17 +586,19 @@ fn pie_chart(
             continue;
         }
         let pad = if full { 0.0 } else { pie.pad };
-        if let Some(path) =
-            polar::slice_outline(pie.center, pie.inner, pie.outer, s.start, s.end, pad, pie.corner_radius)
-        {
-            let pop = crate::hover::amount(hover, pie.series, s.index) * theme.hover.slice_offset;
-            let mid = (s.start + s.end) / 2.0;
-            let at = if pop > 0.0 && mid.is_finite() {
-                Transform::translate(pop * mid.cos(), pop * mid.sin())
-            } else {
-                Transform::IDENTITY
-            };
-            scene.push_fill(FillCommand::new(path, at, s.color.into(), FillRule::NonZero))?;
+        // A hovered slice grows outward: its gaps keep their straight,
+        // even width on both sides, unlike a slice moved off-center.
+        let pop = crate::hover::amount(hover, pie.series, s.index) * theme.hover.slice_offset;
+        if let Some(path) = polar::slice_outline(
+            pie.center,
+            pie.inner,
+            pie.outer + pop,
+            s.start,
+            s.end,
+            pad,
+            pie.corner_radius,
+        ) {
+            fill(scene, path, s.color.into())?;
         }
     }
     if group {

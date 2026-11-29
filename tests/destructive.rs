@@ -175,6 +175,7 @@ fn chart_of(series: Series) -> Chart {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn hostile_values_in_every_mark() {
     let vals: Vec<f64> = HOSTILE.to_vec();
     let builders: [fn(Vec<f64>) -> Series; 6] = [
@@ -209,6 +210,7 @@ fn hostile_values_in_every_mark() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn hostile_axes_and_scales() {
     let kinds = [
         ScaleKind::Linear,
@@ -240,6 +242,7 @@ fn hostile_axes_and_scales() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn canvas_sizes() {
     for (w, h) in [(0, 0), (0, 100), (100, 0)] {
         let c = Chart::new(w, h).series(Series::line("l", vec![1.0, 2.0]));
@@ -279,6 +282,7 @@ fn canvas_sizes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn a_million_points_per_mark() {
     let n = 1_000_000;
     let ys: Vec<f64> = (0..n).map(|i| f64::from(i % 1000) - 500.0).collect();
@@ -379,6 +383,7 @@ fn mismatched_lengths() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn hostile_limits() {
     let zero = ChartLimits::default()
         .max_series(0)
@@ -438,6 +443,7 @@ fn hostile_limits() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn hostile_series_options_and_theme() {
     for r in [f32::NAN, f32::INFINITY, -1.0, 0.0, 0.99, 1.0, f32::MAX] {
         for pad in [f32::NAN, -10.0, 0.0, 359.0, f32::INFINITY] {
@@ -485,6 +491,7 @@ fn cancellation_is_clean() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn hostile_animation_timing() {
     let chart = Chart::new(240, 160)
         .series(Series::area("a", vec![1.0, 3.0, 2.0]))
@@ -515,6 +522,7 @@ fn hostile_animation_timing() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn hostile_arcs() {
     let angles = [
         f64::NAN,
@@ -561,6 +569,7 @@ fn hostile_arcs() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn hostile_hidden_sets() {
     let chart = Chart::new(240, 160)
         .categories(["a", "b"])
@@ -591,6 +600,7 @@ fn hostile_hidden_sets() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn hostile_tooltips() {
     let long = "W".repeat(50_000);
     let font: chart_flat::SharedOutliner = Arc::new(vector_font::VectorFont::new());
@@ -644,6 +654,7 @@ fn hostile_tooltips() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn hover_and_index_mode_on_degenerate_charts() {
     let nan = f64::NAN;
     let charts = [
@@ -693,6 +704,7 @@ fn hover_and_index_mode_on_degenerate_charts() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
 fn hostile_hover_entries_and_styles() {
     let chart = Chart::new(240, 160)
         .categories(["a", "b"])
@@ -732,5 +744,58 @@ fn hostile_hover_entries_and_styles() {
         for (x, y) in [((p.x0 + p.x1) / 2.0, (p.y0 + p.y1) / 2.0), (p.x0 + 2.0, p.y1 - 2.0)] {
             assert_card_inside(&c, x, y);
         }
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
+fn hostile_crosshair_settings_and_domain_transitions() {
+    // Crosshair forced on and off for every mark, hovered everywhere.
+    for on in [true, false] {
+        for s in [
+            Series::bar("b", vec![1.0, f64::MAX]),
+            Series::scatter("s", vec![f64::MIN, 0.0]),
+            Series::bubble("u", vec![1.0, 2.0], vec![f64::MAX, 0.0]),
+            Series::area("a", vec![f64::NAN, 1.0, 2.0]),
+        ] {
+            let c = chart_of(s).x_axis(Axis::new().crosshair(on));
+            attack(&c);
+        }
+    }
+    // Transitions between wildly different axis ranges: the continued
+    // gridlines stay within max_ticks and the scenes stay finite.
+    let tiny = chart_of(Series::bar("b", vec![1e-300, 2e-300]));
+    let huge = chart_of(Series::bar("b", vec![1e300, -1e300]));
+    let limits = ChartLimits::default();
+    for (a, b) in [(&tiny, &huge), (&huge, &tiny)] {
+        let (Ok(from), Ok(to)) = (b.transition_from(a), b.state()) else {
+            continue;
+        };
+        let mut anim = AnimationState::new(from, to, 1.0, Easing::SPRING);
+        let mut scene = VectorScene::default();
+        for dt in [0.0, 0.1, 0.3, 0.6, 1.0] {
+            anim.advance(dt);
+            if let Ok(l) = b.layout_with_state(anim.state()) {
+                assert!(l.grid.len() <= limits.max_ticks * 2);
+            }
+            if b.render_state_into(anim.state(), &mut scene).is_ok() {
+                assert_sane(&scene);
+            }
+        }
+    }
+    // Fixed-axis bubbles on tiny canvases: the marks' clip stays on the
+    // canvas.
+    for (w, h) in [(10, 10), (40, 30), (90, 60)] {
+        let c = Chart::new(w, h)
+            .x_axis(Axis::new().min(0.0).max(1.0))
+            .y_axis(Axis::new().min(0.0).max(1.0))
+            .series(Series::bubble("b", vec![0.0, 1.0], vec![1.0, 9.0]).with_x(vec![0.0, 1.0]));
+        attack(&c);
+        let l = c.layout().unwrap();
+        let a = l.mark_area;
+        assert!(
+            a.x0 >= 0.0 && a.y0 >= 0.0 && a.x1 <= w as f32 && a.y1 <= h as f32,
+            "{a:?}"
+        );
     }
 }

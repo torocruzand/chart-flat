@@ -18,7 +18,7 @@ heavier tool runs in CI or in a standalone, unpublished crate.
 | Doctests | examples in the API docs | every PR |
 | rustdoc with `-D warnings` | broken links, missing docs | every PR |
 | wasm32 build | `wasm32-unknown-unknown`, no threads or OS calls | every PR |
-| Miri | undefined behaviour, leaks and data races in the interpreter, over the unit tests, `tests/api.rs` and `tests/animation.rs` | every push to `main` |
+| Miri | undefined behaviour, leaks and data races in the interpreter, over the unit tests, `tests/api.rs`, `tests/animation.rs`, `tests/parity.rs`, `tests/destructive.rs` and `tests/sanitization.rs` (heavy tests skipped, see below) | every push to `main` |
 | AddressSanitizer | the full test suite with std rebuilt instrumented | every push to `main` |
 
 ## Analytic geometry and layout tests
@@ -99,7 +99,18 @@ current output:
   legend swatch < crosshair < tooltip card in the command list, and only
   the card's own parts follow it.
 * Bubble edges: bubbles at the corners of fixed `0..=100` axes keep the
-  caller's domains and stay inside the plot, border included.
+  caller's domains, the zero line is the plot's bottom edge, and every
+  bubble lies whole inside `mark_area`, which the scene clips to; auto
+  domains leave radius, border and 2 px inside the plot on every side at
+  360 × 240, 320 × 200 and 240 × 160.
+* Round 4 interaction: crosshairs appear for hovered areas and lines
+  only, unless `Axis::crosshair` says otherwise or `Theme::crosshair` is
+  `None`; the tooltip keeps clear of the crosshair; every donut slice's
+  card lies outside the grown ring; no bar's card covers the peak value
+  label; a hovered slice reaches exactly 4 px further, the others not at
+  all; a hidden-series transition still has a gridline within one step of
+  the plot top at a quarter of the way; a frame's card belongs to the
+  more strongly hovered point and fades with it.
 
 * Animation (`tests/animation.rs`): a rising line sits at
   `base + (target − base) · t`; a revealed line keeps every point left of
@@ -187,16 +198,21 @@ Add a case here for every new loop, allocation or input.
 
 ```sh
 rustup toolchain install nightly --component miri
-cargo +nightly miri test --lib --test api --test animation
+cargo +nightly miri test --lib --test api --test animation --test parity --test destructive --test sanitization
 ```
 
 chart-flat has no `unsafe`, but Miri also checks svg-flat's code paths as
-chart-flat drives them. The one-million-point test (in
-`tests/sanitization.rs`) and the three full-canvas raster tests in
-`tests/api.rs`, the frame-heavy tests in `tests/animation.rs` and every
-golden test (`#[cfg_attr(miri, ignore)]`) are left out: rasterizing a
-whole canvas, or laying out dozens of frames, takes tens of minutes in
-the interpreter.
+chart-flat drives them. Some tests are left out with
+`#[cfg_attr(miri, ignore)]`, because rasterizing a whole canvas or laying
+out hundreds of charts and frames takes tens of minutes in the
+interpreter:
+* the one-million-point test in `tests/sanitization.rs`, whose other
+  tests check every scene there but skip encoding it to PNG;
+* the three full-canvas raster tests in `tests/api.rs`;
+* the frame-heavy tests in `tests/animation.rs`;
+* the parity tests that rasterize (`to_png`, `render_pixmap`);
+* the destructive tests that attack hundreds of charts;
+* every golden test.
 
 ## wasm32
 

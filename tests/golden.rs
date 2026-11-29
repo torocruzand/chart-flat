@@ -505,8 +505,10 @@ fn hover_states() {
 #[test]
 #[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn keyframes_hover() {
-    // Hover moving from one point to the next: the old halo fades out as
-    // the new one grows, the crosshair sliding between them.
+    // Hover moving from one point to another: the old halo fades out as
+    // the new one grows, the crosshair sliding between them, and the card
+    // follows the more strongly hovered point (fading through the switch)
+    // instead of showing the destination from the first frame.
     let chart = requests(Theme::light());
     let pts = chart.layout().unwrap().series[0].points.clone();
     let from = chart
@@ -514,6 +516,6 @@ fn keyframes_hover() {
         .hover_at(Some((pts[1].x, pts[1].y)))
         .state()
         .expect("state");
-    let to_chart = chart.hover_at(Some((pts[2].x, pts[2].y)));
+    let to_chart = chart.pointer_at(Some((pts[3].x, pts[3].y)));
     check_keyframes("hover_move", &to_chart, &from, Easing::CubicOut);
 }

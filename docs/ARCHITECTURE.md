@@ -160,15 +160,23 @@ stages that loop over points poll the chart's cancel flag.
   area and bar series, found in one pass over the hit items. Both the
   hover emphasis and the tooltip are computed from the cached layout at
   emission time, so pointer moves never re-lay the chart out. The card
-  tries eight places around the mark, each clamped inside the canvas, and
-  keeps the first that covers neither the mark, the header (title and
-  legend), a donut's callout nor a slice label (else the least-covering
-  one); padding, rows and text shrink to fit or the card is left out.
-  `Chart::state` carries the pointer's hover at full strength
-  (`ChartState::hover`), so animations fade emphasis in and out.
-* **Bubble edges.** At an axis end the caller fixed, a bubble chart's
-  scale range is inset by the largest radius plus half the border
-  instead of widening the domain.
+  tries places around the mark (on a pie first outside the ring, around
+  it in 20° steps), each clamped inside the canvas, and keeps the first
+  that covers no obstacle: the mark, the ring (an exact disc test), the
+  callout, the crosshair, the header, direct value labels, slice and tick
+  labels, else the least-covering one; padding, rows and text shrink to
+  fit or the card is left out. `Chart::state` carries the pointer's hover
+  at full strength (`ChartState::hover`), so animations fade emphasis in
+  and out; during a frame the card follows the most strongly hovered mark
+  and fades with it.
+* **Crosshair.** Drawn for hovered line and area points (the x axis's
+  `Axis::crosshair` setting overrides that for every mark).
+* **Bubble edges.** Auto domains are widened so the largest radius, the
+  full border and `BUBBLE_EDGE_GAP` fit inside the plot on every side
+  (capped at 40% of a short plot). At an axis end the caller fixed the
+  plot keeps the exact range; the margin to the canvas (or, at the top,
+  to the header) grows to that room and `ChartLayout::mark_area`, the
+  marks' clip, reaches past the plot by it.
 * **Text widths.** Widths measured through the outliner are cached per
   chart (`MAX_CACHED_WIDTHS`), shared by the layout, every animation
   frame and the tooltip, and reset by every builder method.
@@ -201,7 +209,9 @@ stages that loop over points poll the chart's cancel flag.
   highlight dots are computed from the cut geometry. Marker scales
   multiply scatter and bubble radii; a marker at 0 is neither drawn nor
   hit, any other keeps its full surface ring or border. Ticks an animated
-  domain moves off the plot are left out.
+  domain moves off the plot are left out, and where it reaches past the
+  target's ticks the target's step continues (labelled where the margin
+  fits), so no part of the plot loses its gridlines mid-transition.
 * `AnimationState::advance(dt)` interpolates into a snapshot it owns,
   reusing its buffers: in steady state the animation itself allocates
   nothing (`tests/animation.rs` checks that the buffers never move).

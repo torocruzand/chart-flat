@@ -545,6 +545,7 @@ fn pie_pass(
         width,
         height,
         plot,
+        mark_area: plot,
         x_scale,
         y_scale,
         grid: Vec::new(),
@@ -564,6 +565,8 @@ fn pie_pass(
         hit,
         pie_frame: None,
         header_labels,
+        crosshair: None,
+        data_labels: Vec::new(),
     };
     Ok((layout, unnamed, sides))
 }

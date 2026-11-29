@@ -191,9 +191,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Donut inner radius is 60%; `Theme::bar_gap` is now a gap in pixels;
   `Theme::slice_pad_angle` is replaced by `Theme::slice_gap`;
   `polar::MIN_LABEL_FRACTION` is 2%; percentages are whole numbers.
-- Bubble padding no longer moves axis bounds the caller fixed; at a fixed
-  end the scale's range is inset instead, so edge bubbles stay inside the
-  plot.
+- Bubble padding no longer moves axis bounds the caller fixed. Auto
+  domains leave the largest radius, the full border and 2 px
+  (`layout::BUBBLE_EDGE_GAP`) on every side; at a fixed end the plot keeps
+  the exact range and the marks' clip (`ChartLayout::mark_area`) reaches
+  past it, so edge bubbles are drawn whole.
+- A hovered slice grows outward (outer radius + 4 px) instead of moving
+  off-center, so its gaps stay even; a slice's tooltip sits outside the
+  ring.
+- The hover crosshair is drawn for line and area points only by default
+  (`Axis::crosshair` overrides it); tooltips keep clear of it and of
+  direct value labels and tick labels.
+- During an animation frame the tooltip follows the most strongly hovered
+  mark and fades with it, instead of showing the destination from the
+  first frame.
+- While an animated y domain reaches past the target's ticks, the
+  target's gridlines continue there.
 - The axis baseline is drawn under the marks (with the gridlines) and the
   title and legend over the plot's labels; a scatter series is drawn over
   every line and bar series instead of in series order.

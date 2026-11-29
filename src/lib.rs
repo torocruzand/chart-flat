@@ -38,7 +38,7 @@
 //! the pointer, [`Chart::hit_target`] also finds legend items,
 //! [`Chart::toggled`] hides or shows the series behind one (see
 //! [`Chart::hidden_series`]), [`Chart::hover_at`] emphasizes the hovered
-//! marks (halo, lighter bar, slice pop-out, crosshair), and
+//! marks (halo, lighter bar, slice growth, crosshair), and
 //! [`Chart::tooltip_at`] draws a translucent tooltip card for them, in
 //! nearest or index mode ([`TooltipMode`]), kept inside the canvas.
 //!
@@ -594,8 +594,8 @@ impl Chart {
     /// Emphasizes the marks under pointer position `at`, or none for `None`
     /// (the default), Chart.js style: a hovered point grows from 4 to 6 px
     /// inside a translucent halo, a bubble gets the halo, a bar lightens
-    /// (+8% OKLCH lightness), a pie or donut slice pops out by 4 px, and
-    /// cartesian charts draw a 1 px crosshair at the hovered x (see
+    /// (+8% OKLCH lightness), a pie or donut slice grows outward by 4 px,
+    /// and a hovered line or area point gets a 1 px crosshair (see
     /// [`hover`](mod@hover), [`Theme::hover`], [`Theme::crosshair`]). The
     /// marks are selected with the [`tooltip_mode`](Self::tooltip_mode).
     ///
@@ -1036,15 +1036,19 @@ impl Chart {
     }
 
     /// Writes the chart drawn with `state` (an animation frame) into `scene`,
-    /// with the state's [`hover`](ChartState::hover) emphasis and the
-    /// tooltip for the [`tooltip_at`](Self::tooltip_at) pointer.
+    /// with the state's [`hover`](ChartState::hover) emphasis. With a
+    /// [`tooltip_at`](Self::tooltip_at) pointer the card follows the frame's
+    /// most strongly hovered mark and fades with it (the pointer's mark
+    /// when the state has no hover).
     ///
     /// # Errors
     ///
     /// As for [`render_into`](Self::render_into).
     pub fn render_state_into(&self, state: &ChartState, scene: &mut VectorScene) -> Result<(), ChartError> {
         let layout = self.layout_with_state(state)?;
-        let tip = self.tooltip_at.and_then(|at| tooltip::tooltip(self, &layout, at));
+        let tip = self
+            .tooltip_at
+            .and_then(|at| tooltip::frame_tooltip(self, &layout, at, &state.hover));
         let overlay = scene::Overlay {
             tooltip: tip.as_ref(),
             hover: &state.hover,

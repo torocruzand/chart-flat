@@ -14,10 +14,12 @@
 //! * a bubble gets the halo around its border;
 //! * a bar is redrawn lighter (OKLCH lightness,
 //!   [`theme::lighten`](crate::theme::lighten));
-//! * a pie or donut slice moves out from the center;
-//! * cartesian charts with a hovered point (not a bar) get a 1 px
-//!   vertical crosshair at its x
-//!   ([`Theme::crosshair`](crate::Theme::crosshair)).
+//! * a pie or donut slice grows outward (its outer radius), keeping its
+//!   gaps even;
+//! * a hovered line or area point gets a 1 px vertical crosshair at its
+//!   x ([`Theme::crosshair`](crate::Theme::crosshair)); bars, scatter
+//!   points and bubbles get none unless
+//!   [`Axis::crosshair`](crate::Axis::crosshair) asks for it.
 //!
 //! Each emphasis is scaled by its [`Hover::amount`], so a
 //! [`ChartState`](crate::ChartState) can animate hover in and out.
@@ -59,9 +61,15 @@ pub(crate) fn resolve(chart: &Chart, layout: &ChartLayout, mode: TooltipMode) ->
 /// one per other shown line, area and bar series at the same x, in series
 /// order. Empty when nothing is in reach.
 pub(crate) fn targets(chart: &Chart, layout: &ChartLayout, at: (f32, f32)) -> Vec<HitResult> {
-    let Some(hit) = layout.hit_test(at.0, at.1) else {
-        return Vec::new();
-    };
+    layout
+        .hit_test(at.0, at.1)
+        .map(|hit| targets_around(chart, layout, hit))
+        .unwrap_or_default()
+}
+
+/// `hit`, then (index mode) one mark per other shown line, area and bar
+/// series at its x, in series order.
+pub(crate) fn targets_around(chart: &Chart, layout: &ChartLayout, hit: HitResult) -> Vec<HitResult> {
     if resolve(chart, layout, chart.tooltip_mode) != TooltipMode::Index || layout.pie.is_some() {
         return vec![hit];
     }
@@ -158,8 +166,8 @@ pub(crate) enum Emphasis {
 }
 
 /// The emphasis of every hovered mark of a cartesian `layout`, and the
-/// crosshair `(x, strength)`: the amount-weighted x of the hovered points
-/// (bars get none).
+/// crosshair `(x, strength)`: the amount-weighted x of the hovered marks
+/// that get one ([`crosshair_for`]).
 pub(crate) fn emphasis(layout: &ChartLayout, hover: &[Hover]) -> (Vec<Emphasis>, Option<(f32, f32)>) {
     let mut out = Vec::new();
     if layout.pie.is_some() {
@@ -207,9 +215,9 @@ pub(crate) fn emphasis(layout: &ChartLayout, hover: &[Hover]) -> (Vec<Emphasis>,
                 });
             }
         }
-        // Bars mark their category with the lighter fill; a crosshair
-        // through the group would only cut it.
-        if g.mark != Mark::Bar {
+        // By default only lines and areas get a crosshair: through a bar
+        // group or a scatter cloud it reads as a stray axis line.
+        if crosshair_for(layout, g.mark) {
             wx += item.anchor.x * a;
             wsum += a;
             strongest = strongest.max(a);
@@ -217,6 +225,13 @@ pub(crate) fn emphasis(layout: &ChartLayout, hover: &[Hover]) -> (Vec<Emphasis>,
     }
     let crosshair = (wsum > 0.0 && !layout.sparkline).then(|| (wx / wsum, strongest));
     (out, crosshair)
+}
+
+/// Whether a hovered mark of `mark` gets the crosshair: the x axis's
+/// [`Axis::crosshair`](crate::Axis::crosshair) setting, else lines and
+/// areas only.
+pub(crate) fn crosshair_for(layout: &ChartLayout, mark: Mark) -> bool {
+    layout.theme.crosshair.is_some() && layout.crosshair.unwrap_or(matches!(mark, Mark::Line | Mark::Area))
 }
 
 /// The vertical crosshair rectangle at `x` across `plot`, snapped to the

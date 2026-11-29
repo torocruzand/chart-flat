@@ -79,7 +79,7 @@ jobs:
       # The unit tests, tests/api.rs and tests/animation.rs (its frame-heavy
       # tests are ignored under Miri); the one-million-point test in
       # tests/sanitization.rs is too slow for the interpreter.
-      - run: cargo "+$NIGHTLY" miri test --lib --test api --test animation
+      - run: cargo "+$NIGHTLY" miri test --lib --test api --test animation --test parity --test destructive --test sanitization
 
   sanitizer:
     name: Sanitizer (address)

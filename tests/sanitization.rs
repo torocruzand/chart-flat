@@ -26,8 +26,12 @@ fn assert_finite_scene(chart: &Chart) {
             assert!(pts.iter().all(|p| p.is_finite()), "non-finite point in {seg:?}");
         }
     }
-    let png = chart.to_png().expect("png");
-    assert!(!png.is_empty());
+    // Rasterizing every hostile chart takes too long in Miri; the scene
+    // checks above still run there, and tests/api.rs covers the raster.
+    if !cfg!(miri) {
+        let png = chart.to_png().expect("png");
+        assert!(!png.is_empty());
+    }
 }
 
 #[test]
@@ -113,6 +117,7 @@ fn degenerate_canvas_sizes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a million points and a full raster; too slow under Miri")]
 fn many_points_are_downsampled_quickly() {
     let n = 1_000_000;
     let ys: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.001).sin() * 100.0).collect();

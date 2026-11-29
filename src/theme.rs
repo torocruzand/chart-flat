@@ -148,8 +148,8 @@ pub struct HoverStyle {
     pub halo_opacity: f32,
     /// OKLCH lightness added to a hovered bar (`0.08` is +8%).
     pub bar_lighten: f32,
-    /// How far a hovered pie or donut slice moves out from the center, in
-    /// pixels.
+    /// How far a hovered pie or donut slice's outer radius grows, in
+    /// pixels (its gaps to the neighbours keep their width).
     pub slice_offset: f32,
     /// Width of the vertical crosshair, in pixels.
     pub crosshair_width: f32,

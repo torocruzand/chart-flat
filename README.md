@@ -78,7 +78,7 @@ if let Some(hit) = chart.hit_test(320.0, 180.0) {
 }
 
 // Hover: the marks under the pointer grow inside a halo (bars lighten,
-// slices pop out, a crosshair follows) and a translucent tooltip lists
+// slices grow outward, a crosshair follows lines) and a translucent tooltip lists
 // every series at that x (index mode) or the nearest mark, kept inside
 // the canvas and off the title, legend and donut callout. The cached
 // layout is kept, so this is cheap per pointer move; animate the emphasis
