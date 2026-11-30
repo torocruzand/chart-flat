@@ -10,19 +10,25 @@ use eframe::egui::{
     TextureOptions, Vec2, text::LayoutJob,
 };
 
+use std::collections::HashMap;
+
+use chart_flat::svg_flat::{Color, SvgDocument};
+
 use crate::app::App;
 use crate::catalog::Section;
+use crate::icons::{self, BRAND_ACCENT, BRAND_INK, BRAND_LIGHT, Icon};
 
 /// Runs the playground in an eframe window.
 pub fn run() -> Result<(), Box<dyn Error>> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Rust Charts — Chart Playground (egui)")
-            .with_inner_size([1280.0, 860.0]),
+            .with_title("chart-flat — Chart Playground (egui)")
+            .with_inner_size(crate::window_size().map_or([1280.0, 800.0], |(w, h)| [w as f32, h as f32]))
+            .with_min_inner_size([640.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "Rust Charts Playground",
+        "chart-flat Playground",
         options,
         Box::new(|_cc| Ok(Box::new(EguiApp::default()))),
     )
@@ -36,6 +42,8 @@ struct EguiApp {
     last: Instant,
     /// Frames drawn, for `PLAYGROUND_SCREENSHOT`.
     frames: u32,
+    /// SVG icons and the logo rendered by svg-flat, by (key, color).
+    images: HashMap<(ImageKey, [u8; 4]), TextureHandle>,
 }
 
 impl Default for EguiApp {
@@ -45,12 +53,33 @@ impl Default for EguiApp {
             texture: None,
             last: Instant::now(),
             frames: 0,
+            images: HashMap::new(),
         }
     }
 }
 
-/// Accent blue of the playground.
-const ACCENT: Color32 = Color32::from_rgb(0x25, 0x7d, 0xe0);
+/// The chart-flat accent.
+const ACCENT: Color32 = rgb(BRAND_ACCENT);
+/// The sidebar ground (the brand ink).
+const SIDEBAR: Color32 = rgb(BRAND_INK);
+
+/// Which SVG document a cached texture shows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ImageKey {
+    Icon(Icon),
+    Logo,
+    Mark,
+}
+
+/// An svg-flat color as an egui one.
+const fn rgb(c: Color) -> Color32 {
+    Color32::from_rgb(c.r, c.g, c.b)
+}
+
+/// The svg-flat color of an egui one.
+fn svg_color(c: Color32) -> Color {
+    Color::rgb(c.r(), c.g(), c.b())
+}
 
 impl eframe::App for EguiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -65,15 +94,19 @@ impl eframe::App for EguiApp {
         self.last = now;
         self.app.tick(dt);
 
+        // Responsive: an icon rail under 900 points, no bottom panels
+        // under 640.
+        let size = ctx.content_rect().size();
+        let rail = size.x < 900.0;
         egui::Panel::left("nav")
             .resizable(false)
-            .exact_size(240.0)
+            .exact_size(if rail { 64.0 } else { 240.0 })
             .frame(
                 Frame::new()
-                    .fill(Color32::from_rgb(0x1f, 0x22, 0x2b))
-                    .inner_margin(Margin::same(14)),
+                    .fill(SIDEBAR)
+                    .inner_margin(Margin::same(if rail { 8 } else { 14 })),
             )
-            .show(ui, |ui| self.sidebar(ui));
+            .show(ui, |ui| self.sidebar(ui, rail));
         egui::Panel::top("top")
             .frame(
                 Frame::new()
@@ -81,15 +114,17 @@ impl eframe::App for EguiApp {
                     .fill(ui.visuals().panel_fill),
             )
             .show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("bottom")
-            .resizable(false)
-            .exact_size(230.0)
-            .frame(
-                Frame::new()
-                    .inner_margin(Margin::symmetric(20, 12))
-                    .fill(ui.visuals().panel_fill),
-            )
-            .show(ui, |ui| self.bottom(ui));
+        if size.y >= 640.0 {
+            egui::Panel::bottom("bottom")
+                .resizable(false)
+                .exact_size(if size.y >= 760.0 { 230.0 } else { 170.0 })
+                .frame(
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(20, 12))
+                        .fill(ui.visuals().panel_fill),
+                )
+                .show(ui, |ui| self.bottom(ui));
+        }
         egui::CentralPanel::default().show(ui, |ui| self.main(ui));
 
         // `PLAYGROUND_SCREENSHOT=<png>`: save the window once the entry
@@ -116,51 +151,115 @@ impl eframe::App for EguiApp {
 }
 
 impl EguiApp {
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Rust Charts").size(20.0).strong().color(Color32::WHITE));
-        ui.label(
-            RichText::new("Chart Playground v0.1.0")
-                .size(11.0)
-                .color(Color32::from_gray(170)),
-        );
-        ui.add_space(14.0);
+    /// An SVG document rendered by svg-flat into a texture of `px`
+    /// physical pixels per side, in `color` (cached).
+    fn svg_texture(
+        &mut self,
+        ctx: &egui::Context,
+        key: ImageKey,
+        doc: &SvgDocument,
+        (w, h): (f32, f32),
+        color: Color32,
+    ) -> Option<TextureHandle> {
+        let id = (key, color.to_array());
+        if let Some(t) = self.images.get(&id) {
+            return Some(t.clone());
+        }
+        let ppp = ctx.pixels_per_point().max(1.0);
+        let p = icons::pixmap(doc, (w * ppp) as u32, (h * ppp) as u32, svg_color(color))?;
+        let image = ColorImage::from_rgba_unmultiplied([p.width() as usize, p.height() as usize], p.data());
+        let t = ctx.load_texture("svg", image, TextureOptions::LINEAR);
+        self.images.insert(id, t.clone());
+        Some(t)
+    }
+
+    /// An icon as an egui image of `side` points.
+    fn icon(&mut self, ctx: &egui::Context, icon: Icon, side: f32, color: Color32) -> Option<egui::Image<'static>> {
+        let doc = icon.document()?;
+        let t = self.svg_texture(ctx, ImageKey::Icon(icon), &doc, (side, side), color)?;
+        Some(egui::Image::new(&t).fit_to_exact_size(Vec2::splat(side)))
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui, rail: bool) {
+        let ctx = ui.ctx().clone();
+        let (doc, key, size) = if rail {
+            (icons::mark(true), ImageKey::Mark, (40.0, 40.0))
+        } else {
+            (icons::logo(true), ImageKey::Logo, (176.0, 52.0))
+        };
+        if let Some(doc) = doc
+            && let Some(t) = self.svg_texture(&ctx, key, &doc, size, rgb(BRAND_LIGHT))
+        {
+            ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::new(size.0, size.1)));
+        }
+        ui.add_space(10.0);
         for (title, section) in [("CHARTS", Section::Charts), ("FEATURES", Section::Features)] {
-            ui.label(RichText::new(title).size(11.0).strong().color(Color32::from_gray(150)));
+            if rail {
+                ui.separator();
+            } else {
+                ui.label(RichText::new(title).size(11.0).strong().color(Color32::from_gray(150)));
+            }
             for i in self.app.visible(section) {
                 let selected = i == self.app.example;
-                let text = RichText::new(self.app.examples[i].nav).size(14.0).color(if selected {
+                let ink = if selected {
                     Color32::WHITE
                 } else {
-                    Color32::from_gray(205)
-                });
-                let button = egui::Button::new(text)
+                    Color32::from_gray(212)
+                };
+                let e = &self.app.examples[i];
+                let (nav, icon) = (e.nav, e.icon);
+                let Some(image) = self.icon(&ctx, icon, 18.0, ink) else {
+                    continue;
+                };
+                let button = if rail {
+                    egui::Button::image(image)
+                } else {
+                    egui::Button::image_and_text(image, RichText::new(nav).size(14.0).color(ink))
+                };
+                let button = button
                     .fill(if selected { ACCENT } else { Color32::TRANSPARENT })
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(6))
                     .min_size(Vec2::new(ui.available_width(), 30.0));
-                if ui.add(button).clicked() {
+                let response = ui.add(button);
+                let response = if rail { response.on_hover_text(nav) } else { response };
+                if response.clicked() {
                     self.app.select(i);
                 }
             }
             ui.add_space(12.0);
         }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.label(RichText::new("backend: egui").size(11.0).color(Color32::from_gray(150)));
-        });
+        if !rail {
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                ui.label(RichText::new("backend: egui").size(11.0).color(Color32::from_gray(150)));
+            });
+        }
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let mut search = self.app.search.clone();
+            let ctx = ui.ctx().clone();
+            let muted = ui.visuals().weak_text_color();
+            if let Some(image) = self.icon(&ctx, Icon::Search, 18.0, muted) {
+                ui.add(image);
+            }
             let edit = egui::TextEdit::singleline(&mut search)
-                .hint_text("Search examples…")
-                .desired_width(420.0);
+                .hint_text("Search examples...")
+                .desired_width(crate::between(ui.available_width() - 120.0, 120.0, 420.0));
             if ui.add(edit).changed() {
                 self.app.set_search(&search);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if self.app.dark { "Light mode" } else { "Dark mode" };
-                if ui.button(label).clicked() {
+                let (icon, tip) = if self.app.dark {
+                    (Icon::Sun, "Light mode")
+                } else {
+                    (Icon::Moon, "Dark mode")
+                };
+                let ink = ui.visuals().text_color();
+                if let Some(image) = self.icon(&ctx, icon, 18.0, ink)
+                    && ui.add(egui::Button::image(image)).on_hover_text(tip).clicked()
+                {
                     self.app.toggle_theme();
                 }
             });
@@ -168,18 +267,38 @@ impl EguiApp {
     }
 
     fn main(&mut self, ui: &mut egui::Ui) {
-        let [section, nav, variant] = self.app.breadcrumb();
-        ui.label(
-            RichText::new(format!("{section}  ›  {nav}  ›  {variant}"))
-                .size(13.0)
-                .weak(),
-        );
+        let ctx = ui.ctx().clone();
+        let crumbs = self.app.breadcrumb().map(str::to_owned);
+        let muted = ui.visuals().weak_text_color();
+        ui.horizontal(|ui| {
+            for (k, c) in crumbs.iter().enumerate() {
+                ui.label(RichText::new(c).size(13.0).color(muted));
+                if k < 2
+                    && let Some(image) = self.icon(&ctx, Icon::ChevronRight, 12.0, muted)
+                {
+                    ui.add(image);
+                }
+            }
+        });
+        let (title, subtitle, icon) = {
+            let e = self.app.current();
+            (e.title, e.subtitle, e.icon)
+        };
+        ui.horizontal(|ui| {
+            if let Some(image) = self.icon(&ctx, icon, 28.0, ACCENT) {
+                ui.add(image);
+            }
+            ui.label(RichText::new(title).size(26.0).strong());
+        });
+        if ui.available_height() > 360.0 {
+            ui.label(RichText::new(subtitle).size(14.0));
+        }
         let example = self.app.current();
-        ui.label(RichText::new(example.title).size(26.0).strong());
-        ui.label(RichText::new(example.subtitle).size(14.0));
         ui.add_space(8.0);
         let names: Vec<&str> = example.variants.iter().map(|v| v.name).collect();
-        ui.horizontal(|ui| {
+        // Pills wrap onto more rows in a narrow window.
+        let replay_icon = self.icon(&ctx, Icon::Replay, 18.0, ui.visuals().text_color());
+        ui.horizontal_wrapped(|ui| {
             for (k, name) in names.iter().enumerate() {
                 let on = k == self.app.variant;
                 let pill = egui::Button::new(RichText::new(*name).color(if on {
@@ -193,16 +312,19 @@ impl EguiApp {
                     self.app.select_variant(k);
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Replay").on_hover_text("Replay the animation").clicked() {
-                    self.app.replay();
-                }
-            });
+            if let Some(image) = replay_icon
+                && ui
+                    .add(egui::Button::image(image))
+                    .on_hover_text("Replay the animation")
+                    .clicked()
+            {
+                self.app.replay();
+            }
         });
         ui.add_space(8.0);
 
         // The chart: the viewport in physical pixels, events in chart pixels.
-        let avail = ui.available_size();
+        let avail = Vec2::new(ui.available_width(), ui.available_height().max(140.0));
         let ppp = ui.ctx().pixels_per_point();
         let (w, h) = ((avail.x * ppp).max(1.0) as u32, (avail.y * ppp).max(1.0) as u32);
         self.app.resize(w, h, ppp);
@@ -226,18 +348,27 @@ impl EguiApp {
     }
 
     fn bottom(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let example = self.app.current();
         let (about, features) = (example.about, example.features);
         let code = self.app.code().to_owned();
+        let code_icon = self.icon(&ctx, Icon::Code, 16.0, Color32::WHITE);
+        let info_icon = self.icon(&ctx, Icon::Info, 16.0, ui.visuals().text_color());
+        let check = self.icon(&ctx, Icon::Check, 14.0, Color32::from_rgb(0x00, 0x8a, 0x17));
         ui.columns(2, |cols| {
             let [left, right] = cols else { return };
             Frame::new()
-                .fill(Color32::from_rgb(0x1f, 0x22, 0x2b))
+                .fill(SIDEBAR)
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::same(14))
                 .show(left, |ui| {
                     ui.set_min_height(190.0);
-                    ui.label(RichText::new("</>  Code Example").strong().color(Color32::WHITE));
+                    ui.horizontal(|ui| {
+                        if let Some(i) = code_icon {
+                            ui.add(i);
+                        }
+                        ui.label(RichText::new("Code Example").strong().color(Color32::WHITE));
+                    });
                     ui.add_space(6.0);
                     ui.add(egui::Label::new(highlight(&code)).wrap_mode(egui::TextWrapMode::Extend));
                 });
@@ -247,13 +378,23 @@ impl EguiApp {
                 .inner_margin(Margin::same(14))
                 .show(right, |ui| {
                     ui.set_min_height(190.0);
-                    ui.label(RichText::new("About this example").strong());
+                    ui.horizontal(|ui| {
+                        if let Some(i) = info_icon {
+                            ui.add(i);
+                        }
+                        ui.label(RichText::new("About this example").strong());
+                    });
                     ui.add_space(4.0);
                     ui.label(about);
                     ui.add_space(8.0);
                     ui.label(RichText::new("Features demonstrated:").strong());
                     for f in features {
-                        ui.label(RichText::new(format!("+  {f}")).color(Color32::from_rgb(0x00, 0x8a, 0x17)));
+                        ui.horizontal(|ui| {
+                            if let Some(c) = check.clone() {
+                                ui.add(c);
+                            }
+                            ui.label(*f);
+                        });
                     }
                 });
         });

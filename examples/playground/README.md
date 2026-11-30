@@ -1,4 +1,4 @@
-# Rust Charts — Chart Playground
+# chart-flat — Chart Playground
 
 An interactive desktop showcase for [chart-flat](../../README.md) and
 [svg-flat](https://github.com/torocruzand/svg-flat): every chart type and
@@ -38,6 +38,23 @@ cargo run --release --features backend-egui,backend-slint -- --backend slint
 All three share `src/app.rs` (the state machine) and `src/catalog.rs` (the
 examples), so they behave the same way.
 
+## Branding, icons and layout
+
+The chart-flat logo (`assets/chart-flat-horizontal-dark.svg`, and the
+square mark on the collapsed sidebar) and every icon (search, sun/moon,
+chevrons, replay, code, info, checks, one per example) are SVG documents
+rendered by svg-flat in all three backends: drawn into the scene on the
+CPU backend, rasterized into textures for egui and images for Slint. No
+emoji or font glyphs are involved, so nothing draws as a missing box, and
+the playground doubles as an svg-flat integration test.
+
+The layout is responsive down to 640 × 420 (the minimum window size):
+* under 900 px of width the sidebar becomes an icon rail;
+* under 760 px of height the code and about panels shrink;
+* under 640 px of height they give way to the chart;
+* variant pills wrap onto more rows (CPU and egui);
+* the chart viewport follows every resize.
+
 ## What to try
 
 * **Sidebar:** chart types (Line, Bar, Pie & Doughnut, Scatter, Bubble,
@@ -72,7 +89,8 @@ cargo run --release -- --snapshot out.png <example> <variant> [light|dark] [x y]
 Here `<example>` and `<variant>` are indices in sidebar and pill order,
 and `x y` is an optional pointer position in logical pixels. The egui and
 Slint backends save a screenshot about 1.5 s after start, then quit, when
-`PLAYGROUND_SCREENSHOT=<png>` is set.
+`PLAYGROUND_SCREENSHOT=<png>` is set. `PLAYGROUND_SIZE=<w>x<h>` sets the
+window size (logical pixels) for every backend and for `--snapshot`.
 
 Text in all three charts uses the deterministic monoline font from
 chart-flat's test suite (`tests/support/vector_font.rs`). A real

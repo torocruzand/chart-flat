@@ -1,19 +1,30 @@
-//! The CPU backend's chrome, drawn entirely with svg-flat: sidebar, top
-//! bar with search and theme switch, breadcrumb, title, variant pills,
-//! replay button, the chart card, the code panel and the about panel.
-//! Everything is laid out in logical pixels and drawn at the HiDPI scale;
-//! text goes through the same vector font as the charts.
+//! The CPU backend's chrome, drawn entirely with svg-flat: the chart-flat
+//! logo and every icon are SVG documents ([`crate::icons`]), text goes
+//! through the same vector font as the charts.
+//!
+//! The layout is responsive, in logical pixels drawn at the HiDPI scale:
+//!
+//! * the sidebar is 240 px wide, 200 px under 1100 px, and an icon rail of
+//!   64 px (the chart-flat mark and one icon per example) under 900 px;
+//! * variant pills wrap onto as many rows as they need;
+//! * the header loses its subtitle under 700 px of height;
+//! * the code and about panels shrink under 760 px of height and leave
+//!   room for the chart under 640 px; the about panel goes first when the
+//!   content is narrower than 640 px;
+//! * the chart keeps at least 140 px of height.
 
 use chart_flat::SharedOutliner;
 use chart_flat::svg_flat::{
     ClipPath, ClipShape, Color, FillCommand, FillRule, GlyphOutliner, LayerCommand, LineCap, LineJoin, Paint, Path,
-    Pixmap, Point, RasterOptions, Rasterizer, Rect, RenderLimits, StrokeCommand, StrokeStyle, TextAnchor, TextRequest,
-    Transform, VectorScene,
+    Pixmap, RasterOptions, Rasterizer, Rect, RenderLimits, StrokeCommand, StrokeStyle, SvgDocument, TextAnchor,
+    TextRequest, Transform, VectorScene,
 };
 
 use crate::app::App;
+use crate::between;
 use crate::catalog::Section;
 use crate::code::{Kind, tokens};
+use crate::icons::{self, BRAND_ACCENT, BRAND_INK, Icon};
 
 /// Font family passed to the vector font (which ignores it).
 const FAMILY: &str = "sans-serif";
@@ -47,81 +58,162 @@ struct Palette {
     crumb: Color,
 }
 
-const SIDEBAR: Color = Color::rgb(0x1f, 0x22, 0x2b);
-const SIDEBAR_TEXT: Color = Color::rgb(0xcf, 0xd3, 0xdc);
-const SIDEBAR_MUTED: Color = Color::rgb(0x8b, 0x91, 0x9e);
-const ACCENT: Color = Color::rgb(0x25, 0x7d, 0xe0);
-const CODE_BG: Color = Color::rgb(0x1f, 0x22, 0x2b);
+const SIDEBAR: Color = BRAND_INK;
+const SIDEBAR_TEXT: Color = Color::rgb(0xd5, 0xd8, 0xde);
+const SIDEBAR_MUTED: Color = Color::rgb(0x8d, 0x93, 0x9e);
+const SIDEBAR_HOVER: Color = Color::rgb(0x31, 0x35, 0x3c);
+const ACCENT: Color = BRAND_ACCENT;
+const CODE_BG: Color = BRAND_INK;
 const CHECK: Color = Color::rgb(0x00, 0x8a, 0x17);
 
 fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: Color::rgb(0x11, 0x12, 0x16),
+            bg: Color::rgb(0x11, 0x12, 0x14),
             card: Color::rgb(0x19, 0x19, 0x19),
-            border: Color::rgb(0x2c, 0x2f, 0x37),
+            border: Color::rgb(0x2e, 0x30, 0x35),
             text: Color::rgb(0xef, 0xef, 0xef),
             muted: Color::rgb(0x9c, 0x9c, 0x9c),
-            pill: Color::rgb(0x26, 0x29, 0x31),
-            crumb: Color::rgb(0x22, 0x25, 0x2c),
+            pill: Color::rgb(0x27, 0x29, 0x2e),
+            crumb: Color::rgb(0x23, 0x25, 0x29),
         }
     } else {
         Palette {
-            bg: Color::rgb(0xf4, 0xf5, 0xf9),
+            bg: Color::rgb(0xf4, 0xf5, 0xf7),
             card: Color::rgb(0xff, 0xff, 0xff),
-            border: Color::rgb(0xe3, 0xe5, 0xec),
+            border: Color::rgb(0xe3, 0xe5, 0xea),
             text: Color::rgb(0x19, 0x19, 0x19),
             muted: Color::rgb(0x66, 0x66, 0x66),
-            pill: Color::rgb(0xee, 0xf0, 0xf5),
-            crumb: Color::rgb(0xea, 0xec, 0xf2),
+            pill: Color::rgb(0xef, 0xf0, 0xf3),
+            crumb: Color::rgb(0xea, 0xec, 0xf0),
         }
     }
 }
 
-/// `v` limited to `lo..=hi` (`lo` for NaN; `f32::clamp` panics on NaN
-/// bounds, so chart-flat's clippy settings ban it).
-fn between(v: f32, lo: f32, hi: f32) -> f32 {
-    if v.is_nan() { lo } else { v.max(lo).min(hi) }
-}
+/// Pill height and the gaps around pills, in logical pixels.
+const PILL_H: f32 = 34.0;
+const PILL_GAP: f32 = 8.0;
+/// Width of the replay button and its gap.
+const REPLAY_W: f32 = 56.0;
 
 /// Logical layout of the window (before scaling).
 struct Layout {
     sidebar: f32,
+    rail: bool,
     top: f32,
     content_x: f32,
     content_w: f32,
+    header_h: f32,
+    subtitle: bool,
     card: Rect,
-    pills_y: f32,
+    pills: Vec<(usize, Rect)>,
     chart: Rect,
-    bottom: Rect,
+    code: Option<Rect>,
+    about: Option<Rect>,
 }
 
-fn layout(w: f32, h: f32) -> Layout {
-    let sidebar = 240.0;
-    let top = 64.0;
-    let content_x = sidebar + 28.0;
-    let content_w = (w - content_x - 28.0).max(200.0);
-    let bottom_h = 230.0;
-    let card_y = top + 128.0;
-    let card_bottom = (h - 24.0 - bottom_h - 16.0).max(card_y + 160.0);
+/// The layout for a `w × h` logical window whose variant pills have the
+/// widths `pill_w` (logical pixels).
+fn layout(w: f32, h: f32, pill_w: &[f32]) -> Layout {
+    let (sidebar, rail) = if w >= 1100.0 {
+        (240.0, false)
+    } else if w >= 900.0 {
+        (200.0, false)
+    } else {
+        (64.0, true)
+    };
+    let margin = if w >= 900.0 { 28.0 } else { 16.0 };
+    let top = if h >= 600.0 { 64.0 } else { 56.0 };
+    let content_x = sidebar + margin;
+    let content_w = (w - content_x - margin).max(240.0);
+    let subtitle = h >= 700.0;
+    let header_h = if subtitle { 128.0 } else { 88.0 };
+    let card_y = top + header_h;
+    // Pills flow onto rows inside the card, left of the replay button.
+    let inner = content_w - 32.0 - REPLAY_W;
+    let (mut x, mut row) = (0.0f32, 0usize);
+    let mut placed = Vec::with_capacity(pill_w.len());
+    for (k, &pw) in pill_w.iter().enumerate() {
+        let pw = pw.min(inner);
+        if x > 0.0 && x + pw > inner {
+            row += 1;
+            x = 0.0;
+        }
+        placed.push((k, row, x, pw));
+        x += pw + PILL_GAP;
+    }
+    let rows = placed.last().map_or(1, |p| p.1 + 1);
+    let pills_h = rows as f32 * PILL_H + (rows as f32 - 1.0) * PILL_GAP;
+    // Bottom panels: full, compact, or none, as the height allows; the
+    // chart keeps at least 140 px.
+    let chrome = card_y + 16.0 + pills_h + 12.0 + 16.0 + 24.0;
+    let bottom_h = if h >= 760.0 {
+        230.0
+    } else if h >= 640.0 {
+        170.0
+    } else {
+        0.0
+    };
+    let bottom_h = if h - chrome - bottom_h - 16.0 < 140.0 {
+        0.0
+    } else {
+        bottom_h
+    };
+    let card_bottom = if bottom_h > 0.0 {
+        h - 24.0 - bottom_h - 16.0
+    } else {
+        h - 24.0
+    };
+    let card_bottom = card_bottom.max(chrome - 24.0 + 140.0);
     let card = Rect::from_xywh(content_x, card_y, content_w, card_bottom - card_y);
     let pills_y = card.y0 + 16.0;
+    let pills = placed
+        .into_iter()
+        .map(|(k, row, x, pw)| {
+            let y = pills_y + row as f32 * (PILL_H + PILL_GAP);
+            (k, Rect::from_xywh(card.x0 + 16.0 + x, y, pw, PILL_H))
+        })
+        .collect();
+    let chart_y = pills_y + pills_h + 12.0;
     let chart = Rect::from_xywh(
         card.x0 + 12.0,
-        pills_y + 46.0,
+        chart_y,
         card.width() - 24.0,
-        (card.y1 - pills_y - 58.0).max(80.0),
+        (card.y1 - chart_y - 12.0).max(80.0),
     );
-    let bottom = Rect::from_xywh(content_x, card.y1 + 16.0, content_w, bottom_h);
+    let (code, about) = if bottom_h > 0.0 {
+        let y = card.y1 + 16.0;
+        if content_w >= 640.0 {
+            let gap = 16.0;
+            let code_w = ((content_w - gap) * 0.58).round();
+            (
+                Some(Rect::from_xywh(content_x, y, code_w, bottom_h)),
+                Some(Rect::from_xywh(
+                    content_x + code_w + gap,
+                    y,
+                    content_w - code_w - gap,
+                    bottom_h,
+                )),
+            )
+        } else {
+            (Some(Rect::from_xywh(content_x, y, content_w, bottom_h)), None)
+        }
+    } else {
+        (None, None)
+    };
     Layout {
         sidebar,
+        rail,
         top,
         content_x,
         content_w,
+        header_h,
+        subtitle,
         card,
-        pills_y,
+        pills,
         chart,
-        bottom,
+        code,
+        about,
     }
 }
 
@@ -149,10 +241,19 @@ impl Ui {
         }
     }
 
-    /// The chart viewport in physical pixels for a `w × h` window at
-    /// `scale`.
-    pub fn chart_rect(w: u32, h: u32, scale: f32) -> Rect {
-        let l = layout(w as f32 / scale, h as f32 / scale);
+    /// Widths of the current example's variant pills, in logical pixels.
+    fn pill_widths(&self, app: &App) -> Vec<f32> {
+        app.current()
+            .variants
+            .iter()
+            .map(|v| measure(&*self.font, v.name, 13.0, 500, 1.0) + 28.0)
+            .collect()
+    }
+
+    /// The chart viewport in physical pixels for `app` in a `w × h` window
+    /// at `scale`.
+    pub fn chart_rect(&self, app: &App, w: u32, h: u32, scale: f32) -> Rect {
+        let l = layout(w as f32 / scale, h as f32 / scale, &self.pill_widths(app));
         let c = l.chart;
         Rect::from_xywh(
             (c.x0 * scale).round(),
@@ -175,7 +276,7 @@ impl Ui {
     #[expect(clippy::too_many_lines, reason = "the whole window, top to bottom")]
     pub fn draw(&mut self, app: &App, w: u32, h: u32, scale: f32) -> &Pixmap {
         let (lw, lh) = (w as f32 / scale, h as f32 / scale);
-        let l = layout(lw, lh);
+        let l = layout(lw, lh, &self.pill_widths(app));
         let p = palette(app.dark);
         self.hits.clear();
         self.scene.clear();
@@ -188,57 +289,78 @@ impl Ui {
         };
 
         d.rect(Rect::from_xywh(0.0, 0.0, lw, lh), 0.0, p.bg);
-        // Sidebar.
+
+        // Sidebar: the logo (or the mark on the rail), then the examples.
         d.rect(Rect::from_xywh(0.0, 0.0, l.sidebar, lh), 0.0, SIDEBAR);
-        for (k, bh) in [14.0f32, 22.0, 30.0].iter().enumerate() {
-            let x = 22.0 + k as f32 * 9.0;
-            d.rect(Rect::from_xywh(x, 50.0 - bh, 6.0, *bh), 2.0, ACCENT);
+        if l.rail {
+            if let Some(mark) = icons::mark(true) {
+                d.doc(&mark, Rect::from_xywh(14.0, 14.0, 36.0, 36.0), SIDEBAR_TEXT);
+            }
+        } else if let Some(logo) = icons::logo(true) {
+            d.doc(&logo, Rect::from_xywh(18.0, 16.0, l.sidebar - 60.0, 40.0), SIDEBAR_TEXT);
         }
-        d.text("Rust Charts", 60.0, 34.0, 18.0, 700, Color::WHITE, TextAnchor::Start);
-        d.text(
-            "Chart Playground v0.1.0",
-            60.0,
-            52.0,
-            11.0,
-            400,
-            SIDEBAR_MUTED,
-            TextAnchor::Start,
-        );
-        let mut y = 84.0;
+        // Rows shrink so every example fits the window's height.
+        let count = app.visible(Section::Charts).len() + app.visible(Section::Features).len();
+        let header = if l.rail { 2.0 * 24.0 } else { 2.0 * 34.0 };
+        let fit = (lh - 76.0 - header - 30.0) / count.max(1) as f32;
+        let row_h = between(fit - 2.0, 24.0, if l.rail { 36.0 } else { 34.0 });
+        let mut y = 76.0;
         for (title, section) in [("CHARTS", Section::Charts), ("FEATURES", Section::Features)] {
-            d.text(title, 22.0, y, 11.0, 600, SIDEBAR_MUTED, TextAnchor::Start);
-            y += 12.0;
+            if l.rail {
+                d.rect(Rect::from_xywh(16.0, y + 2.0, 32.0, 1.0), 0.0, SIDEBAR_HOVER);
+                y += 10.0;
+            } else {
+                d.text(title, 22.0, y + 10.0, 11.0, 600, SIDEBAR_MUTED, TextAnchor::Start);
+                y += 20.0;
+            }
             for i in app.visible(section) {
-                let r = Rect::from_xywh(12.0, y, l.sidebar - 24.0, 32.0);
                 let on = i == app.example;
+                let r = if l.rail {
+                    Rect::from_xywh(10.0, y, 44.0, row_h)
+                } else {
+                    Rect::from_xywh(12.0, y, l.sidebar - 24.0, row_h)
+                };
                 if on {
                     d.rect(r, 7.0, ACCENT);
                 }
-                let color = if on { Color::WHITE } else { SIDEBAR_TEXT };
-                let weight = if on { 600 } else { 400 };
-                d.text(
-                    app.examples[i].nav,
-                    26.0,
-                    y + 21.0,
-                    13.5,
-                    weight,
-                    color,
-                    TextAnchor::Start,
-                );
+                let ink = if on { Color::WHITE } else { SIDEBAR_TEXT };
+                let e = &app.examples[i];
+                if let Some(icon) = e.icon.document() {
+                    let ix = r.x0 + 12.0;
+                    d.doc(
+                        &icon,
+                        Rect::from_xywh(ix, r.y0 + (r.height() - 18.0) / 2.0, 18.0, 18.0),
+                        ink,
+                    );
+                }
+                if !l.rail {
+                    let weight = if on { 600 } else { 400 };
+                    d.text(
+                        e.nav,
+                        r.x0 + 40.0,
+                        r.y0 + r.height() / 2.0 + 5.0,
+                        13.5,
+                        weight,
+                        ink,
+                        TextAnchor::Start,
+                    );
+                }
                 self.hits.push((d.px(r), Action::Example(i)));
-                y += 34.0;
+                y += r.height() + 2.0;
             }
-            y += 18.0;
+            y += 14.0;
         }
-        d.text(
-            "backend: CPU · svg-flat",
-            22.0,
-            lh - 20.0,
-            11.0,
-            400,
-            SIDEBAR_MUTED,
-            TextAnchor::Start,
-        );
+        if !l.rail {
+            d.text(
+                "backend: CPU · svg-flat",
+                22.0,
+                lh - 18.0,
+                11.0,
+                400,
+                SIDEBAR_MUTED,
+                TextAnchor::Start,
+            );
+        }
 
         // Top bar: search and the theme switch.
         d.rect(Rect::from_xywh(l.sidebar, 0.0, lw - l.sidebar, l.top), 0.0, p.card);
@@ -247,16 +369,24 @@ impl Ui {
             0.0,
             p.border,
         );
-        let sw = between(l.content_w * 0.5, 220.0, 480.0);
-        let search = Rect::from_xywh(l.content_x + (l.content_w - sw) / 2.0 - 40.0, 14.0, sw, 36.0);
+        let toggle = Rect::from_xywh(lw - 16.0 - 76.0, (l.top - 36.0) / 2.0, 76.0, 36.0);
+        let sw = between(l.content_w * 0.5, 160.0, 480.0).min(toggle.x0 - l.content_x - 16.0);
+        let search = Rect::from_xywh(l.content_x, (l.top - 36.0) / 2.0, sw, 36.0);
         d.rect(search, 8.0, p.bg);
         d.outline(search, 8.0, if self.search_focused { ACCENT } else { p.border });
-        d.magnifier(search.x0 + 18.0, search.y0 + 18.0, p.muted);
+        if let Some(icon) = Icon::Search.document() {
+            d.doc(
+                &icon,
+                Rect::from_xywh(search.x0 + 10.0, search.y0 + 9.0, 18.0, 18.0),
+                p.muted,
+            );
+        }
         let (query, ink) = if app.search.is_empty() {
             ("Search examples...".to_owned(), p.muted)
         } else {
             (app.search.clone(), p.text)
         };
+        d.clip(search);
         let end = d.text(
             &query,
             search.x0 + 36.0,
@@ -270,171 +400,181 @@ impl Ui {
             let x = if app.search.is_empty() { search.x0 + 36.0 } else { end };
             d.rect(Rect::from_xywh(x + 1.0, search.y0 + 10.0, 1.5, 16.0), 0.0, ACCENT);
         }
+        d.unclip();
         self.hits.push((d.px(search), Action::Search));
-        let toggle = Rect::from_xywh(lw - 28.0 - 76.0, 14.0, 76.0, 36.0);
         d.rect(toggle, 18.0, p.pill);
         let knob = if app.dark { toggle.x0 + 40.0 } else { toggle.x0 + 4.0 };
         d.rect(Rect::from_xywh(knob, toggle.y0 + 4.0, 32.0, 28.0), 14.0, p.card);
-        d.sun(
-            toggle.x0 + 20.0,
-            toggle.y0 + 18.0,
-            if app.dark { p.muted } else { ACCENT },
-        );
-        let (moon, ground) = if app.dark { (ACCENT, p.card) } else { (p.muted, p.pill) };
-        d.moon(toggle.x0 + 56.0, toggle.y0 + 18.0, moon, ground);
+        let (sun, moon) = if app.dark { (p.muted, ACCENT) } else { (ACCENT, p.muted) };
+        if let (Some(s), Some(m)) = (Icon::Sun.document(), Icon::Moon.document()) {
+            d.doc(&s, Rect::from_xywh(toggle.x0 + 11.0, toggle.y0 + 9.0, 18.0, 18.0), sun);
+            d.doc(&m, Rect::from_xywh(toggle.x0 + 47.0, toggle.y0 + 9.0, 18.0, 18.0), moon);
+        }
         self.hits.push((d.px(toggle), Action::Theme));
 
-        // Breadcrumb, title, subtitle.
-        let [section, nav, variant] = app.breadcrumb();
-        let crumb = format!("{section}   >   {nav}   >   {variant}");
-        let cw = d.measure(&crumb, 12.5, 400);
-        d.rect(
-            Rect::from_xywh(l.content_x, l.top + 14.0, cw + 24.0, 28.0),
-            6.0,
-            p.crumb,
-        );
-        d.text(
-            &crumb,
-            l.content_x + 12.0,
-            l.top + 32.5,
-            12.5,
-            400,
-            p.muted,
-            TextAnchor::Start,
-        );
+        // Breadcrumb (SVG chevrons), title and, when there is room, the
+        // subtitle.
+        let crumb_y = l.top + 14.0;
+        let crumbs = app.breadcrumb();
+        let mut x = l.content_x + 12.0;
+        let chevron = Icon::ChevronRight.document();
+        let widths: Vec<f32> = crumbs.iter().map(|c| d.measure(c, 12.5, 400)).collect();
+        let total: f32 = widths.iter().sum::<f32>() + 2.0 * 22.0;
+        d.rect(Rect::from_xywh(l.content_x, crumb_y, total + 24.0, 28.0), 6.0, p.crumb);
+        for (k, (c, cw)) in crumbs.iter().zip(&widths).enumerate() {
+            d.text(c, x, crumb_y + 18.5, 12.5, 400, p.muted, TextAnchor::Start);
+            x += cw;
+            if k < 2
+                && let Some(ch) = &chevron
+            {
+                d.doc(ch, Rect::from_xywh(x + 4.0, crumb_y + 8.0, 12.0, 12.0), p.muted);
+                x += 22.0;
+            }
+        }
         let example = app.current();
-        d.line_icon(l.content_x + 2.0, l.top + 58.0, 34.0, ACCENT);
+        let title_y = crumb_y + 28.0 + if l.subtitle { 44.0 } else { 34.0 };
+        if let Some(icon) = example.icon.document() {
+            d.doc(&icon, Rect::from_xywh(l.content_x, title_y - 26.0, 32.0, 32.0), ACCENT);
+        }
+        let size = if l.subtitle { 26.0 } else { 22.0 };
         d.text(
             example.title,
-            l.content_x + 46.0,
-            l.top + 84.0,
-            26.0,
+            l.content_x + 44.0,
+            title_y,
+            size,
             700,
             p.text,
             TextAnchor::Start,
         );
-        d.text(
-            example.subtitle,
-            l.content_x + 46.0,
-            l.top + 106.0,
-            13.5,
-            400,
-            p.muted,
-            TextAnchor::Start,
-        );
+        if l.subtitle {
+            d.text(
+                example.subtitle,
+                l.content_x + 44.0,
+                title_y + 22.0,
+                13.5,
+                400,
+                p.muted,
+                TextAnchor::Start,
+            );
+        }
+        let _ = l.header_h;
 
-        // The chart card: pills, replay, and room for the chart's frame
-        // (copied by the backend into `chart_rect`).
+        // The chart card: wrapped pills, replay, and room for the chart's
+        // frame (copied by the backend into `chart_rect`).
         d.rect(l.card, 12.0, p.card);
         d.outline(l.card, 12.0, p.border);
-        let mut x = l.card.x0 + 16.0;
-        for (k, v) in example.variants.iter().enumerate() {
-            let tw = d.measure(v.name, 13.0, 500);
-            let r = Rect::from_xywh(x, l.pills_y, tw + 28.0, 34.0);
-            if r.x1 > l.card.x1 - 70.0 {
-                break;
-            }
+        for &(k, r) in &l.pills {
+            let Some(v) = example.variants.get(k) else { continue };
             let on = k == app.variant;
             d.rect(r, 8.0, if on { ACCENT } else { p.pill });
             let ink = if on { Color::WHITE } else { p.text };
-            d.text(v.name, x + 14.0, l.pills_y + 22.0, 13.0, 500, ink, TextAnchor::Start);
+            d.clip(r);
+            d.text(v.name, r.x0 + 14.0, r.y0 + 22.0, 13.0, 500, ink, TextAnchor::Start);
+            d.unclip();
             self.hits.push((d.px(r), Action::Variant(k)));
-            x = r.x1 + 8.0;
         }
-        let replay = Rect::from_xywh(l.card.x1 - 16.0 - 40.0, l.pills_y - 3.0, 40.0, 40.0);
+        let replay = Rect::from_xywh(l.card.x1 - 16.0 - 40.0, l.card.y0 + 13.0, 40.0, 40.0);
         d.rect(replay, 8.0, p.card);
         d.outline(replay, 8.0, p.border);
-        d.replay_icon(replay.x0 + 20.0, replay.y0 + 20.0, p.text);
+        if let Some(icon) = Icon::Replay.document() {
+            d.doc(
+                &icon,
+                Rect::from_xywh(replay.x0 + 10.0, replay.y0 + 10.0, 20.0, 20.0),
+                p.text,
+            );
+        }
         self.hits.push((d.px(replay), Action::Replay));
 
         // Code panel.
-        let gap = 16.0;
-        let code_w = ((l.bottom.width() - gap) * 0.58).round();
-        let code = Rect::from_xywh(l.bottom.x0, l.bottom.y0, code_w, l.bottom.height());
-        d.rect(code, 10.0, CODE_BG);
-        d.text(
-            "</>",
-            code.x0 + 18.0,
-            code.y0 + 30.0,
-            14.0,
-            600,
-            SIDEBAR_TEXT,
-            TextAnchor::Start,
-        );
-        d.text(
-            "Code Example",
-            code.x0 + 50.0,
-            code.y0 + 30.0,
-            15.0,
-            600,
-            Color::WHITE,
-            TextAnchor::Start,
-        );
-        d.text(
-            "Rust",
-            code.x1 - 18.0,
-            code.y0 + 30.0,
-            13.0,
-            400,
-            SIDEBAR_MUTED,
-            TextAnchor::End,
-        );
-        d.rect(
-            Rect::from_xywh(code.x0, code.y0 + 46.0, code.width(), 1.0),
-            0.0,
-            Color::rgb(0x2e, 0x32, 0x3d),
-        );
-        d.clip(Rect::from_xywh(
-            code.x0 + 1.0,
-            code.y0 + 47.0,
-            code.width() - 2.0,
-            code.height() - 48.0,
-        ));
-        d.code(app.code(), code.x0 + 18.0, code.y0 + 72.0, 12.5);
-        d.unclip();
+        if let Some(code) = l.code {
+            d.rect(code, 10.0, CODE_BG);
+            if let Some(icon) = Icon::Code.document() {
+                d.doc(
+                    &icon,
+                    Rect::from_xywh(code.x0 + 16.0, code.y0 + 14.0, 20.0, 20.0),
+                    SIDEBAR_TEXT,
+                );
+            }
+            d.text(
+                "Code Example",
+                code.x0 + 46.0,
+                code.y0 + 30.0,
+                15.0,
+                600,
+                Color::WHITE,
+                TextAnchor::Start,
+            );
+            d.text(
+                "Rust",
+                code.x1 - 18.0,
+                code.y0 + 30.0,
+                13.0,
+                400,
+                SIDEBAR_MUTED,
+                TextAnchor::End,
+            );
+            d.rect(
+                Rect::from_xywh(code.x0, code.y0 + 46.0, code.width(), 1.0),
+                0.0,
+                SIDEBAR_HOVER,
+            );
+            d.clip(Rect::from_xywh(
+                code.x0 + 1.0,
+                code.y0 + 47.0,
+                code.width() - 2.0,
+                code.height() - 48.0,
+            ));
+            d.code(app.code(), code.x0 + 18.0, code.y0 + 72.0, 12.5);
+            d.unclip();
+        }
 
         // About panel.
-        let about = Rect::from_xywh(
-            code.x1 + gap,
-            l.bottom.y0,
-            l.bottom.width() - code_w - gap,
-            l.bottom.height(),
-        );
-        d.rect(about, 10.0, p.card);
-        d.outline(about, 10.0, p.border);
-        d.info_icon(about.x0 + 26.0, about.y0 + 26.0, p.text);
-        d.text(
-            "About this example",
-            about.x0 + 46.0,
-            about.y0 + 31.0,
-            15.0,
-            600,
-            p.text,
-            TextAnchor::Start,
-        );
-        d.clip(about);
-        let mut y = about.y0 + 58.0;
-        for line in d.wrap(example.about, about.width() - 40.0, 12.5) {
-            d.text(&line, about.x0 + 20.0, y, 12.5, 400, p.muted, TextAnchor::Start);
-            y += 17.0;
+        if let Some(about) = l.about {
+            d.rect(about, 10.0, p.card);
+            d.outline(about, 10.0, p.border);
+            if let Some(icon) = Icon::Info.document() {
+                d.doc(
+                    &icon,
+                    Rect::from_xywh(about.x0 + 16.0, about.y0 + 14.0, 20.0, 20.0),
+                    p.text,
+                );
+            }
+            d.text(
+                "About this example",
+                about.x0 + 46.0,
+                about.y0 + 31.0,
+                15.0,
+                600,
+                p.text,
+                TextAnchor::Start,
+            );
+            d.clip(about);
+            let mut y = about.y0 + 58.0;
+            for line in d.wrap(example.about, about.width() - 40.0, 12.5) {
+                d.text(&line, about.x0 + 20.0, y, 12.5, 400, p.muted, TextAnchor::Start);
+                y += 17.0;
+            }
+            y += 8.0;
+            d.text(
+                "Features demonstrated:",
+                about.x0 + 20.0,
+                y,
+                12.5,
+                600,
+                p.text,
+                TextAnchor::Start,
+            );
+            y += 20.0;
+            let check = Icon::Check.document();
+            for f in example.features {
+                if let Some(c) = &check {
+                    d.doc(c, Rect::from_xywh(about.x0 + 18.0, y - 12.0, 15.0, 15.0), CHECK);
+                }
+                d.text(f, about.x0 + 42.0, y, 12.5, 400, p.text, TextAnchor::Start);
+                y += 18.0;
+            }
+            d.unclip();
         }
-        y += 8.0;
-        d.text(
-            "Features demonstrated:",
-            about.x0 + 20.0,
-            y,
-            12.5,
-            600,
-            p.text,
-            TextAnchor::Start,
-        );
-        y += 20.0;
-        for f in example.features {
-            d.check(about.x0 + 26.0, y - 4.0, CHECK);
-            d.text(f, about.x0 + 42.0, y, 12.5, 400, p.text, TextAnchor::Start);
-            y += 18.0;
-        }
-        d.unclip();
 
         let opts = RasterOptions::default().limits(self.scene.limits());
         if self.raster.render_into(&self.scene, &mut self.pixmap, &opts).is_err() {
@@ -442,6 +582,14 @@ impl Ui {
         }
         &self.pixmap
     }
+}
+
+/// Advance of `text` in logical pixels at HiDPI `s`.
+fn measure(font: &(dyn GlyphOutliner + Send + Sync), text: &str, size: f32, weight: u16, s: f32) -> f32 {
+    TextRequest::new(text, FAMILY, size * s)
+        .weight(weight)
+        .layout(font, TextAnchor::Start)
+        .map_or(0.0, |t| t.advance / s)
 }
 
 /// A drawing context in logical pixels, scaled to physical ones.
@@ -492,6 +640,12 @@ impl Draw<'_> {
         self.stroke(path, color, 1.0);
     }
 
+    /// An SVG document (an icon or the logo) fitted to `r`, in `color`.
+    fn doc(&mut self, doc: &SvgDocument, r: Rect, color: Color) {
+        let r = self.px(r);
+        icons::draw(self.scene, doc, (r.x0, r.y0, r.width(), r.height()), color);
+    }
+
     /// Draws `text` with its baseline at `(x, y)`; returns where it ends.
     #[expect(clippy::too_many_arguments, reason = "a drawing helper")]
     fn text(&mut self, text: &str, x: f32, y: f32, size: f32, weight: u16, color: Color, anchor: TextAnchor) -> f32 {
@@ -506,10 +660,7 @@ impl Draw<'_> {
 
     /// Advance of `text` in logical pixels.
     fn measure(&self, text: &str, size: f32, weight: u16) -> f32 {
-        TextRequest::new(text, FAMILY, size * self.s)
-            .weight(weight)
-            .layout(self.font, TextAnchor::Start)
-            .map_or(0.0, |t| t.advance / self.s)
+        measure(self.font, text, size, weight, self.s)
     }
 
     /// `text` broken into lines at most `width` wide.
@@ -543,21 +694,21 @@ impl Draw<'_> {
                 y += size * 1.6;
                 continue;
             }
-            let color = match t.kind {
-                Kind::Keyword => Color::rgb(0xc6, 0x78, 0xdd),
-                Kind::String => Color::rgb(0xe5, 0xc0, 0x7b),
-                Kind::Number => Color::rgb(0xd1, 0x9a, 0x66),
-                Kind::Method => Color::rgb(0x61, 0xaf, 0xef),
-                Kind::Type => Color::rgb(0x56, 0xb6, 0xc2),
-                Kind::Comment => Color::rgb(0x7f, 0x84, 0x8e),
-                Kind::Plain => Color::rgb(0xdc, 0xdf, 0xe4),
-            };
             if t.text.trim().is_empty() {
                 // Whitespace draws nothing (and reports no advance): the
                 // font's space is 0.26 em.
                 x += t.text.chars().count() as f32 * size * SPACE_EM;
                 continue;
             }
+            let color = match t.kind {
+                Kind::Keyword => Color::rgb(0xc6, 0x78, 0xdd),
+                Kind::String => Color::rgb(0xe5, 0xc0, 0x7b),
+                Kind::Number => Color::rgb(0xf2, 0x9a, 0x6b),
+                Kind::Method => Color::rgb(0x61, 0xaf, 0xef),
+                Kind::Type => Color::rgb(0x56, 0xb6, 0xc2),
+                Kind::Comment => Color::rgb(0x7f, 0x84, 0x8e),
+                Kind::Plain => Color::rgb(0xdc, 0xdf, 0xe4),
+            };
             x = self.text(t.text, x, y, size, 400, color, TextAnchor::Start);
         }
     }
@@ -575,78 +726,5 @@ impl Draw<'_> {
 
     fn unclip(&mut self) {
         let _ = self.scene.pop_layer();
-    }
-
-    // Icons, drawn as paths.
-
-    fn magnifier(&mut self, cx: f32, cy: f32, color: Color) {
-        self.stroke(Path::circle(cx - 1.0, cy - 1.0, 5.5), color, 1.6);
-        let mut h = Path::new();
-        h.move_to(Point::new(cx + 3.0, cy + 3.0));
-        h.line_to(Point::new(cx + 7.0, cy + 7.0));
-        self.stroke(h, color, 1.6);
-    }
-
-    fn sun(&mut self, cx: f32, cy: f32, color: Color) {
-        self.fill(Path::circle(cx, cy, 4.0), color);
-        let mut rays = Path::new();
-        for k in 0..8 {
-            let a = k as f32 * std::f32::consts::FRAC_PI_4;
-            rays.move_to(Point::new(cx + 6.5 * a.cos(), cy + 6.5 * a.sin()));
-            rays.line_to(Point::new(cx + 9.0 * a.cos(), cy + 9.0 * a.sin()));
-        }
-        self.stroke(rays, color, 1.5);
-    }
-
-    fn moon(&mut self, cx: f32, cy: f32, color: Color, ground: Color) {
-        self.fill(Path::circle(cx, cy, 7.0), color);
-        self.fill(Path::circle(cx + 4.0, cy - 3.0, 6.0), ground);
-    }
-
-    fn replay_icon(&mut self, cx: f32, cy: f32, color: Color) {
-        let r = 8.0;
-        let (a0, a1) = (-0.6f32, 4.4f32);
-        let mut arc = Path::new();
-        arc.move_to(Point::new(cx + r * a0.cos(), cy + r * a0.sin()));
-        let steps = 24;
-        for k in 1..=steps {
-            let a = a0 + (a1 - a0) * k as f32 / steps as f32;
-            arc.line_to(Point::new(cx + r * a.cos(), cy + r * a.sin()));
-        }
-        self.stroke(arc, color, 1.8);
-        let tip = Point::new(cx + r * a0.cos(), cy + r * a0.sin());
-        let mut head = Path::new();
-        head.move_to(Point::new(tip.x + 4.5, tip.y - 1.0));
-        head.line_to(tip);
-        head.line_to(Point::new(tip.x + 0.5, tip.y - 5.0));
-        self.stroke(head, color, 1.8);
-    }
-
-    fn info_icon(&mut self, cx: f32, cy: f32, color: Color) {
-        self.stroke(Path::circle(cx, cy, 8.0), color, 1.5);
-        self.text("i", cx, cy + 4.5, 12.0, 700, color, TextAnchor::Middle);
-    }
-
-    fn check(&mut self, cx: f32, cy: f32, color: Color) {
-        let mut p = Path::new();
-        p.move_to(Point::new(cx - 5.0, cy));
-        p.line_to(Point::new(cx - 1.5, cy + 3.5));
-        p.line_to(Point::new(cx + 5.0, cy - 3.5));
-        self.stroke(p, color, 1.8);
-    }
-
-    /// A small line-chart glyph next to the title.
-    fn line_icon(&mut self, x: f32, y: f32, size: f32, color: Color) {
-        let mut axes = Path::new();
-        axes.move_to(Point::new(x, y));
-        axes.line_to(Point::new(x, y + size));
-        axes.line_to(Point::new(x + size, y + size));
-        self.stroke(axes, color, 2.0);
-        let mut line = Path::new();
-        line.move_to(Point::new(x + 5.0, y + size - 8.0));
-        line.line_to(Point::new(x + 13.0, y + size - 17.0));
-        line.line_to(Point::new(x + 20.0, y + size - 12.0));
-        line.line_to(Point::new(x + size - 3.0, y + 6.0));
-        self.stroke(line, color, 2.0);
     }
 }

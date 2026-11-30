@@ -5,6 +5,7 @@
 //! A variant builds its chart without size, theme or font: the app adds
 //! those (scaled for HiDPI), plus the hidden series and the pointer.
 
+use crate::icons::Icon;
 use chart_flat::{Axis, Chart, Easing, Highlights, LegendMode, ScaleKind, Series, TooltipMode};
 
 /// Sidebar section of an example.
@@ -45,6 +46,8 @@ pub struct Example {
     pub section: Section,
     /// Sidebar label (also the breadcrumb's middle step).
     pub nav: &'static str,
+    /// Sidebar icon.
+    pub icon: Icon,
     /// Card title.
     pub title: &'static str,
     /// One-line subtitle.
@@ -171,6 +174,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Charts,
             nav: "Line Charts",
+            icon: Icon::Line,
             title: "Multi-Series Line",
             subtitle: "Compare multiple datasets over time.",
             about: "Three datasets drawn as lines with direct end-value labels. Hover a month to see every series at that x in one tooltip (index mode), and click a legend entry to hide or show a series: the axis and the other lines slide smoothly.",
@@ -240,6 +244,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Charts,
             nav: "Bar Charts",
+            icon: Icon::Bar,
             title: "Grouped and Stacked Bars",
             subtitle: "Categories side by side or stacked, positive and negative.",
             about: "Bars at most 24 px wide with rounded data ends. The tallest grouped bar is labeled at its tip. Hover a quarter to lighten its bars and list every series; click the legend to hide a series and watch the others close the gap.",
@@ -294,6 +299,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Charts,
             nav: "Pie & Doughnut",
+            icon: Icon::Pie,
             title: "Pie and Donut",
             subtitle: "Shares of a whole, full circles or partial arcs.",
             about: "Slices share the arc in proportion to their values, named outside on leader lines. Hover a slice to grow it outward with its tooltip outside the ring; click legend entries to hide slices.",
@@ -347,6 +353,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Charts,
             nav: "Scatter Charts",
+            icon: Icon::Scatter,
             title: "Scatter",
             subtitle: "Two quantities per point.",
             about: "Points with a surface ring so overlaps stay apart. Hover a point for the nearest-mark tooltip: it grows inside a soft halo.",
@@ -404,6 +411,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Charts,
             nav: "Bubble Charts",
+            icon: Icon::Bubble,
             title: "Bubble",
             subtitle: "A size channel on top of x and y.",
             about: "Bubble area is proportional to size. Fills are translucent with a border in the series color, so overlapping bubbles stay readable; auto axes leave room so nothing is clipped, fixed axes are kept exactly.",
@@ -431,6 +439,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Charts,
             nav: "Area Charts",
+            icon: Icon::Area,
             title: "Area",
             subtitle: "A line over a soft gradient to the baseline.",
             about: "Areas draw a gradient from 28% of the series color at the top to 2% at the baseline, under every line and bar.",
@@ -453,6 +462,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Charts,
             nav: "Sparklines",
+            icon: Icon::Spark,
             title: "Sparklines",
             subtitle: "Chrome-free trends for tables and KPI cards.",
             about: "No title, axes, gridlines or legend: a thin line, a plot inset just enough for the highlight dots.",
@@ -485,6 +495,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Features,
             nav: "Axes & Scales",
+            icon: Icon::Axes,
             title: "Axes and Scales",
             subtitle: "Linear, logarithmic, time and fixed bounds.",
             about: "Nice-number ticks, labels that rotate or thin instead of overlapping, and axis titles.",
@@ -533,6 +544,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Features,
             nav: "Interactive Legends",
+            icon: Icon::Legend,
             title: "Interactive Legends",
             subtitle: "Click an entry to hide or show its series.",
             about: "Legend entries are hit targets. A hidden series stays in the legend, muted and struck through, and leaves the axis domains, bar groups and stacks; the toggle animates with transition_from.",
@@ -593,6 +605,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Features,
             nav: "Tooltips & Hover",
+            icon: Icon::Tooltip,
             title: "Tooltips and Hover",
             subtitle: "Translucent cards and hover micro-interactions.",
             about: "Move the pointer over the chart. Index mode lists every series at the hovered x; nearest mode shows one mark. Hovered points grow inside a halo, bars lighten and slices grow; the card stays inside the canvas, off the title, legend and value labels.",
@@ -637,6 +650,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Features,
             nav: "Direct Data Labels",
+            icon: Icon::Labels,
             title: "Direct Data Labels",
             subtitle: "End values and the peak bar, spread so they never overlap.",
             about: "Charts with one to four lines label each line's last value beside an end dot; grouped bars label the tallest bar at its tip.",
@@ -665,6 +679,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Features,
             nav: "Animations",
+            icon: Icon::Animation,
             title: "Animations",
             subtitle: "Entry, reveal, morph and spring transitions.",
             about: "Every chart type animates through ChartState: the host advances an AnimationState once per frame and draws its snapshot into a reused scene. Press replay to run it again.",
@@ -717,6 +732,7 @@ pub fn catalog() -> Vec<Example> {
         Example {
             section: Section::Features,
             nav: "Stress Test 50k LTTB",
+            icon: Icon::Stress,
             title: "Stress Test: 50,000 Points",
             subtitle: "Largest-Triangle-Three-Buckets keeps the shape at 4,096 drawn points.",
             about: "Fifty thousand input points per series are sanitized once and downsampled with LTTB, which keeps the visual extremes; hover, tooltips and animation stay interactive.",

@@ -53,14 +53,14 @@ pub fn snapshot(
         app.toggle_theme();
     }
     let (pw, ph) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
-    let r = Ui::chart_rect(pw, ph, scale);
+    let mut ui = Ui::new(app.font());
+    let r = ui.chart_rect(&app, pw, ph, scale);
     app.resize(r.width() as u32, r.height() as u32, scale);
     app.tick(Duration::from_secs(5));
     if let Some((x, y)) = pointer {
         app.pointer(Some((x * scale - r.x0, y * scale - r.y0)));
         app.tick(Duration::from_secs(5));
     }
-    let mut ui = Ui::new(app.font());
     let mut out = ui.draw(&app, pw, ph, scale).clone();
     let frame = app.frame().clone();
     let mut data = out.data().to_vec();
@@ -99,7 +99,8 @@ impl ApplicationHandler for Host {
         }
         let attrs = Window::default_attributes()
             .with_title("Rust Charts — Chart Playground (CPU · svg-flat)")
-            .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 860.0));
+            .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(640.0, 420.0));
         let Ok(window) = event_loop.create_window(attrs) else {
             event_loop.exit();
             return;
@@ -200,7 +201,7 @@ impl Host {
     /// `p` (physical window pixels) in chart pixels, if inside the chart.
     fn chart_point(&self, p: (f32, f32)) -> Option<(f32, f32)> {
         let (w, h, s) = self.geometry()?;
-        let r = Ui::chart_rect(w, h, s);
+        let r = self.ui.chart_rect(&self.app, w, h, s);
         (p.0 >= r.x0 && p.0 < r.x1 && p.1 >= r.y0 && p.1 < r.y1).then_some((p.0 - r.x0, p.1 - r.y0))
     }
 
@@ -229,7 +230,7 @@ impl Host {
         let now = Instant::now();
         self.app.tick(now.duration_since(self.last));
         self.last = now;
-        let r = Ui::chart_rect(w, h, s);
+        let r = self.ui.chart_rect(&self.app, w, h, s);
         self.app.resize(r.width() as u32, r.height() as u32, s);
         if self.chrome_dirty || self.chrome.len() != (w * h) as usize {
             let pixmap = self.ui.draw(&self.app, w, h, s);
