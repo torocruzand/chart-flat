@@ -128,6 +128,38 @@ stages that loop over points poll the chart's cancel flag.
   radius, and the y domain fits the data (zero only for bars).
   `Highlights` (min, max, last) add dots on line, area and bar series of
   any chart.
+* **Axes.** Each axis's options shape its scale: suggested bounds and
+  grace widen the domain, `reverse` swaps the range, and `position` moves
+  the labels (x on top, y on the right). Styling adds dashed grid runs
+  (`ChartLayout::grid_dash`, one per axis), tick marks and borders
+  (decor strokes), and padding. Labels can be multiline (split at `\n`,
+  at most `MAX_LABEL_LINES`) and use a `NumberFormat`.
+  `solve_rotation_within` honours the rotation limits. Series on
+  `AxisId::Secondary` get a second y scale (`ChartLayout::y2_scale`) on
+  the right, with its own domain, ticks, title, format, baseline and
+  stacks; the margins fit both axes and a right axis sits past the direct
+  end labels.
+* **Time.** `scale::time_ticks` steps through whole seconds, minutes,
+  hours, days and weeks, then calendar months and years (Hinnant's civil
+  date algorithms, both directions), in seconds or milliseconds. A
+  time-series axis maps each point to its rank among the shown x values
+  (interpolated between neighbours), so points are evenly spaced, and
+  labels the ranks with their times.
+* **Title, subtitle and legend.** `chrome` places the title and
+  subtitle at their alignment and flows the legend for its position:
+  rows across the top or bottom (each row aligned), or a column at the
+  left or right (aligned vertically, at most a third of the width). It
+  returns the insets the plot starts inside; pies and radial charts share
+  it.
+* **Radar and polar area (`src/radial.rs`).** A chart with a radar or
+  polar area series (and no pie) is laid out on a radial linear scale
+  whose domain comes from the shown radial series and the y axis's
+  options. A radar gets polygon rings, spokes and spoke names, and its
+  series are closed polygons of vertices on the spokes. A polar area gets
+  equal-angle slices with a radius by value on circular rings. Ring
+  labels sit inside their ring beside the start spoke, thinned when
+  crowded. The frame comes from the data, and `y_scale` is the radial
+  scale, so animated domains move rings and marks together.
 * **Pie and donut (`src/polar.rs`).** A chart with a pie series is laid
   out in polar coordinates: title and a per-slice legend on top, then the
   largest pie that fits. Slices share the series' arc

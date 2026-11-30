@@ -126,6 +126,33 @@ current output:
   morph between two charts starts on the old axis domains and ends
   exactly on the new layout.
 
+* Axes (`tests/parity.rs`):
+  - number formats in tick labels, end labels and tooltips (`2.5M`,
+    `12.5%`, `-$1.5k`);
+  - suggested bounds and grace widen the domain, data past them still
+    counts, and NaN options are ignored;
+  - reversed and repositioned axes put labels on the chosen side, with
+    reversed bars rounded at the far end;
+  - dual axes measure each series on its own scale, keep the secondary
+    axis when its series is hidden, and drop it with no secondary series;
+  - dashed grids and borders are dashed strokes;
+  - tick padding offsets labels exactly;
+  - rotation limits are honoured (thinning instead when the maximum is
+    0);
+  - subtitles and every legend position stay clear of the plot and stay
+    clickable;
+  - millisecond time axes tick on calendar months, and time series space
+    points evenly.
+* Radial charts:
+  - radar vertices lie on their spokes at the distance their value maps
+    to, with names outside the outer ring;
+  - polar area slices share the circle equally with radius by value, and
+    hidden slices shrink to 0;
+  - radars grow out of the center and land exactly on the static
+    layout;
+  - toggles start on the old radial domain;
+  - hovered vertices get no crosshair.
+
 ## Golden pixel tests
 
 `tests/golden.rs` renders a fixed set of charts, mostly the design
@@ -138,10 +165,14 @@ themes) and a pie with a hidden slice; tooltips on a bar, at the right
 edge (dark), at the plot's top-left corner, on a donut slice and on a
 140 × 90 canvas; keyframes at progress 0, 0.25, 0.5, 0.75 and 1 of the
 line and area entry, stacked bars growing, bubbles growing, the donut
-sweep, a legend toggle hiding the tallest bar series and hover moving
+sweep, a legend toggle hiding the tallest bar series, radar polygons
+growing out of the center, and hover moving
 between two points, whose last frame must equal the static chart; hover
-states on lines in both themes, grouped bars, a donut and bubbles) and
-compares each with
+states on lines in both themes, grouped bars, a donut and bubbles; dual
+axes with formats, dashes, ticks and a border, reversed and repositioned
+axes with multiline labels, compact numbers with grace, a millisecond
+time axis and a trading-day time series; radar and polar area in both
+themes, with hover) and compares each with
 `tests/golden/<name>.png` (keyframes under `tests/golden/keyframes/`). Text is drawn with the monoline vector font in
 `tests/support/vector_font.rs`, which needs no font files and gives the
 same outlines everywhere.

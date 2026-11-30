@@ -303,7 +303,7 @@ impl Ui {
         let count = app.visible(Section::Charts).len() + app.visible(Section::Features).len();
         let header = if l.rail { 2.0 * 24.0 } else { 2.0 * 34.0 };
         let fit = (lh - 76.0 - header - 30.0) / count.max(1) as f32;
-        let row_h = between(fit - 2.0, 24.0, if l.rail { 36.0 } else { 34.0 });
+        let row_h = between(fit - 2.0, 18.0, if l.rail { 36.0 } else { 34.0 });
         let mut y = 76.0;
         for (title, section) in [("CHARTS", Section::Charts), ("FEATURES", Section::Features)] {
             if l.rail {
@@ -329,7 +329,12 @@ impl Ui {
                     let ix = r.x0 + 12.0;
                     d.doc(
                         &icon,
-                        Rect::from_xywh(ix, r.y0 + (r.height() - 18.0) / 2.0, 18.0, 18.0),
+                        Rect::from_xywh(
+                            ix,
+                            r.y0 + (r.height() - r.height().min(18.0)) / 2.0,
+                            r.height().min(18.0),
+                            r.height().min(18.0),
+                        ),
                         ink,
                     );
                 }

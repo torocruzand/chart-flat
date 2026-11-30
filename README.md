@@ -167,7 +167,25 @@ default) and a damped spring.
 | Scatter (circles or SVG icon markers) | `Series::scatter` | |
 | Bubble (size channel) | `Series::bubble(name, ys, sizes)` | area proportional to size, radius bounded by the theme; translucent fill and a series-colored border, so overlaps stay readable |
 | Pie and donut | `Series::pie`, `Series::donut` | full circle by default; half donuts and gauges with `.rotation_deg()` / `.circumference_deg()`; inner radius, pad angle, rounded corners, labels inside or outside without overlap, sweep and weight-morph animation, polar hit testing |
+| Radar | `Series::radar` | radial linear scale, polygon rings, spokes and spoke names; grows from the center; vertex hover |
+| Polar area | `Series::polar_area` | equal-angle slices, radius by value from zero; slice growth on hover, slice toggles |
 | Sparklines | `Chart::sparkline(w, h)` | no chrome; min / max / last highlight dots (`Highlights`) |
+
+Axes follow Chart.js:
+- **Scale and bounds:** `Axis::reverse`, `begin_at_zero`,
+  `suggested_min` / `suggested_max` and `grace`.
+- **Placement:** `position`, putting the x axis on top or the y axis on
+  the right.
+- **Styling:** `grid_dash`, `border`, `tick_marks`, `tick_padding` and
+  `rotation(min, max)`.
+- **Labels:** multiline tick labels (`\n`) and `NumberFormat` (`Compact`
+  1.2k, `Percent`, `Currency('$')`).
+- **Dual y axes:** `Series::y_axis(AxisId::Secondary)` with
+  `Chart::y2_axis`.
+- **Time:** `Axis::time()` for calendar ticks from seconds or
+  milliseconds, and `Axis::timeseries()`, which spaces points evenly.
+- **Titles and legends:** `Chart::subtitle` and `title_align`, and
+  `legend_position` / `legend_align` to place the legend on any side.
 
 More sparkline and pie examples:
 

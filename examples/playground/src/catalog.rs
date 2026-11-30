@@ -6,7 +6,10 @@
 //! those (scaled for HiDPI), plus the hidden series and the pointer.
 
 use crate::icons::Icon;
-use chart_flat::{Axis, Chart, Easing, Highlights, LegendMode, ScaleKind, Series, TooltipMode};
+use chart_flat::{
+    Align, Axis, AxisId, AxisPosition, Chart, Easing, Highlights, LegendMode, LegendPosition, NumberFormat, ScaleKind,
+    Series, TimeUnit, TooltipMode,
+};
 
 /// Sidebar section of an example.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +150,58 @@ fn storage() -> Chart {
     Chart::new(1, 1)
         .title("Storage by type")
         .categories(["Video", "Images", "Docs", "Code", "Logs"])
+}
+
+fn radar_models() -> Chart {
+    Chart::new(1, 1)
+        .title("Car comparison")
+        .categories(["Speed", "Power", "Range", "Comfort", "Safety", "Price"])
+        .series(Series::radar("Model A", vec![65.0, 59.0, 90.0, 81.0, 56.0, 55.0]))
+        .series(Series::radar("Model B", vec![28.0, 48.0, 40.0, 19.0, 96.0, 27.0]))
+}
+
+fn wind_rose() -> Chart {
+    Chart::new(1, 1)
+        .title("Wind by direction")
+        .categories(["N", "NE", "E", "SE", "S", "SW", "W", "NW"])
+        .series(Series::polar_area(
+            "hours",
+            vec![11.0, 16.0, 7.0, 3.0, 14.0, 9.0, 12.0, 5.0],
+        ))
+}
+
+fn revenue_margin() -> Chart {
+    Chart::new(1, 1)
+        .title("Revenue and margin")
+        .categories(QUARTERS)
+        .y_axis(Axis::new().format(NumberFormat::Currency('$')).title("revenue"))
+        .y2_axis(
+            Axis::new()
+                .format(NumberFormat::Percent)
+                .title("margin")
+                .suggested_max(0.3),
+        )
+        .series(Series::bar("revenue", vec![120_000.0, 180_000.0, 150_000.0, 210_000.0]))
+        .series(Series::line("margin", vec![0.12, 0.18, 0.15, 0.22]).y_axis(AxisId::Secondary))
+}
+
+fn trading_days() -> Chart {
+    let day = 86_400.0;
+    let start = 1_704_153_600.0;
+    let days: Vec<f64> = (0..60)
+        .map(|i| start + f64::from(i) * day)
+        .filter(|t| {
+            let weekday = ((t / day).floor() as i64 + 4).rem_euclid(7);
+            weekday != 0 && weekday != 6
+        })
+        .collect();
+    let prices: Vec<f64> = (0..days.len())
+        .map(|i| 100.0 + (i as f64 * 0.5).sin() * 6.0 + i as f64 * 0.3)
+        .collect();
+    Chart::new(1, 1)
+        .title("Closing price (trading days)")
+        .x_axis(Axis::timeseries())
+        .series(Series::line("close", prices).with_x(days))
 }
 
 fn requests() -> Chart {
@@ -352,6 +407,73 @@ pub fn catalog() -> Vec<Example> {
         },
         Example {
             section: Section::Charts,
+            nav: "Radar Charts",
+            icon: Icon::Radar,
+            title: "Radar",
+            subtitle: "Several quantities per item, one spoke each.",
+            about: "Each series is a closed, translucently filled polygon over a radial linear scale, one spoke per category. The scale takes the y axis's options; legend clicks fade a series and rescale the rings.",
+            features: &[
+                "Radial linear scale",
+                "Polygon rings and spokes",
+                "Vertex hover and tooltips",
+                "Animated toggles",
+            ],
+            variants: vec![
+                Variant {
+                    name: "Two Models",
+                    build: radar_models,
+                    entry: Entry::Rise(Easing::CubicOut),
+                    code: "Chart::new(480, 400)\n    .categories([\"Speed\", \"Power\", \"Range\", \"Comfort\", \"Safety\", \"Price\"])\n    .series(Series::radar(\"Model A\", a))\n    .series(Series::radar(\"Model B\", b))",
+                },
+                Variant {
+                    name: "Fixed Scale",
+                    build: || radar_models().y_axis(Axis::new().min(0.0).max(100.0).ticks(5)),
+                    entry: Entry::Rise(Easing::SPRING),
+                    code: "radar.y_axis(Axis::new().min(0.0).max(100.0))",
+                },
+                Variant {
+                    name: "Rotated",
+                    build: || {
+                        Chart::new(1, 1)
+                            .title("Skills")
+                            .categories(["Rust", "Design", "Ops", "Data", "Writing"])
+                            .series(Series::radar("me", vec![9.0, 6.0, 7.0, 5.0, 8.0]).rotation_deg(-54.0))
+                    },
+                    entry: Entry::Rise(Easing::CubicOut),
+                    code: "Series::radar(\"me\", values).rotation_deg(-54.0)",
+                },
+            ],
+        },
+        Example {
+            section: Section::Charts,
+            nav: "Polar Area",
+            icon: Icon::Polar,
+            title: "Polar Area",
+            subtitle: "Equal angles, radius by value.",
+            about: "Every slice gets the same angle and a radius proportional to its value on a radial scale from zero. Hover grows a slice outward; legend clicks hide slices.",
+            features: &[
+                "Radial scale from zero",
+                "Circular rings",
+                "Slice growth on hover",
+                "Slice toggles",
+            ],
+            variants: vec![
+                Variant {
+                    name: "Wind",
+                    build: wind_rose,
+                    entry: Entry::Rise(Easing::CubicOut),
+                    code: "Chart::new(480, 400)\n    .categories([\"N\", \"NE\", \"E\", \"SE\", \"S\", \"SW\", \"W\", \"NW\"])\n    .series(Series::polar_area(\"hours\", values))",
+                },
+                Variant {
+                    name: "Legend Right",
+                    build: || wind_rose().legend_position(LegendPosition::Right),
+                    entry: Entry::Rise(Easing::QuartOut),
+                    code: "wind_rose().legend_position(LegendPosition::Right)",
+                },
+            ],
+        },
+        Example {
+            section: Section::Charts,
             nav: "Scatter Charts",
             icon: Icon::Scatter,
             title: "Scatter",
@@ -538,6 +660,194 @@ pub fn catalog() -> Vec<Example> {
                     },
                     entry: RISE,
                     code: ".y_axis(Axis::new().min(0.0).max(100.0).title(\"%\"))",
+                },
+            ],
+        },
+        Example {
+            section: Section::Features,
+            nav: "Multi-Axis",
+            icon: Icon::DualAxis,
+            title: "Dual Y Axes",
+            subtitle: "Two units on one chart: a primary and a secondary y axis.",
+            about: "Series measured on AxisId::Secondary get their own domain, ticks, title and number format on the right. Bars on both axes share their groups.",
+            features: &[
+                "Series::y_axis(AxisId::Secondary)",
+                "Chart::y2_axis",
+                "Currency and percent formats",
+                "Index tooltip across axes",
+            ],
+            variants: vec![
+                Variant {
+                    name: "Revenue + Margin",
+                    build: revenue_margin,
+                    entry: RISE,
+                    code: "Chart::new(720, 360)\n    .y_axis(Axis::new().format(NumberFormat::Currency('$')).title(\"revenue\"))\n    .y2_axis(Axis::new().format(NumberFormat::Percent).title(\"margin\"))\n    .series(Series::bar(\"revenue\", revenue))\n    .series(Series::line(\"margin\", margin).y_axis(AxisId::Secondary))",
+                },
+                Variant {
+                    name: "Temperature + Rain",
+                    build: || {
+                        Chart::new(1, 1)
+                            .title("Climate")
+                            .categories([
+                                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+                            ])
+                            .y_axis(Axis::new().title("rain (mm)"))
+                            .y2_axis(Axis::new().title("°C"))
+                            .series(Series::bar(
+                                "rain",
+                                vec![78.0, 60.0, 55.0, 48.0, 40.0, 22.0, 12.0, 18.0, 35.0, 62.0, 80.0, 85.0],
+                            ))
+                            .series(
+                                Series::line(
+                                    "temperature",
+                                    vec![9.0, 10.0, 13.0, 16.0, 20.0, 24.0, 27.0, 27.0, 23.0, 18.0, 13.0, 10.0],
+                                )
+                                .y_axis(AxisId::Secondary),
+                            )
+                    },
+                    entry: RISE,
+                    code: ".series(Series::bar(\"rain\", rain))\n.series(Series::line(\"temperature\", temp).y_axis(AxisId::Secondary))",
+                },
+            ],
+        },
+        Example {
+            section: Section::Features,
+            nav: "Time Series",
+            icon: Icon::Clock,
+            title: "Time and Time Series",
+            subtitle: "Calendar ticks from seconds or milliseconds; evenly spaced trading days.",
+            about: "Axis::time() picks seconds, minutes, hours, days, calendar months or years from the span. Axis::timeseries() spaces points evenly in data order, so weekends and outages take no room.",
+            features: &[
+                "Axis::time()",
+                "Axis::timeseries()",
+                "TimeUnit::Milliseconds",
+                "Calendar month and year ticks",
+            ],
+            variants: vec![
+                Variant {
+                    name: "Year (ms)",
+                    build: || {
+                        let jan = 1_704_067_200_000.0;
+                        let week = 7.0 * 86_400_000.0;
+                        let xs: Vec<f64> = (0..52).map(|i| jan + f64::from(i) * week).collect();
+                        Chart::new(1, 1)
+                            .title("Weekly signups, 2024")
+                            .x_axis(Axis::time().time_unit(TimeUnit::Milliseconds))
+                            .series(Series::area("signups", wave(52, 83)).with_x(xs))
+                    },
+                    entry: Entry::Reveal(Easing::CubicOut),
+                    code: "Chart::new(720, 360)\n    .x_axis(Axis::time().time_unit(TimeUnit::Milliseconds))\n    .series(Series::area(\"signups\", ys).with_x(unix_millis))",
+                },
+                Variant {
+                    name: "Trading Days",
+                    build: trading_days,
+                    entry: Entry::Reveal(Easing::CubicOut),
+                    code: "Chart::new(720, 360)\n    .x_axis(Axis::timeseries())\n    .series(Series::line(\"close\", prices).with_x(trading_days))",
+                },
+                Variant {
+                    name: "One Day",
+                    build: || {
+                        let start = 1_704_067_200.0;
+                        let xs: Vec<f64> = (0..96).map(|i| start + f64::from(i) * 900.0).collect();
+                        Chart::new(1, 1)
+                            .title("Requests, 15-minute buckets")
+                            .x_axis(Axis::time())
+                            .series(Series::line("requests", wave(96, 89)).with_x(xs))
+                    },
+                    entry: Entry::Reveal(Easing::CubicOut),
+                    code: ".x_axis(Axis::time()) // seconds since the epoch",
+                },
+            ],
+        },
+        Example {
+            section: Section::Features,
+            nav: "Axis Styling",
+            icon: Icon::Style,
+            title: "Axis Styling and Alignment",
+            subtitle: "Formats, dashes, borders, tick marks, positions and legends.",
+            about: "Chart.js-style axis options: number formats, dashed gridlines, an axis border, tick marks and padding, reversed axes, x on top and y on the right, multiline labels, grace and suggested bounds, centered titles and legends on any side.",
+            features: &[
+                "NumberFormat presets",
+                "grid_dash, border, tick_marks",
+                "reverse and position",
+                "Legend position and alignment",
+            ],
+            variants: vec![
+                Variant {
+                    name: "Formats + Dashes",
+                    build: || {
+                        Chart::new(1, 1)
+                            .title("Monthly active users")
+                            .subtitle("compact numbers, 20% grace, dashed grid")
+                            .title_align(Align::Center)
+                            .y_axis(
+                                Axis::new()
+                                    .format(NumberFormat::Compact)
+                                    .grace(0.2)
+                                    .grid_dash(&[4.0, 4.0])
+                                    .border(1.0, None, &[])
+                                    .tick_marks(5.0, 1.0),
+                            )
+                            .x_axis(Axis::new().tick_marks(5.0, 1.0))
+                            .series(Series::area(
+                                "users",
+                                vec![1.2e6, 1.5e6, 1.4e6, 2.1e6, 2.6e6, 2.4e6, 3.1e6],
+                            ))
+                    },
+                    entry: RISE,
+                    code: ".y_axis(\n    Axis::new()\n        .format(NumberFormat::Compact)\n        .grace(0.2)\n        .grid_dash(&[4.0, 4.0])\n        .border(1.0, None, &[])\n        .tick_marks(5.0, 1.0),\n)",
+                },
+                Variant {
+                    name: "Reversed + Top",
+                    build: || {
+                        Chart::new(1, 1)
+                            .title("Ranking (1 is best)")
+                            .legend_position(LegendPosition::Right)
+                            .categories(["Week\n1", "Week\n2", "Week\n3", "Week\n4", "Week\n5"])
+                            .x_axis(Axis::new().kind(ScaleKind::Categorical).position(AxisPosition::Top))
+                            .y_axis(
+                                Axis::new()
+                                    .reverse(true)
+                                    .position(AxisPosition::Right)
+                                    .min(1.0)
+                                    .max(10.0),
+                            )
+                            .series(Series::line("team a", vec![5.0, 3.0, 2.0, 2.0, 1.0]))
+                            .series(Series::line("team b", vec![8.0, 7.0, 9.0, 6.0, 4.0]))
+                    },
+                    entry: RISE,
+                    code: ".x_axis(Axis::new().position(AxisPosition::Top))\n.y_axis(Axis::new().reverse(true).position(AxisPosition::Right))\n.legend_position(LegendPosition::Right)",
+                },
+                Variant {
+                    name: "Legend Bottom",
+                    build: || {
+                        deploys()
+                            .legend_position(LegendPosition::Bottom)
+                            .legend_align(Align::Center)
+                            .title_align(Align::Center)
+                            .y_axis(Axis::new().suggested_max(30.0))
+                    },
+                    entry: RISE,
+                    code: "deploys()\n    .legend_position(LegendPosition::Bottom)\n    .legend_align(Align::Center)\n    .title_align(Align::Center)",
+                },
+                Variant {
+                    name: "Rotated Labels",
+                    build: || {
+                        Chart::new(1, 1)
+                            .title("Users by region")
+                            .categories([
+                                "North America",
+                                "South America",
+                                "Western Europe",
+                                "Eastern Europe",
+                                "Middle East",
+                                "South Asia",
+                            ])
+                            .x_axis(Axis::new().rotation(30.0, 60.0))
+                            .series(Series::bar("users", vec![42.0, 18.0, 35.0, 22.0, 15.0, 28.0]))
+                    },
+                    entry: RISE,
+                    code: ".x_axis(Axis::new().rotation(30.0, 60.0))",
                 },
             ],
         },

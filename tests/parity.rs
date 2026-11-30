@@ -1705,9 +1705,14 @@ fn radial_charts_animate_and_toggle() {
     );
     let mut a = AnimationState::new(from, to, 1.0, Easing::Linear);
     a.advance(1.0);
-    assert_eq!(
-        chart.layout_with_state(a.state()).unwrap().series[0].points,
-        chart.layout().unwrap().series[0].points
+    // Equal up to float noise (Miri varies the last bits of sin and cos).
+    let end = chart.layout_with_state(a.state()).unwrap().series[0].points.clone();
+    let target = chart.layout().unwrap().series[0].points.clone();
+    assert_eq!(end.len(), target.len());
+    assert!(
+        end.iter()
+            .zip(&target)
+            .all(|(p, q)| (p.x - q.x).abs() < 1e-3 && (p.y - q.y).abs() < 1e-3)
     );
     // Hiding a series fades it out and rescales the rings smoothly.
     let hidden = chart.clone().hidden_series(&[1]);

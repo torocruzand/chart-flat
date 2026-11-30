@@ -147,6 +147,34 @@ are labeled. The y axis has gridlines and the x axis does not, unless
 When the surface is transparent, rings and surface gaps between touching
 marks are left out (there is no surface color to cut with).
 
+### Axes, titles and legends
+
+- **Ticks and labels:** tick labels sit 8 px from the plot
+  (`Axis::tick_padding`), plus any tick marks (6 × 1 px by default when
+  `Axis::tick_marks` is on). Multiline labels stack at the tick line
+  height.
+- **Formats:** `NumberFormat::Compact` prints 1.2k / 3.4M / 5B / 2T,
+  `Percent` multiplies by 100 and adds `%`, and `Currency(c)` puts the
+  symbol before a compact amount (`-$1.5k`).
+- **Gridlines:** dashed with `Axis::grid_dash`. The secondary y axis
+  draws none unless `Axis::grid` asks for them.
+- **Subtitle:** 12 px in the secondary ink under the title, aligned with
+  it.
+- **Legend:** top (default), bottom, left or right. Rows are aligned as
+  a whole; a side legend is one column, at most a third of the width.
+
+### Radar and polar area
+
+- **Rings:** polygons through the spokes on a radar, circles on a polar
+  area. Rings and spokes are 1 px in the grid tone.
+- **Ring labels:** 11 px, just inside each ring beside the start spoke.
+- **Spoke names:** 12 px, 10 px outside the outer ring.
+- **Radar series:** each is its line color at 2 px with the area wash
+  (28%) inside, and 3 px dots at the vertices.
+- **Polar area slices:** palette colors at the bubble fill opacity
+  (70%), with the 2 px slice gap and 3 px corners.
+- **Start:** 12 o'clock, clockwise (`Series::rotation_deg`).
+
 ### Tooltip
 
 A compact, translucent card over the hovered mark (`Chart::tooltip_at`):

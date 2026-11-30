@@ -292,15 +292,20 @@ pub(crate) fn layout_radial(
 
     // Rings, labelled along the start spoke.
     let mut rings = Vec::new();
+    // Ring labels closer than a label height to the last kept one are left
+    // out (their rings stay).
+    let mut last_label: Option<f32> = None;
+    let tick_h = theme.tick_size * LINE_HEIGHT;
     for (value, s, tw) in ticks {
         let r = dist(value);
         if r <= 0.5 || r > radius + 0.5 {
             continue;
         }
         rings.push(r);
-        if s.is_empty() {
+        if s.is_empty() || last_label.is_some_and(|l| (r - l).abs() < tick_h) {
             continue;
         }
+        last_label = Some(r);
         // Just inside the ring, beside the start spoke: clear of the
         // spoke names outside the outer ring.
         let p = at(r - theme.tick_size * 0.8, start);

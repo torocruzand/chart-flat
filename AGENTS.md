@@ -109,6 +109,7 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 | `src/anim.rs` | Stage 4: `Easing`, `ChartState` (values, x, marker scale, opacity, visibility, reveal, domains, plot), `AnimationState`, morph alignment |
 | `src/scene.rs` | Stage 5: `VectorScene` emission and the SVG serializer |
 | `src/polar.rs` | Pie and donut layout: shares, arcs (rotation, circumference), label placement, slice outlines |
+| `src/radial.rs` | Radar and polar area layout on a radial linear scale: rings, spokes, spoke names, slices |
 | `src/hit.rs` | Uniform-grid hit-test index (rectangles, circles, sectors), `HitResult`, `HitTarget` |
 | `src/hover.rs` | Pointer targets (nearest and index mode) and hover emphasis: halos, lighter bars, slice pop-out, crosshair |
 | `src/tooltip.rs` | The tooltip card: `TooltipMode`, rows, placement inside the canvas, `Tooltip` |
@@ -136,6 +137,8 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 | Input points read per series | `ChartLimits::max_points_per_series` (rest ignored, counted) |
 | Drawn points per line / area / scatter series | `ChartLimits::max_render_points` (LTTB) |
 | Bars per series, categories, pie slices | `ChartLimits::max_categories` |
+| Radial charts | spokes and slices capped by `ChartLimits::max_categories`; rings by `max_ticks` |
+| Axis styling | dash patterns at most `scale::MAX_DASH` entries with a period of at least `scale::MIN_DASH_PERIOD`; multiline labels at most `layout::MAX_LABEL_LINES` lines |
 | Pie labels | slices under `polar::MIN_LABEL_FRACTION` get none; outside labels limited to what fits the plot height |
 | Slice corner rounding | at most eight halvings of the radius per slice |
 | Bubble radius | `Theme::bubble_min_radius` ..= `Theme::bubble_max_radius` |

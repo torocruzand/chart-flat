@@ -57,9 +57,12 @@ The layout is responsive down to 640 × 420 (the minimum window size):
 
 ## What to try
 
-* **Sidebar:** chart types (Line, Bar, Pie & Doughnut, Scatter, Bubble,
-  Area, Sparklines) and features (Axes & Scales, Interactive Legends,
-  Tooltips & Hover, Direct Data Labels, Animations, Stress Test 50k LTTB).
+* **Sidebar:**
+  - **Chart types:** Line, Bar, Pie & Doughnut, Radar, Polar Area,
+    Scatter, Bubble, Area and Sparklines.
+  - **Features:** Axes & Scales, Multi-Axis, Time Series, Axis Styling,
+    Interactive Legends, Tooltips & Hover, Direct Data Labels,
+    Animations and Stress Test 50k LTTB.
 * **Search:** filters the sidebar by title, variant, description or
   feature.
 * **Light or dark:** the toggle in the top bar switches chart-flat's theme

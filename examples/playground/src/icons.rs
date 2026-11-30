@@ -56,6 +56,11 @@ pub enum Icon {
     Labels,
     Animation,
     Stress,
+    Radar,
+    Polar,
+    Clock,
+    DualAxis,
+    Style,
 }
 
 /// Parsed icons, shared by every frame.
@@ -96,6 +101,17 @@ impl Icon {
                 icon!(r#"<path d="M4 18c3-9 6-12 9-12"/><circle cx="17" cy="6" r="3"/><path d="M4 21h16"/>"#)
             }
             Icon::Stress => icon!(r#"<path d="M2.5 13h3l2-6 3.5 12 3-9 2 5 2-2h3.5"/>"#),
+            Icon::Radar => {
+                icon!(r#"<path d="M12 3l8.5 6.2-3.3 10H6.8L3.5 9.2z"/><path d="M12 8l4.4 3.2-1.7 5.1H9.3l-1.7-5.1z"/>"#)
+            }
+            Icon::Polar => icon!(
+                r#"<path d="M12 12V3a9 9 0 0 1 9 9z"/><path d="M12 12h6a6 6 0 0 1-6 6z"/><path d="M12 12v4.5A4.5 4.5 0 0 1 7.5 12z"/><path d="M12 12H5a7 7 0 0 1 7-7z"/>"#
+            ),
+            Icon::Clock => icon!(r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>"#),
+            Icon::DualAxis => icon!(r#"<path d="M3 3v18M21 3v18M3 21h18"/><path d="M6 16l4-5 3 3 5-6"/>"#),
+            Icon::Style => icon!(
+                r#"<path d="M4 20h16"/><path d="M4 15h2M8 15h2M12 15h2M16 15h2M20 15h0"/><path d="M4 10h16" stroke-dasharray="1 3"/><path d="M4 4v16"/>"#
+            ),
         }
     }
 
