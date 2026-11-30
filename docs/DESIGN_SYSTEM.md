@@ -136,6 +136,9 @@ are labeled. The y axis has gridlines and the x axis does not, unless
 | Area | the line over a vertical gradient: series hue at 28% opacity at the highest point, 2% at the baseline |
 | Gaps | a missing value ends the line and the area; a point isolated between gaps is drawn as a dot; `.span_gaps(true)` bridges them |
 | Bar | at most 24 px wide and at least 1 px (dense bars may touch rather than fade), leftover band space left empty; 4 px rounded data end, square at the baseline; no border strokes |
+| Horizontal bar | the vertical bar's rules turned 90°: at most 24 px thick, at least 1 px, 2 px gaps between grouped bars, 4 px rounded data end (right, or left for negatives), square at zero; category names 11 px right-aligned 8 px left of the plot, every k-th one when rows are shorter than a line; value ticks 8 px below; vertical gridlines; value labels 4 px past the bar end (or its error bar), inside stacked segments wide enough |
+| Error bars | 1.5 px in the primary ink at 75% opacity, an 8 px cap across each end (at most 60% of the bar's width); drawn over the marks; a bar's value label moves past the whisker |
+| Confidence band | the series color at 18% opacity between the lows and highs, under every line and bar; split at gaps and missing intervals |
 | Combo (bar + line) | bars and lines in one chart share the category axis; lines pass through the band centers and are drawn over the bars; stacking stacks the bars only |
 | Reference line | 1.5 px, dashed 4 / 4, in the secondary ink (`ReferenceLine::color`, `dash`, `width` change it); drawn over the marks; its label 11 px, weight 500, in the line's color, 4 px from the line inside the plot (right end above the line by default, beside the top of a vertical line), moved to a free spot or left out rather than overlapping another label |
 | Grouped bars | 2 px surface gap between adjacent bars; 20% of each band left around the group; the tallest bar's value at its tip (`BarLabelMode::PeakOnly`, the default) |
@@ -163,7 +166,8 @@ marks are left out (there is no surface color to cut with).
   symbol before a compact amount (`-$1.5k`), and `Fixed(n)` prints
   exactly `n` decimals. Ticks never repeat: a narrow axis gets the
   decimals (or scientific mantissa digits) its step needs, and one axis
-  never mixes plain and scientific labels.
+  never mixes plain and scientific labels. `Custom` prints the caller's
+  closure, at most 200 characters, control characters dropped.
 - **Log axes:** decades; the 2× and 5× multiples too when fewer than
   three decades show; nice linear ticks when no power of ten does.
 - **Gridlines:** dashed with `Axis::grid_dash`. The secondary y axis

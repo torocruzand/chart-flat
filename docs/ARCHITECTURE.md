@@ -17,6 +17,16 @@ stages that loop over points poll the chart's cancel flag.
 ## 1. Data ingestion and sanitization (`src/data.rs`)
 
 * A `Series` stores its values as given; construction never fails.
+  Constructors take any `IntoIterator` of `f64` (or `&f64`) and read at
+  most `data::MAX_INPUT_VALUES` (2²⁴) of them, so an endless iterator is
+  bounded; sanitization then reads at most `max_points_per_series`.
+* Intervals (`Series::error_bars`, `error_margins`, `confidence_band`)
+  are sanitized with their points: `CleanSeries::intervals` holds one
+  `Option<(low, high)>` per kept point, looked up by the point's original
+  index (so they survive LTTB), `None` where a bound is non-finite, and
+  each pair ordered. `CleanSeries::y_extent` includes them, so every
+  axis domain widens to show them. Only line, area, bar and scatter
+  series keep them.
 * Gaps: when a non-finite value is dropped from a line or area series,
   the original index of the next kept point is recorded. After
   downsampling, `CleanSeries::breaks` lists the kept points that follow a
@@ -180,6 +190,22 @@ stages that loop over points poll the chart's cancel flag.
   left or right (aligned vertically, at most a third of the width). It
   returns the insets the plot starts inside; pies and radial charts share
   it.
+* **Horizontal bars (`src/hbar.rs`).** A chart with
+  `Chart::horizontal(true)` or a `Series::horizontal_bar` (and no pie or
+  radial series) is laid out with the axes swapped: category names
+  right-aligned left of the plot (thinned to every k-th one when rows are
+  shorter than a label), the value axis's ticks below it, vertical
+  gridlines. `ChartLayout::y_scale` stays the value scale, now mapped
+  across the plot's width, and `x_scale` the category band scale mapped
+  down its height, so `ChartState::y_domain`, entry states, transitions,
+  index-mode tooltips (same category), hover and legend toggles work
+  unchanged. Grouping, stacking (signs apart), rounding of the outer end,
+  the 1 px minimum and value labels mirror the vertical bars; labels go
+  right of positive bars and left of negative ones, past any error bar.
+  Margins reserve room for end labels on both sides. Only bar series are
+  drawn; reference lines on y run down the plot, lines on x across a row.
+  `ChartLayout::horizontal` tells the scene to round the left or right
+  end.
 * **Radar and polar area (`src/radial.rs`).** A chart with a radar or
   polar area series (and no pie) is laid out on a radial linear scale
   whose domain comes from the shown radial series and the y axis's
@@ -305,6 +331,24 @@ stages that loop over points poll the chart's cancel flag.
   rings, so they never tint the mark); and last the tooltip card: a
   translucent rounded fill, its border stroked inside the card, one
   swatch and label per row.
+* Intervals are placed with their marks: one `Option<(Point, Point)>`
+  per drawn point or bar in `SeriesGeometry::intervals`, from the low to
+  the high end, kept aligned through the left-to-right reveal cut. The
+  ends ride the drawn value (offsets from the data value kept), so an
+  animated bar or point carries its whisker without jumps. The scene
+  fills `IntervalStyle::Band` intervals of line and area series as one
+  polygon per run (highs forward, lows back; split at gaps and missing
+  intervals) under every line and bar, and strokes the others as
+  whiskers with caps across each end (`Theme::error_bar_cap`, at most 60%
+  of the bar) in the primary ink, over the marks. Bar labels move past
+  the whisker's end; tooltips append `(low – high)`.
+* `NumberFormat::Custom` holds an `Arc<dyn Fn(f64) -> String + Send +
+  Sync>`; `NumberFormat` is therefore `Clone`, not `Copy`, with `Debug`,
+  `PartialEq` (same `Arc`) and `Hash` written by hand. Its output is cut to
+  `scale::MAX_CUSTOM_CHARS` characters and stripped of control characters
+  other than `\n` before the layout's own `max_label_chars` cut, and a
+  panicking closure prints an empty label (`catch_unwind`, where unwinding
+  exists).
 * Reference lines (`Chart::reference_line`) are laid out after the
   annotations: a horizontal line across the plot at a y (or y2) value, a
   vertical one at an x value (its rank on a time-series axis, like

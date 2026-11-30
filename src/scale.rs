@@ -27,6 +27,8 @@
 //!   scales map positions with `log10`, whose last-bit differences are far
 //!   below `f32` pixel resolution.
 
+use std::sync::Arc;
+
 use crate::num::{clamp_f64, floor_log10, pow10, to_px};
 
 /// Largest absolute domain bound. Data beyond it is still drawn, pinned
@@ -56,8 +58,15 @@ pub enum ScaleKind {
     Categorical,
 }
 
+/// A caller's value formatter (see [`NumberFormat::Custom`]).
+pub type ValueFormatter = Arc<dyn Fn(f64) -> String + Send + Sync>;
+
+/// Most characters kept from a [`NumberFormat::Custom`] result (the layout
+/// then shortens labels to [`ChartLimits::max_label_chars`](crate::ChartLimits::max_label_chars)).
+pub const MAX_CUSTOM_CHARS: usize = 200;
+
 /// How tick labels (and tooltip values on the y axes) print numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub enum NumberFormat {
     /// Decimals as the tick step needs (`1250`, `0.25`).
@@ -74,6 +83,74 @@ pub enum NumberFormat {
     /// Exactly this many decimals (at most [`MAX_DECIMALS`]), whatever the
     /// tick step: `Fixed(2)` prints `3.10`.
     Fixed(u8),
+    /// The caller's function of the value (the tick step is not passed).
+    /// Its result is cut to [`MAX_CUSTOM_CHARS`] characters and stripped
+    /// of control characters other than `\n` (a line break in a tick
+    /// label), so a hostile formatter cannot break the layout; a panic in
+    /// it prints an empty label where unwinding is available. Formats
+    /// compare equal when they share the same `Arc`.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use chart_flat::NumberFormat;
+    ///
+    /// let ms = NumberFormat::Custom(Arc::new(|v| format!("{v:.0} ms")));
+    /// assert_eq!(ms.format(120.4, 1.0), "120 ms");
+    /// let hostile = NumberFormat::Custom(Arc::new(|_| "\u{7}x".repeat(1000)));
+    /// assert_eq!(hostile.format(1.0, 1.0).chars().count(), 200);
+    /// ```
+    Custom(ValueFormatter),
+}
+
+impl std::fmt::Debug for NumberFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NumberFormat::Plain => f.write_str("Plain"),
+            NumberFormat::Compact => f.write_str("Compact"),
+            NumberFormat::Percent => f.write_str("Percent"),
+            NumberFormat::Currency(c) => f.debug_tuple("Currency").field(c).finish(),
+            NumberFormat::Fixed(d) => f.debug_tuple("Fixed").field(d).finish(),
+            NumberFormat::Custom(_) => f.write_str("Custom(..)"),
+        }
+    }
+}
+
+impl PartialEq for NumberFormat {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (NumberFormat::Plain, NumberFormat::Plain)
+            | (NumberFormat::Compact, NumberFormat::Compact)
+            | (NumberFormat::Percent, NumberFormat::Percent) => true,
+            (NumberFormat::Currency(a), NumberFormat::Currency(b)) => a == b,
+            (NumberFormat::Fixed(a), NumberFormat::Fixed(b)) => a == b,
+            (NumberFormat::Custom(a), NumberFormat::Custom(b)) => std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b)),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for NumberFormat {}
+
+impl std::hash::Hash for NumberFormat {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            NumberFormat::Currency(c) => c.hash(state),
+            NumberFormat::Fixed(d) => d.hash(state),
+            NumberFormat::Custom(f) => Arc::as_ptr(f).cast::<()>().addr().hash(state),
+            _ => {}
+        }
+    }
+}
+
+/// A custom formatter's result made safe for the layout: at most
+/// [`MAX_CUSTOM_CHARS`] characters, control characters other than `\n`
+/// dropped.
+fn sanitize_custom(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c == '\n' || !c.is_control())
+        .take(MAX_CUSTOM_CHARS)
+        .collect()
 }
 
 /// Most decimals any label prints: enough to tell apart every tick a
@@ -96,7 +173,7 @@ impl NumberFormat {
     /// assert_eq!(NumberFormat::Compact.format(1_000.002, 0.001), "1000.002");
     /// ```
     #[must_use]
-    pub fn format(self, v: f64, step: f64) -> String {
+    pub fn format(&self, v: f64, step: f64) -> String {
         if !v.is_finite() {
             return String::new();
         }
@@ -112,7 +189,13 @@ impl NumberFormat {
                 format!("{}%", format_number(v, step_decimals(step), step))
             }
             NumberFormat::Compact => compact(v, step),
-            NumberFormat::Fixed(d) => format_number(v, usize::from(d).min(MAX_DECIMALS), 0.0),
+            NumberFormat::Fixed(d) => format_number(v, usize::from(*d).min(MAX_DECIMALS), 0.0),
+            NumberFormat::Custom(f) => {
+                // A formatter that panics prints an empty label (the input
+                // only holds the value, so nothing is left half-updated).
+                let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(v))).unwrap_or_default();
+                sanitize_custom(&out)
+            }
             NumberFormat::Currency(c) => {
                 let body = compact(v.abs(), step);
                 if v < 0.0 && body != "0" {
@@ -537,7 +620,7 @@ impl Axis {
     /// The number format.
     #[must_use]
     pub fn number_format(&self) -> NumberFormat {
-        self.format
+        self.format.clone()
     }
 
     /// The position setting.

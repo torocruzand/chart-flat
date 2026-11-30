@@ -66,6 +66,7 @@
 
 pub mod anim;
 pub mod data;
+pub mod hbar;
 pub mod hit;
 pub mod hover;
 pub mod layout;
@@ -77,6 +78,7 @@ pub mod scene;
 pub mod theme;
 pub mod tooltip;
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
@@ -85,7 +87,7 @@ pub use svg_flat;
 use svg_flat::{GlyphOutliner, Pixmap, RasterOptions, Rasterizer, RenderLimits, SvgDocument, SvgError, VectorScene};
 
 pub use anim::{AnimationState, ChartState, Easing, Hover};
-pub use data::{AxisId, BarLabelMode, Mark, Series};
+pub use data::{AxisId, BarLabelMode, IntervalStyle, Mark, Series};
 pub use hit::{HitResult, HitTarget};
 pub use layout::ChartLayout;
 pub use scale::{Axis, AxisPosition, NumberFormat, ScaleKind, TimeUnit};
@@ -443,6 +445,11 @@ impl ReferenceLine {
     }
 }
 
+/// Most series the one-call constructors ([`Chart::line_chart`] and
+/// friends) read; the layout accepts at most
+/// [`ChartLimits::max_series`] of them.
+pub const MAX_HELPER_SERIES: usize = 1024;
+
 /// A shared text shaper (see [`svg_flat::GlyphOutliner`]).
 pub type SharedOutliner = Arc<dyn GlyphOutliner + Send + Sync>;
 
@@ -471,6 +478,7 @@ pub struct Chart {
     pub(crate) legend: LegendMode,
     pub(crate) annotations: Vec<Annotation>,
     pub(crate) references: Vec<ReferenceLine>,
+    pub(crate) horizontal: bool,
     pub(crate) outliner: Option<SharedOutliner>,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
     pub(crate) sparkline: bool,
@@ -519,6 +527,158 @@ impl fmt::Debug for Chart {
 }
 
 impl Chart {
+    /// A line chart in one call: `series` is `(name, values)` pairs, one
+    /// value per category.
+    ///
+    /// ```
+    /// use chart_flat::Chart;
+    ///
+    /// let chart = Chart::line_chart(480, 280, ["Q1", "Q2", "Q3"], [("sales", [3.0, 5.0, 4.0])]);
+    /// assert_eq!(chart.layout()?.series[0].points.len(), 3);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn line_chart<C, S, N, V>(width: u32, height: u32, categories: C, series: S) -> Self
+    where
+        C: IntoIterator,
+        C::Item: Into<String>,
+        S: IntoIterator<Item = (N, V)>,
+        N: Into<String>,
+        V: IntoIterator,
+        V::Item: Borrow<f64>,
+    {
+        Self::with_series(width, height, categories, series, Series::line)
+    }
+
+    /// A grouped bar chart in one call (see [`line_chart`](Self::line_chart)).
+    #[must_use]
+    pub fn bar_chart<C, S, N, V>(width: u32, height: u32, categories: C, series: S) -> Self
+    where
+        C: IntoIterator,
+        C::Item: Into<String>,
+        S: IntoIterator<Item = (N, V)>,
+        N: Into<String>,
+        V: IntoIterator,
+        V::Item: Borrow<f64>,
+    {
+        Self::with_series(width, height, categories, series, Series::bar)
+    }
+
+    /// A horizontal bar chart in one call (see
+    /// [`line_chart`](Self::line_chart) and [`horizontal`](Self::horizontal)).
+    ///
+    /// ```
+    /// use chart_flat::Chart;
+    ///
+    /// let chart = Chart::horizontal_bar_chart(480, 280, ["Rust", "Go"], [("stars", [98.0, 120.0])]);
+    /// assert!(chart.is_horizontal());
+    /// ```
+    #[must_use]
+    pub fn horizontal_bar_chart<C, S, N, V>(width: u32, height: u32, categories: C, series: S) -> Self
+    where
+        C: IntoIterator,
+        C::Item: Into<String>,
+        S: IntoIterator<Item = (N, V)>,
+        N: Into<String>,
+        V: IntoIterator,
+        V::Item: Borrow<f64>,
+    {
+        Self::with_series(width, height, categories, series, Series::bar).horizontal(true)
+    }
+
+    /// A radar chart in one call: one spoke per name in `spokes`, one
+    /// polygon per `(name, values)` pair.
+    #[must_use]
+    pub fn radar_chart<C, S, N, V>(width: u32, height: u32, spokes: C, series: S) -> Self
+    where
+        C: IntoIterator,
+        C::Item: Into<String>,
+        S: IntoIterator<Item = (N, V)>,
+        N: Into<String>,
+        V: IntoIterator,
+        V::Item: Borrow<f64>,
+    {
+        Self::with_series(width, height, spokes, series, Series::radar)
+    }
+
+    /// A pie chart in one call: one slice per label and value.
+    ///
+    /// ```
+    /// use chart_flat::Chart;
+    ///
+    /// let chart = Chart::pie_chart(320, 240, ["Build", "Test"], [38.0, 24.0]);
+    /// assert_eq!(chart.layout()?.pie.as_ref().unwrap().slices.len(), 2);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn pie_chart<C, V>(width: u32, height: u32, labels: C, values: V) -> Self
+    where
+        C: IntoIterator,
+        C::Item: Into<String>,
+        V: IntoIterator,
+        V::Item: Borrow<f64>,
+    {
+        Chart::new(width, height)
+            .categories(labels)
+            .series(Series::pie("", values))
+    }
+
+    /// A donut chart in one call (see [`pie_chart`](Self::pie_chart)).
+    #[must_use]
+    pub fn donut_chart<C, V>(width: u32, height: u32, labels: C, values: V) -> Self
+    where
+        C: IntoIterator,
+        C::Item: Into<String>,
+        V: IntoIterator,
+        V::Item: Borrow<f64>,
+    {
+        Chart::new(width, height)
+            .categories(labels)
+            .series(Series::donut("", values))
+    }
+
+    /// A scatter chart in one call: `series` is `(name, points)` pairs,
+    /// each point an `(x, y)` pair.
+    ///
+    /// ```
+    /// use chart_flat::Chart;
+    ///
+    /// let chart = Chart::scatter_chart(400, 300, [("runs", [(1.0, 2.0), (2.0, 3.5)])]);
+    /// assert_eq!(chart.layout()?.series[0].points.len(), 2);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn scatter_chart<S, N, P>(width: u32, height: u32, series: S) -> Self
+    where
+        S: IntoIterator<Item = (N, P)>,
+        N: Into<String>,
+        P: IntoIterator<Item = (f64, f64)>,
+    {
+        series
+            .into_iter()
+            .take(MAX_HELPER_SERIES)
+            .fold(Chart::new(width, height), |chart, (name, points)| {
+                let (xs, ys): (Vec<f64>, Vec<f64>) = points.into_iter().take(data::MAX_INPUT_VALUES).unzip();
+                chart.series(Series::scatter(name, ys).with_x(xs))
+            })
+    }
+
+    /// A chart of `series` drawn by `make`, over `categories`.
+    fn with_series<C, S, N, V>(width: u32, height: u32, categories: C, series: S, make: fn(String, V) -> Series) -> Self
+    where
+        C: IntoIterator,
+        C::Item: Into<String>,
+        S: IntoIterator<Item = (N, V)>,
+        N: Into<String>,
+        V: IntoIterator,
+        V::Item: Borrow<f64>,
+    {
+        series.into_iter().take(MAX_HELPER_SERIES).fold(
+            Chart::new(width, height).categories(categories),
+            |chart, (name, values)| chart.series(make(name.into(), values)),
+        )
+    }
+
     /// An empty `width × height` chart with the light theme.
     #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
@@ -541,6 +701,7 @@ impl Chart {
             legend: LegendMode::Auto,
             annotations: Vec::new(),
             references: Vec::new(),
+            horizontal: false,
             outliner: None,
             cancel: None,
             sparkline: false,
@@ -997,6 +1158,152 @@ impl Chart {
     pub fn stacked(mut self, on: bool) -> Self {
         self.stacked = on;
         self.touch()
+    }
+
+    /// Lays bar series out horizontally: one row per category down the
+    /// left, the value axis along the bottom (configured with
+    /// [`y_axis`](Self::y_axis) in either orientation). Only bar series
+    /// are drawn. See [`hbar`] for the layout rules.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(360, 240)
+    ///     .horizontal(true)
+    ///     .categories(["North", "South"])
+    ///     .series(Series::bar("2024", [12.0, 8.0]))
+    ///     .series(Series::bar("2025", [15.0, 9.0]));
+    /// let l = chart.layout()?;
+    /// assert!(l.horizontal);
+    /// assert!(l.series[1].bars[0].width() > l.series[0].bars[0].width());
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn horizontal(mut self, on: bool) -> Self {
+        self.horizontal = on;
+        self.touch()
+    }
+
+    /// `true` when the chart is laid out horizontally:
+    /// [`horizontal`](Self::horizontal) is set or a series is a
+    /// [`Series::horizontal_bar`].
+    #[must_use]
+    pub fn is_horizontal(&self) -> bool {
+        self.horizontal || self.series.iter().any(Series::is_horizontal)
+    }
+
+    /// The canvas size in pixels.
+    #[must_use]
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// The title, if any.
+    #[must_use]
+    pub fn title_text(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// The subtitle, if any.
+    #[must_use]
+    pub fn subtitle_text(&self) -> Option<&str> {
+        self.subtitle.as_deref()
+    }
+
+    /// The category names.
+    #[must_use]
+    pub fn categories_list(&self) -> &[String] {
+        &self.categories
+    }
+
+    /// The title alignment.
+    #[must_use]
+    pub fn title_alignment(&self) -> Align {
+        self.title_align
+    }
+
+    /// The legend position.
+    #[must_use]
+    pub fn legend_position_setting(&self) -> LegendPosition {
+        self.legend_position
+    }
+
+    /// The legend rows' alignment.
+    #[must_use]
+    pub fn legend_alignment(&self) -> Align {
+        self.legend_align
+    }
+
+    /// The theme (as given, before sanitization).
+    #[must_use]
+    pub fn theme_setting(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// `true` when bar series are stacked.
+    #[must_use]
+    pub fn is_stacked(&self) -> bool {
+        self.stacked
+    }
+
+    /// When the legend is shown.
+    #[must_use]
+    pub fn legend_mode(&self) -> LegendMode {
+        self.legend
+    }
+
+    /// The annotations, in order.
+    #[must_use]
+    pub fn annotations_list(&self) -> &[Annotation] {
+        &self.annotations
+    }
+
+    /// The reference lines, in order.
+    #[must_use]
+    pub fn reference_lines(&self) -> &[ReferenceLine] {
+        &self.references
+    }
+
+    /// The host text shaper, if one was set.
+    #[must_use]
+    pub fn glyph_outliner_setting(&self) -> Option<&SharedOutliner> {
+        self.outliner.as_ref()
+    }
+
+    /// The cancel flag, if one was set.
+    #[must_use]
+    pub fn cancel_flag_setting(&self) -> Option<&Arc<AtomicBool>> {
+        self.cancel.as_ref()
+    }
+
+    /// `true` for a [`sparkline`](Self::sparkline) chart.
+    #[must_use]
+    pub fn is_sparkline(&self) -> bool {
+        self.sparkline
+    }
+
+    /// The highlight dots.
+    #[must_use]
+    pub fn highlights_setting(&self) -> Highlights {
+        self.highlights
+    }
+
+    /// `true` when direct labels are drawn.
+    #[must_use]
+    pub fn direct_labels_setting(&self) -> bool {
+        self.direct_labels
+    }
+
+    /// The tooltip's pointer position, if any.
+    #[must_use]
+    pub fn tooltip_position(&self) -> Option<(f32, f32)> {
+        self.tooltip_at
+    }
+
+    /// The hover emphasis's pointer position, if any.
+    #[must_use]
+    pub fn hover_position(&self) -> Option<(f32, f32)> {
+        self.hover_at
     }
 
     /// Sets when the legend is shown.

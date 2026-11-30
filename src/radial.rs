@@ -414,6 +414,8 @@ pub(crate) fn layout_radial(
             bar_round: Vec::new(),
             baseline: center.y,
             icon: None,
+            intervals: Vec::new(),
+            interval_style: crate::IntervalStyle::ErrorBars,
         };
         if radial(i) && Some(i) == polar {
             for (j, q) in c.points.iter().enumerate().take(n_spokes) {
@@ -517,6 +519,7 @@ pub(crate) fn layout_radial(
             opacity,
         }),
         sparkline: false,
+        horizontal: false,
         reports,
         theme,
         hit,

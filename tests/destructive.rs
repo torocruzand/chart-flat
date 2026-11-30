@@ -338,7 +338,7 @@ fn mismatched_lengths() {
         Series::line("l", a.clone()).with_x(vec![1.0, 2.0]),
         Series::scatter("s", vec![1.0]).with_x(a.clone()),
         Series::bubble("b", a.clone(), vec![1.0, 2.0, 3.0]).with_x(vec![0.0; 50]),
-        Series::bar("b", a.clone()).with_x(vec![]),
+        Series::bar("b", a.clone()).with_x(Vec::<f64>::new()),
         Series::pie("p", a).with_x(vec![f64::NAN; 3]),
     ] {
         attack(&chart_of(s));
@@ -1084,4 +1084,140 @@ fn extreme_number_formats_stay_bounded() {
             }
         }
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "500-row charts on five canvases; too slow under Miri")]
+fn hostile_horizontal_bars() {
+    // 500 rows, narrow and degenerate canvases, negative-only stacks,
+    // non-finite values, error bars, every option.
+    let cats = |n: usize| (0..n).map(|i| format!("row {i}")).collect::<Vec<_>>();
+    let many = (0..500).map(|i| (i % 9) as f64 - 3.0).collect::<Vec<_>>();
+    for (w, h) in [(480, 300), (60, 300), (480, 40), (1, 1), (8, 8)] {
+        let chart = Chart::new(w, h)
+            .horizontal(true)
+            .categories(cats(500))
+            .series(Series::bar("v", many.clone()));
+        attack(&chart);
+    }
+    let l = Chart::new(200, 300)
+        .horizontal(true)
+        .categories(cats(500))
+        .series(Series::bar("v", many))
+        .layout()
+        .unwrap();
+    assert_eq!(l.series[0].bars.len(), 500);
+    for r in &l.series[0].bars {
+        assert!(r.height() >= 1.0 - 1e-3 || r.y0 <= l.plot.y0 + 1.0 || r.y1 >= l.plot.y1 - 1.0);
+        assert!(r.y0 >= l.plot.y0 - 1e-3 && r.y1 <= l.plot.y1 + 1e-3);
+    }
+}
+
+#[test]
+fn hostile_horizontal_values() {
+    let neg = Chart::new(360, 240)
+        .stacked(true)
+        .series(Series::horizontal_bar("a", [-5.0, -3.0]))
+        .series(Series::horizontal_bar("b", [-2.0, -4.0]));
+    assert_eq!(neg.layout().unwrap().y_scale.domain().1, 0.0);
+    attack(&neg);
+    for v in HOSTILE {
+        for stacked in [false, true] {
+            let chart = Chart::new(360, 240)
+                .stacked(stacked)
+                .bar_label_mode(chart_flat::BarLabelMode::All)
+                .y_axis(Axis::new().kind(if v > 0.0 { ScaleKind::Log } else { ScaleKind::Linear }))
+                .series(Series::horizontal_bar("a", [v, 1.0, -v]).error_bars([v, 0.0, f64::NAN], [-v, 2.0, v]))
+                .series(Series::line("ignored", [1.0, 2.0]))
+                .series(Series::horizontal_bar("b", [0.0, f64::NAN, 2.0]));
+            attack(&chart);
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "72 attacked charts; too slow under Miri")]
+fn hostile_intervals() {
+    let nasty = [f64::NAN, f64::INFINITY, f64::MAX, -f64::MAX, 5e-324, 1.0];
+    for mark in [
+        Series::line("a", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+        Series::area("a", [1.0, f64::NAN, 3.0, 4.0, 5.0, 6.0]),
+        Series::bar("a", [1.0, -2.0, 3.0, 0.0, 5.0, 6.0]),
+        Series::scatter("a", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+        Series::pie("a", [1.0, 2.0, 3.0]),
+        Series::radar("a", [1.0, 2.0, 3.0]),
+    ] {
+        for (lows, highs) in [
+            (nasty.to_vec(), nasty.iter().rev().copied().collect::<Vec<_>>()),
+            (vec![0.0; 2], vec![1.0; 50]),
+            (Vec::new(), Vec::new()),
+        ] {
+            for band in [false, true] {
+                let s = if band {
+                    mark.clone().confidence_band(&lows, &highs)
+                } else {
+                    mark.clone().error_bars(&lows, &highs)
+                };
+                attack(&Chart::new(360, 240).series(s));
+                let s = mark.clone().error_margins(nasty);
+                attack(&Chart::new(360, 240).stacked(true).series(s));
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "a million points; too slow under Miri")]
+fn a_million_intervals_downsample_with_their_points() {
+    let n = 1_000_000;
+    let ys: Vec<f64> = (0..n).map(|i| (i as f64 * 0.001).sin()).collect();
+    let chart = Chart::new(480, 300)
+        .series(Series::line("big", &ys).confidence_band(ys.iter().map(|v| v - 0.1), ys.iter().map(|v| v + 0.1)));
+    let l = chart.layout().unwrap();
+    assert_eq!(l.series[0].intervals.len(), l.series[0].points.len());
+    assert!(l.series[0].points.len() <= ChartLimits::default().max_render_points + 2);
+}
+
+#[test]
+fn hostile_custom_formatters() {
+    use chart_flat::NumberFormat;
+    let huge = NumberFormat::Custom(Arc::new(|_| "\u{1b}[31m\u{0}\u{7f}x\n".repeat(100_000)));
+    let s = huge.format(1.0, 1.0);
+    assert!(s.chars().count() <= chart_flat::scale::MAX_CUSTOM_CHARS);
+    assert!(!s.chars().any(|c| c.is_control() && c != '\n'));
+    let panics = NumberFormat::Custom(Arc::new(
+        |v| if v > 0.0 { panic!("formatter bug") } else { "ok".into() },
+    ));
+    assert_eq!(panics.format(1.0, 1.0), "");
+    assert_eq!(panics.format(-1.0, 1.0), "ok");
+    for f in [huge, panics, NumberFormat::Custom(Arc::new(|v| format!("{v:e}")))] {
+        for v in HOSTILE {
+            assert!(f.format(v, v).chars().count() <= chart_flat::scale::MAX_CUSTOM_CHARS);
+        }
+        let chart = Chart::new(360, 240)
+            .y_axis(Axis::new().format(f.clone()))
+            .x_axis(Axis::new().format(f))
+            .series(Series::line("a", [1.0, 2.0, 3.0]))
+            .series(Series::bar("b", [1.0, -2.0, 3.0]));
+        attack(&chart);
+        let max = ChartLimits::default().max_label_chars;
+        assert!(
+            chart
+                .layout()
+                .unwrap()
+                .labels
+                .iter()
+                .all(|t| t.text.chars().count() <= max + 1)
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "collects 16 million values; too slow under Miri")]
+fn endless_iterators_are_bounded() {
+    let s = Series::line("endless", std::iter::repeat(1.0));
+    assert_eq!(s.ys().len(), chart_flat::data::MAX_INPUT_VALUES);
+    let chart = Chart::scatter_chart(100, 100, std::iter::repeat(("s", vec![(1.0, 1.0)])));
+    assert_eq!(chart.series_list().len(), chart_flat::MAX_HELPER_SERIES);
+    assert!(matches!(chart.layout(), Err(ChartError::LimitExceeded { .. })));
 }

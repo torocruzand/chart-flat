@@ -254,6 +254,13 @@ pub struct SeriesGeometry {
     pub baseline: f32,
     /// Icon drawn at each point (scatter series with few enough points).
     pub icon: Option<Arc<SvgDocument>>,
+    /// The drawn interval of each point (line, area, scatter) or bar, from
+    /// its low end to its high end in pixels, aligned with
+    /// [`points`](Self::points) or [`bars`](Self::bars); `None` where the
+    /// point has none. Empty for a series without intervals.
+    pub intervals: Vec<Option<(Point, Point)>>,
+    /// How the intervals are drawn.
+    pub interval_style: crate::IntervalStyle,
 }
 
 impl SeriesGeometry {
@@ -445,6 +452,12 @@ pub struct ChartLayout {
     pub radial: Option<crate::radial::RadialGeometry>,
     /// `true` for a [`Chart::sparkline`] layout.
     pub sparkline: bool,
+    /// `true` for a horizontal bar layout ([`Chart::horizontal`]): bars
+    /// run along x from the value axis's zero, one row per category;
+    /// [`y_scale`](Self::y_scale) is then the value scale mapped across
+    /// the plot's width and [`x_scale`](Self::x_scale) the category scale
+    /// mapped down its height.
+    pub horizontal: bool,
     /// What sanitization removed from each series.
     pub reports: Vec<SanitizeReport>,
     /// The theme the layout was computed with (sanitized).
@@ -647,6 +660,9 @@ pub(crate) fn compute(
         .any(|s| matches!(s.mark(), Mark::Radar | Mark::PolarArea))
     {
         return crate::radial::layout_radial(chart, clean, reports, state, theme, &mut text);
+    }
+    if chart.is_horizontal() && !chart.sparkline {
+        return crate::hbar::layout_horizontal(chart, clean, reports, state, theme, &mut text);
     }
     let spark = chart.sparkline;
     let colors = series_colors(chart, &theme);
@@ -859,7 +875,7 @@ pub(crate) fn compute(
         crate::scale::time_ticks(x_domain.0, x_domain.1, chart.x_axis.tick_hint(), max_ticks, ps)
     } else {
         let mut t = x_scale_probe.ticks(chart.x_axis.tick_hint(), max_ticks, &categories);
-        relabel(&mut t, chart.x_axis.number_format(), x_kind);
+        relabel(&mut t, &chart.x_axis.number_format(), x_kind);
         t
     };
     let tick_h = theme.tick_size * LINE_HEIGHT;
@@ -922,19 +938,19 @@ pub(crate) fn compute(
     // Direct end-value labels need room right of the plot.
     let y_step = tick_step(&y_tick_labels, y_domain);
     let formats = [chart.y_axis.number_format(), chart.y2_axis.number_format()];
-    let end_texts = end_label_texts(chart, clean, &shown, state, spark, y_step, formats, &theme, &mut text);
+    let end_texts = end_label_texts(chart, clean, &shown, state, spark, y_step, &formats, &theme, &mut text);
     // The room comes from the data and the domain's ends, never from an
     // animation frame's values, so the plot (and every x position) stays
     // put while the labels count up.
     let end_w = if end_texts.iter().any(Option::is_some) {
-        let data_w = end_label_texts(chart, clean, &shown, None, spark, y_step, formats, &theme, &mut text)
+        let data_w = end_label_texts(chart, clean, &shown, None, spark, y_step, &formats, &theme, &mut text)
             .iter()
             .flatten()
             .map(|e| e.2)
             .fold(0.0, f32::max);
         [y_domain.0, y_domain.1]
             .iter()
-            .map(|&v| text.width(&value_label(formats[0], v, y_step), theme.data_label_size, 600))
+            .map(|&v| text.width(&value_label(&formats[0], v, y_step), theme.data_label_size, 600))
             .fold(data_w, f32::max)
     } else {
         0.0
@@ -1310,7 +1326,7 @@ pub(crate) fn compute(
     let first_data_label = labels.len();
     end_labels(&series, end_texts, plot, &theme, &mut labels, &mut highlights);
     if chart.direct_labels && !spark {
-        bar_labels(chart, &series, &shown, y_step, formats, &theme, &mut text, &mut labels);
+        bar_labels(chart, &series, &shown, y_step, &formats, &theme, &mut text, &mut labels);
     }
     let data_labels: Vec<usize> = (first_data_label..labels.len()).collect();
     let bubble_order = bubble_order(&series);
@@ -1356,6 +1372,7 @@ pub(crate) fn compute(
             max_chars,
             &mut text,
             &mut labels,
+            false,
         )
     };
 
@@ -1380,6 +1397,7 @@ pub(crate) fn compute(
         pie: None,
         radial: None,
         sparkline: spark,
+        horizontal: false,
         reports,
         theme,
         hit,
@@ -1568,7 +1586,7 @@ pub(crate) fn series_colors(chart: &Chart, theme: &Theme) -> Vec<Color> {
 }
 
 /// The step between the first two ticks, or a fifth of the domain.
-fn tick_step(ticks: &[(f64, String, f32)], domain: (f64, f64)) -> f64 {
+pub(crate) fn tick_step(ticks: &[(f64, String, f32)], domain: (f64, f64)) -> f64 {
     ticks
         .windows(2)
         .find_map(|w| match w {
@@ -1599,7 +1617,7 @@ fn end_label_texts(
     state: Option<&ChartState>,
     spark: bool,
     step: f64,
-    formats: [NumberFormat; 2],
+    formats: &[NumberFormat; 2],
     theme: &Theme,
     text: &mut TextEngine<'_>,
 ) -> Vec<Option<(f64, String, f32)>> {
@@ -1701,7 +1719,7 @@ fn bar_labels(
     series: &[SeriesGeometry],
     shown: &[bool],
     step: f64,
-    formats: [NumberFormat; 2],
+    formats: &[NumberFormat; 2],
     theme: &Theme,
     text: &mut TextEngine<'_>,
     labels: &mut Vec<PlacedLabel>,
@@ -1739,10 +1757,16 @@ fn bar_labels(
             .iter()
             .filter(|g| g.mark == Mark::Bar && shown.get(g.series).copied().unwrap_or(true) && g.opacity > 0.0)
     };
+    // How far a bar reaches past its tip: to the end of its error bar.
+    let reach = |g: &SeriesGeometry, k: usize, r: &Rect, neg: bool| {
+        let iv = g.intervals.get(k).copied().flatten();
+        let (lo, hi) = iv.map_or((r.y1, r.y0), |(a, b)| (a.y.max(b.y), a.y.min(b.y)));
+        if neg { r.y1.max(lo) } else { r.y0.min(hi) }
+    };
     // Every bar of the series in `All` mode.
     for g in bars().filter(|g| mode_of(g.series) == BarLabelMode::All) {
         let format = format_of(g.series);
-        for ((r, &v), &neg) in g.bars.iter().zip(&g.values).zip(&g.bar_negative) {
+        for (k, ((r, &v), &neg)) in g.bars.iter().zip(&g.values).zip(&g.bar_negative).enumerate() {
             let t = value_label(format, v, step);
             let w = text.width(&t, size, 600);
             let cx = (r.x0 + r.x1) / 2.0;
@@ -1754,7 +1778,8 @@ fn bar_labels(
                     push(labels, t, cx, y, w, ink);
                 }
             } else {
-                let y = if neg { r.y1 + size * ASCENT + 3.0 } else { r.y0 - 4.0 };
+                let edge = reach(g, k, r, neg);
+                let y = if neg { edge + size * ASCENT + 3.0 } else { edge - 4.0 };
                 push(labels, t, cx, y, w, theme.text.with_opacity(g.opacity));
             }
         }
@@ -1763,7 +1788,7 @@ fn bar_labels(
     if chart.stacked {
         return;
     }
-    let mut best: Option<(f64, Rect, f32)> = None;
+    let mut best: Option<(f64, Rect, f32, f32)> = None;
     for g in bars().filter(|g| {
         mode_of(g.series) == BarLabelMode::PeakOnly
             && chart
@@ -1771,20 +1796,20 @@ fn bar_labels(
                 .get(g.series)
                 .is_some_and(|s| s.y_axis_id() == AxisId::Primary)
     }) {
-        for ((r, &v), &neg) in g.bars.iter().zip(&g.values).zip(&g.bar_negative) {
-            if !neg && v > 0.0 && best.is_none_or(|(b, _, _)| v > b) {
-                best = Some((v, *r, g.opacity));
+        for (k, ((r, &v), &neg)) in g.bars.iter().zip(&g.values).zip(&g.bar_negative).enumerate() {
+            if !neg && v > 0.0 && best.is_none_or(|(b, _, _, _)| v > b) {
+                best = Some((v, *r, g.opacity, reach(g, k, r, false)));
             }
         }
     }
-    if let Some((v, r, opacity)) = best {
-        let t = value_label(formats[0], v, step);
+    if let Some((v, r, opacity, edge)) = best {
+        let t = value_label(&formats[0], v, step);
         let w = text.width(&t, size, 600);
         push(
             labels,
             t,
             (r.x0 + r.x1) / 2.0,
-            r.y0 - 4.0,
+            edge - 4.0,
             w,
             theme.text.with_opacity(opacity),
         );
@@ -2005,7 +2030,7 @@ fn x_domain(chart: &Chart, clean: &[CleanSeries], shown: &[bool], kind: ScaleKin
 /// top), a vertical line's beside its top. Lines whose value maps off the
 /// plot (an animated domain on its way) are left out.
 #[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
-fn reference_lines(
+pub(crate) fn reference_lines(
     chart: &Chart,
     theme: &Theme,
     plot: Rect,
@@ -2014,24 +2039,33 @@ fn reference_lines(
     max_chars: usize,
     text: &mut TextEngine<'_>,
     labels: &mut Vec<PlacedLabel>,
+    bars_horizontal: bool,
 ) -> Vec<ReferenceGeometry> {
     let size = theme.tick_size;
     let mut out = Vec::with_capacity(chart.references.len());
     for r in &chart.references {
         let color = r.color.unwrap_or(theme.text_muted);
-        let horizontal = r.axis != crate::ReferenceAxis::X;
-        let pos = if horizontal {
+        // A value line (y or y2) runs across the plot, or down it on a
+        // horizontal bar chart, whose value axis is horizontal.
+        let value_line = r.axis != crate::ReferenceAxis::X;
+        let horizontal = value_line != bars_horizontal;
+        let pos = if value_line {
             let scale = if r.axis == crate::ReferenceAxis::Y2 {
                 y2_scale.unwrap_or(y_scale)
             } else {
                 y_scale
             };
-            scale.map(r.value).filter(|&p| p >= plot.y0 - 0.5 && p <= plot.y1 + 0.5)
+            scale.map(r.value)
         } else {
-            x_scale
-                .map(x_pos(r.value))
-                .filter(|&p| p >= plot.x0 - 0.5 && p <= plot.x1 + 0.5)
+            x_scale.map(x_pos(r.value))
         };
+        let pos = pos.filter(|&p| {
+            if horizontal {
+                p >= plot.y0 - 0.5 && p <= plot.y1 + 0.5
+            } else {
+                p >= plot.x0 - 0.5 && p <= plot.x1 + 0.5
+            }
+        });
         let Some(p) = pos else { continue };
         let (from, to) = if horizontal {
             (Point::new(plot.x0, p), Point::new(plot.x1, p))
@@ -2098,7 +2132,7 @@ fn rects_overlap(a: &Rect, b: &Rect) -> bool {
 /// bars and areas, reference lines, fixed bounds, and nice rounding for
 /// linear scales (with the step it rounded to).
 #[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
-fn axis_domain(
+pub(crate) fn axis_domain(
     chart: &Chart,
     which: &[crate::ReferenceAxis],
     axis: &Axis,
@@ -2170,7 +2204,7 @@ fn axis_domain(
 /// The tick values and labels of a y axis over `domain` (in its number
 /// format, multiline labels kept), with each label's width.
 #[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
-fn axis_ticks(
+pub(crate) fn axis_ticks(
     axis: &Axis,
     kind: ScaleKind,
     domain: (f64, f64),
@@ -2194,7 +2228,7 @@ fn axis_ticks(
         ),
         None => probe.ticks(hint, max_ticks, &[]),
     };
-    relabel(&mut ticks, axis.number_format(), kind);
+    relabel(&mut ticks, &axis.number_format(), kind);
     ticks
         .into_iter()
         .map(|t| {
@@ -2232,8 +2266,8 @@ pub(crate) fn radial_ticks(
 
 /// Rewrites linear and log tick labels in `format` (plain labels are kept
 /// as the tick generator made them).
-fn relabel(ticks: &mut [Tick], format: NumberFormat, kind: ScaleKind) {
-    if format == NumberFormat::Plain || !matches!(kind, ScaleKind::Linear | ScaleKind::Log) {
+fn relabel(ticks: &mut [Tick], format: &NumberFormat, kind: ScaleKind) {
+    if *format == NumberFormat::Plain || !matches!(kind, ScaleKind::Linear | ScaleKind::Log) {
         return;
     }
     let step = ticks
@@ -2372,7 +2406,7 @@ fn axis_decor(decor: &mut Vec<DecorStroke>, axis: &Axis, segments: Vec<(Point, P
 
 /// A value in `format` for a direct label: the plain format at a tenth of
 /// the tick step, trailing zeros dropped; other formats as they print.
-pub(crate) fn value_label(format: NumberFormat, v: f64, step: f64) -> String {
+pub(crate) fn value_label(format: &NumberFormat, v: f64, step: f64) -> String {
     match format {
         NumberFormat::Plain => value_text(v, step),
         NumberFormat::Percent => {
@@ -2550,7 +2584,7 @@ fn union(it: impl Iterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
 
 /// Lowest negative and highest positive stacked sums of the shown series
 /// over all categories.
-fn stack_extents(chart: &Chart, clean: &[CleanSeries], shown: &[bool], max_categories: usize) -> (f64, f64) {
+pub(crate) fn stack_extents(chart: &Chart, clean: &[CleanSeries], shown: &[bool], max_categories: usize) -> (f64, f64) {
     let mut pos = vec![0.0f64; max_categories.min(1 << 20)];
     let mut neg = pos.clone();
     for ((s, c), &on) in chart.series.iter().zip(clean).zip(shown) {
@@ -2577,7 +2611,7 @@ fn stack_extents(chart: &Chart, clean: &[CleanSeries], shown: &[bool], max_categ
 }
 
 /// The category index of `x`, if it is inside `0..n`.
-fn category_slot(x: f64, n: usize) -> Option<usize> {
+pub(crate) fn category_slot(x: f64, n: usize) -> Option<usize> {
     (x >= 0.0 && x < n as f64).then(|| x.floor() as usize)
 }
 
@@ -2868,6 +2902,8 @@ fn mark_geometry(
             bar_round: Vec::new(),
             baseline,
             icon: None,
+            intervals: Vec::new(),
+            interval_style: s.interval_style(),
         };
         if presence <= 0.0 {
             // Hidden: kept in series order, with nothing to draw.
@@ -2958,6 +2994,15 @@ fn mark_geometry(
                         *t = Some((out.len(), g.bars.len()));
                     }
                 }
+                if !c.intervals.is_empty() {
+                    // The interval rides the drawn tip (a stack's top, an
+                    // animated value), its offsets from the data kept.
+                    let cx = (rect.x0 + rect.x1) / 2.0;
+                    g.intervals
+                        .push(interval_at(c.intervals.get(j), to - p.y, y_scale, |py| {
+                            Point::new(cx, py)
+                        }));
+                }
                 g.bars.push(rect);
                 g.values.push(v);
                 g.bar_negative.push(negative);
@@ -2988,6 +3033,12 @@ fn mark_geometry(
                     g.breaks.push(g.points.len());
                 }
                 need_break = false;
+                if !c.intervals.is_empty() {
+                    g.intervals
+                        .push(interval_at(c.intervals.get(j), v - p.y, y_scale, |py| {
+                            Point::new(px, py)
+                        }));
+                }
                 g.points.push(Point::new(px, py));
                 g.values.push(v);
                 let scale = if markers { marker_scale(j) } else { 1.0 };
@@ -3038,6 +3089,20 @@ fn mark_geometry(
     Ok((out, items))
 }
 
+/// The pixel interval of a point whose data interval is `iv`, shifted by
+/// `shift` (the drawn value minus the data value) and mapped by `scale`
+/// into points by `at` (`None` when either end is off the scale).
+pub(crate) fn interval_at(
+    iv: Option<&Option<(f64, f64)>>,
+    shift: f64,
+    scale: &Scale,
+    at: impl Fn(f32) -> Point,
+) -> Option<(Point, Point)> {
+    let &(lo, hi) = iv?.as_ref()?;
+    let (a, b) = (scale.map(lo + shift)?, scale.map(hi + shift)?);
+    Some((at(a), at(b)))
+}
+
 /// The left-to-right cut of [`ChartState::reveal`].
 struct Reveal {
     /// The revealed share, `0..=1`.
@@ -3082,6 +3147,8 @@ fn reveal_cut(g: &mut SeriesGeometry, reveal: &Reveal) {
     let points = std::mem::take(&mut g.points);
     let values = std::mem::take(&mut g.values);
     let breaks = std::mem::take(&mut g.breaks);
+    let intervals = std::mem::take(&mut g.intervals);
+    let carry = !intervals.is_empty();
     let mut next_break = breaks.into_iter().peekable();
     // The previous input point of the current run, and whether the last
     // kept point continues that run.
@@ -3105,6 +3172,9 @@ fn reveal_cut(g: &mut SeriesGeometry, reveal: &Reveal) {
             }
             g.points.push(cut);
             g.values.push(qv * (1.0 - f64::from(t)) + v * f64::from(t));
+            if carry {
+                g.intervals.push(None);
+            }
             open = !q_in;
         }
         if inside {
@@ -3113,6 +3183,9 @@ fn reveal_cut(g: &mut SeriesGeometry, reveal: &Reveal) {
             }
             g.points.push(p);
             g.values.push(v);
+            if carry {
+                g.intervals.push(intervals.get(j).copied().flatten());
+            }
             open = true;
         }
         prev = Some((p, v, inside));

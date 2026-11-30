@@ -431,9 +431,9 @@ fn reversed_and_custom_axes() {
 fn empty_datasets_draw_axes_only() {
     for chart in [
         Chart::new(300, 200),
-        Chart::new(300, 200).series(Series::line("a", vec![])),
+        Chart::new(300, 200).series(Series::line("a", Vec::<f64>::new())),
         Chart::new(300, 200).series(Series::bar("a", vec![f64::NAN])),
-        Chart::sparkline(100, 20).series(Series::area("a", vec![])),
+        Chart::sparkline(100, 20).series(Series::area("a", Vec::<f64>::new())),
     ] {
         let l = chart.layout().unwrap();
         assert!(l.series.iter().all(|g| g.points.is_empty() && g.bars.is_empty()));
@@ -1826,7 +1826,7 @@ fn narrow_and_extreme_domains_never_repeat_tick_labels() {
     ];
     for (values, format) in cases {
         let chart = Chart::new(480, 300)
-            .y_axis(Axis::new().format(format))
+            .y_axis(Axis::new().format(format.clone()))
             .series(Series::line("a", values.to_vec()));
         let ticks = y_tick_texts(&chart);
         assert!(ticks.len() >= 2, "{values:?}: {ticks:?}");
@@ -2076,4 +2076,301 @@ fn time_series_annotations_and_vertical_lines_use_the_rank() {
     let p = l.series[0].points[3];
     assert!((l.annotations[0].anchor.x - p.x).abs() < 0.5);
     assert!((l.references[0].from.x - p.x).abs() < 0.5);
+}
+
+// ---------------------------------------------------- horizontal bars
+
+fn langs() -> Chart {
+    Chart::new(480, 300)
+        .glyph_outliner(Arc::new(vector_font::VectorFont::new()))
+        .horizontal(true)
+        .categories(["Rust", "Go", "TypeScript", "Zig"])
+        .series(Series::bar("2024", [98.0, 120.0, 100.0, -20.0]))
+        .series(Series::bar("2025", [110.0, 125.0, 104.0, 41.0]))
+}
+
+#[test]
+fn horizontal_bars_lay_rows_down_and_values_across() {
+    // Chart.js `indexAxis: 'y'`: categories on the left, values along x,
+    // bars from zero, negatives to the left.
+    let chart = langs();
+    let l = chart.layout().unwrap();
+    assert!(l.horizontal && chart.is_horizontal());
+    let zero = l.y_scale.map(0.0).unwrap();
+    let (a, b) = (&l.series[0], &l.series[1]);
+    for (k, (r, &v)) in a.bars.iter().zip(&a.values).enumerate() {
+        let tip = l.y_scale.map(v).unwrap();
+        if v >= 0.0 {
+            assert!((r.x0 - zero).abs() < 0.5 && (r.x1 - tip).abs() < 0.5, "{k}: {r:?}");
+        } else {
+            assert!((r.x1 - zero).abs() < 0.5 && (r.x0 - tip).abs() < 0.5 && a.bar_negative[k]);
+        }
+        // Grouped: the 2025 bar sits just below the 2024 bar of its row.
+        assert!(r.y1 <= b.bars[k].y0 + 1e-3 && b.bars[k].y0 - r.y1 < 4.0);
+        // Rows run top to bottom in category order.
+        if k > 0 {
+            assert!(a.bars[k - 1].y1 < r.y0);
+        }
+    }
+    // Category names right-aligned left of the plot, ticks below it.
+    let names: Vec<_> = l
+        .labels
+        .iter()
+        .filter(|t| t.text == "Rust" || t.text == "Zig")
+        .collect();
+    assert!(
+        names
+            .iter()
+            .all(|t| t.anchor == Anchor::End && t.bounds.x1 <= l.plot.x0)
+    );
+    assert!(l.labels.iter().any(|t| t.text == "100" && t.bounds.y0 >= l.plot.y1));
+    // The peak label sits right of the longest bar.
+    let peak = &l.labels[l.data_labels[0]];
+    assert_eq!(peak.text, "125");
+    assert!(peak.bounds.x0 >= b.bars[1].x1);
+    // Gridlines are vertical.
+    assert!(l.grid.iter().all(|(p, q)| (p.x - q.x).abs() < 1e-3));
+}
+
+#[test]
+fn horizontal_bars_animate_hover_tooltip_and_toggle() {
+    let chart = langs();
+    let l = chart.layout().unwrap();
+    // The entry grows every bar from zero to the right.
+    let mut anim = AnimationState::new(
+        chart.entry_state().unwrap(),
+        chart.state().unwrap(),
+        1.0,
+        Easing::Linear,
+    );
+    anim.advance(0.5);
+    let mid = chart.layout_with_state(anim.state()).unwrap();
+    let full = l.series[1].bars[0].width();
+    let half = mid.series[1].bars[0].width();
+    assert!((half - full / 2.0).abs() < 1.0, "{half} vs {full}");
+    assert!((mid.series[1].bars[0].x0 - l.series[1].bars[0].x0).abs() < 0.5);
+    // Hover lightens the bar; the tooltip lists both series of the row.
+    let r = l.series[0].bars[1];
+    let at = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+    let lit = chart_flat::theme::lighten(Theme::light().series_color(0), 0.08);
+    let cmds = fill_cmds(&chart.clone().hover_at(Some(at)));
+    let redrawn = cmds.iter().find(|(p, _, _)| *p == Paint::Solid(lit)).unwrap().1;
+    assert!((redrawn.x1 - r.x1).abs() < 0.5 && (redrawn.y0 - r.y0).abs() < 0.5);
+    let tip = chart.clone().tooltip_at(Some(at)).tooltip().unwrap().unwrap();
+    let texts: Vec<&str> = tip.labels.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["Go", "2024: 120", "2025: 125"]);
+    let nearest = chart
+        .clone()
+        .tooltip_mode(TooltipMode::Nearest)
+        .tooltip_at(Some(at))
+        .tooltip()
+        .unwrap()
+        .unwrap();
+    assert_eq!(nearest.labels.len(), 2);
+    // A legend click hides a series; its bars narrow out of the rows.
+    let legend = &l.legend[0];
+    let target = chart
+        .hit_target(legend.bounds.x0 + 2.0, legend.bounds.y0 + 2.0)
+        .unwrap();
+    let hidden = chart.toggled(&target);
+    assert!(hidden.layout().unwrap().series[0].bars.is_empty());
+    assert!(hidden.transition_from(&chart).is_ok());
+    // A reversed value axis grows bars to the left.
+    let rev = langs().y_axis(Axis::new().reverse(true));
+    let lr = rev.layout().unwrap();
+    let zero = lr.y_scale.map(0.0).unwrap();
+    assert!((lr.series[0].bars[0].x1 - zero).abs() < 0.5);
+}
+
+#[test]
+fn horizontal_stacks_keep_signs_apart_and_label_inside() {
+    let chart = Chart::new(480, 300)
+        .glyph_outliner(Arc::new(vector_font::VectorFont::new()))
+        .categories(["Q1", "Q2", "Q3"])
+        .stacked(true)
+        .bar_label_mode(chart_flat::BarLabelMode::All)
+        .series(Series::horizontal_bar("New", [8.0, 10.0, 0.0]))
+        .series(Series::horizontal_bar("More", [4.0, 5.0, 3.0]))
+        .series(Series::horizontal_bar("Churn", [-3.0, f64::NAN, -2.0]));
+    let l = chart.layout().unwrap();
+    assert!(l.horizontal);
+    let zero = l.y_scale.map(0.0).unwrap();
+    for g in &l.series {
+        for (r, neg) in g.bars.iter().zip(&g.bar_negative) {
+            if *neg {
+                assert!(r.x1 <= zero + 0.5);
+            } else {
+                assert!(r.x0 >= zero - 0.5);
+            }
+        }
+    }
+    // Only the outer segment of each positive stack is rounded.
+    assert!(!l.series[0].bar_round[0] && l.series[1].bar_round[0]);
+    // Inside labels, centered in their segments.
+    let eight = l.labels.iter().find(|t| t.text == "8").unwrap();
+    let seg = l.series[0].bars[0];
+    assert!(eight.bounds.x0 >= seg.x0 && eight.bounds.x1 <= seg.x1);
+    assert_eq!(l.y_scale.domain().0, -5.0);
+}
+
+// ------------------------------------------- error bars and bands
+
+#[test]
+fn error_bars_and_confidence_bands() {
+    let bars = Chart::new(360, 240)
+        .categories(["a", "b", "c"])
+        .series(Series::bar("p50", [4.0, 6.0, 3.0]).error_bars([3.0, 9.0, f64::NAN], [5.0, 5.0, 4.0]));
+    let l = bars.layout().unwrap();
+    let g = &l.series[0];
+    assert_eq!(g.intervals.len(), 3);
+    // A reversed pair is swapped; a pair with a NaN end draws nothing.
+    let (lo, hi) = g.intervals[1].unwrap();
+    assert!((lo.y - l.y_scale.map(5.0).unwrap()).abs() < 0.5 && (hi.y - l.y_scale.map(9.0).unwrap()).abs() < 0.5);
+    assert!(g.intervals[2].is_none());
+    // Whiskers stand on the bar centers; the domain covers them.
+    let r = g.bars[0];
+    assert!((g.intervals[0].unwrap().0.x - (r.x0 + r.x1) / 2.0).abs() < 1e-3);
+    assert!(l.y_scale.domain().1 >= 9.0);
+    // Tooltips print the interval.
+    let tip = bars
+        .tooltip_at(Some(((r.x0 + r.x1) / 2.0, r.y0 + 2.0)))
+        .tooltip()
+        .unwrap()
+        .unwrap();
+    assert_eq!(tip.labels.last().unwrap().text, "p50: 4 (3 \u{2013} 5)");
+    // Symmetric margins.
+    let sym = Series::line("m", [10.0, 20.0]).error_margins([1.0, -1.0]);
+    let (lows, highs) = sym.intervals().unwrap();
+    assert_eq!(lows[0], 9.0);
+    assert!(highs[1].is_nan(), "a negative margin draws none");
+    // A band splits at missing intervals and at the line's gaps, and is
+    // filled under the line.
+    let band = Chart::new(360, 240).series(
+        Series::line("p50", [1.0, 2.0, 3.0, f64::NAN, 5.0, 6.0])
+            .confidence_band([0.5, 1.5, 2.5, 0.0, 4.5, 5.5], [1.5, 2.5, 3.5, 0.0, 5.5, 6.5]),
+    );
+    let l = band.layout().unwrap();
+    assert_eq!(l.series[0].interval_style, chart_flat::IntervalStyle::Band);
+    assert_eq!(l.series[0].intervals.len(), 5);
+    let wash = Theme::light().series_color(0).with_opacity(Theme::light().band_opacity);
+    let fills = fill_cmds(&band);
+    assert!(fills.iter().any(|(p, _, _)| *p == Paint::Solid(wash)), "no band fill");
+    // The entry animation carries the intervals with the drawn values.
+    let mut anim = AnimationState::new(band.entry_state().unwrap(), band.state().unwrap(), 1.0, Easing::Linear);
+    anim.advance(0.5);
+    let mid = band.layout_with_state(anim.state()).unwrap();
+    let (p, (a, b)) = (mid.series[0].points[0], mid.series[0].intervals[0].unwrap());
+    assert!(a.y > p.y && b.y < p.y, "interval around the moving point");
+    // Horizontal bars get horizontal whiskers.
+    let h = Chart::new(360, 240)
+        .series(Series::horizontal_bar("p50", [4.0]).error_bars([3.0], [6.0]))
+        .layout()
+        .unwrap();
+    let (a, b) = h.series[0].intervals[0].unwrap();
+    assert!((a.y - b.y).abs() < 1e-3 && b.x > a.x);
+}
+
+// ------------------------------------------------ custom formatter
+
+#[test]
+fn custom_formatter_labels_ticks_ends_and_tooltips() {
+    use chart_flat::NumberFormat;
+    let ms = NumberFormat::Custom(Arc::new(|v: f64| format!("{v:.0} ms")));
+    let chart = Chart::new(360, 240)
+        .y_axis(Axis::new().format(ms.clone()))
+        .series(Series::line("latency", [120.0, 180.0, 150.0]));
+    let l = chart.layout().unwrap();
+    let ticks = y_tick_texts(&chart);
+    assert!(ticks.iter().all(|t| t.ends_with(" ms")), "{ticks:?}");
+    assert_eq!(l.labels[l.data_labels[0]].text, "150 ms");
+    let p = l.series[0].points[1];
+    let tip = chart.clone().tooltip_at(Some((p.x, p.y))).tooltip().unwrap().unwrap();
+    assert_eq!(tip.labels.last().unwrap().text, "latency: 180 ms");
+    // Equal when they share the closure; Debug never prints it.
+    assert_eq!(ms, ms.clone());
+    assert_ne!(ms, NumberFormat::Custom(Arc::new(|v: f64| format!("{v}"))));
+    assert_eq!(format!("{ms:?}"), "Custom(..)");
+    assert_eq!(chart.y_axis_settings().number_format(), ms);
+}
+
+// ---------------------------------------------------- ergonomics
+
+#[test]
+fn constructors_take_any_values_and_helpers_build_whole_charts() {
+    let v = vec![1.0, 2.0, 3.0];
+    let from_slice = Series::line("a", v.as_slice());
+    let from_ref = Series::line("a", &v);
+    let from_array = Series::line("a", [1.0, 2.0, 3.0]);
+    let from_iter = Series::line("a", (1..=3).map(f64::from));
+    for s in [&from_slice, &from_ref, &from_array, &from_iter] {
+        assert_eq!(s.ys(), &[1.0, 2.0, 3.0]);
+    }
+    assert_eq!(Series::bubble("b", [1.0], [2.0]).sizes(), Some(&[2.0][..]));
+    // One-call charts.
+    let line = Chart::line_chart(480, 280, ["a", "b"], [("x", [1.0, 2.0]), ("y", [2.0, 1.0])]);
+    assert_eq!((line.series_list().len(), line.categories_list().len()), (2, 2));
+    assert_eq!(line.series_list()[1].mark(), chart_flat::Mark::Line);
+    let bar = Chart::bar_chart(480, 280, ["a"], [("x", vec![1.0])]);
+    assert_eq!(bar.series_list()[0].mark(), chart_flat::Mark::Bar);
+    assert!(
+        Chart::horizontal_bar_chart(480, 280, ["a"], [("x", [1.0])])
+            .layout()
+            .unwrap()
+            .horizontal
+    );
+    assert!(
+        Chart::pie_chart(300, 200, ["a", "b"], [1.0, 2.0])
+            .layout()
+            .unwrap()
+            .pie
+            .is_some()
+    );
+    let donut = Chart::donut_chart(300, 200, ["a"], [1.0]);
+    assert!(donut.series_list()[0].inner_radius_ratio() > 0.0);
+    assert!(
+        Chart::radar_chart(300, 200, ["a", "b", "c"], [("r", [1.0, 2.0, 3.0])])
+            .layout()
+            .unwrap()
+            .radial
+            .is_some()
+    );
+    let scatter = Chart::scatter_chart(300, 200, [("s", vec![(1.0, 2.0), (3.0, 4.0)])]);
+    assert_eq!(scatter.series_list()[0].xs(), Some(&[1.0, 3.0][..]));
+}
+
+#[test]
+fn getters_mirror_every_builder() {
+    use chart_flat::{Align, Highlights, LegendPosition, ReferenceLine};
+    let chart = Chart::new(320, 200)
+        .title("T")
+        .subtitle("S")
+        .categories(["a"])
+        .title_align(Align::Start)
+        .legend_position(LegendPosition::Bottom)
+        .legend_align(Align::End)
+        .theme(Theme::dark())
+        .stacked(true)
+        .legend(LegendMode::Show)
+        .reference_line(ReferenceLine::horizontal(1.0, "r"))
+        .highlights(Highlights::ALL)
+        .direct_labels(false)
+        .horizontal(true)
+        .tooltip_at(Some((1.0, 2.0)))
+        .hover_at(Some((3.0, 4.0)));
+    assert_eq!(chart.dimensions(), (320, 200));
+    assert_eq!((chart.title_text(), chart.subtitle_text()), (Some("T"), Some("S")));
+    assert_eq!(chart.categories_list(), ["a"]);
+    assert_eq!(chart.title_alignment(), Align::Start);
+    assert_eq!(chart.legend_position_setting(), LegendPosition::Bottom);
+    assert_eq!(chart.legend_alignment(), Align::End);
+    assert_eq!(chart.theme_setting(), &Theme::dark());
+    assert!(chart.is_stacked() && chart.is_horizontal() && !chart.is_sparkline());
+    assert_eq!(chart.legend_mode(), LegendMode::Show);
+    assert_eq!(chart.reference_lines().len(), 1);
+    assert_eq!(chart.highlights_setting(), Highlights::ALL);
+    assert!(!chart.direct_labels_setting());
+    assert_eq!(chart.tooltip_position(), Some((1.0, 2.0)));
+    assert_eq!(chart.hover_position(), Some((3.0, 4.0)));
+    assert!(chart.glyph_outliner_setting().is_none() && chart.cancel_flag_setting().is_none());
+    assert!(chart.annotations_list().is_empty());
 }

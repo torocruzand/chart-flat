@@ -153,6 +153,28 @@ current output:
   - log axes over `1.01 ..= 1.02`, `1 ..= 50` and twelve decades get
     distinct ticks (2× and 5× multiples when few decades show);
   - `NumberFormat::Fixed` prints exact, capped decimals.
+* Horizontal bars:
+  - bars start at zero and end at their value (negatives to the left),
+    grouped bars stack down each row, rows run top to bottom, names sit
+    right-aligned left of the plot, ticks below it, gridlines vertical,
+    and the peak label right of the longest bar;
+  - the entry animation grows bars from zero (half width at half time),
+    hover redraws the bar lighter, an index tooltip lists both series of
+    the row, nearest mode one, a legend click empties a series and
+    transitions, and a reversed value axis grows bars to the left;
+  - stacks keep signs apart, round only the outer segment and label
+    inside wide segments.
+* Intervals and formats:
+  - error bars stand on bar centers, swap reversed pairs, skip NaN pairs,
+    widen the domain and show `(low – high)` in tooltips; symmetric
+    margins skip negative ones;
+  - a band fills under its line, splits at gaps, and moves with the entry
+    animation; horizontal bars get horizontal whiskers;
+  - `NumberFormat::Custom` labels ticks, end labels and tooltips,
+    compares by `Arc`, and debugs without its closure.
+* Ergonomics: constructors take slices, references, arrays and
+  iterators; every one-call constructor builds the expected chart; every
+  getter returns what its setter set.
 * Combo and reference lines:
   - a line over bars passes through the band centers, is not stacked
     with stacked bars, and is hit-tested;
@@ -194,7 +216,9 @@ axes with multiline labels, compact numbers with grace, a millisecond
 time axis and a trading-day time series; radar and polar area in both
 themes, with hover; a bar and line combo with a budget line and a
 release line; a 1e-14-wide axis at 1e-10 and a log axis with no power
-of ten inside) and compares each with
+of ten inside; grouped and stacked horizontal bars; a confidence band
+with a custom millisecond format and grouped bars with error bars) and
+compares each with
 `tests/golden/<name>.png` (keyframes under `tests/golden/keyframes/`). Text is drawn with the monoline vector font in
 `tests/support/vector_font.rs`, which needs no font files and gives the
 same outlines everywhere.
@@ -259,6 +283,18 @@ value, on every axis, with 10,000-character labels, invalid dashes and
 NaN widths stay finite, log axes ignore non-positive ones, and they
 count against the annotation limit; every `NumberFormat` stays short and
 free of `NaN` / `inf` for every hostile value and step.
+
+Horizontal bars: 500 rows on canvases from 1 × 1 to 480 × 300 (each bar
+at least 1 px and inside the plot), negative-only stacks, every hostile
+value grouped and stacked on linear and log axes with error bars, a
+line series mixed in. Intervals: hostile lows and highs (NaN, ±∞,
+±`f64::MAX`, subnormals), mismatched lengths and empty vectors on every
+mark, as bars and bands, stacked; a million intervals downsampled with
+their points. Custom formatters returning 1.7 MB of escape codes, ones
+that panic, and every hostile value; labels stay under the limits. An
+endless iterator reads exactly `MAX_INPUT_VALUES` values, and an endless
+series list stops at `MAX_HELPER_SERIES` and fails the series limit
+cleanly.
 
 Add a case here for every new loop, allocation or input.
 

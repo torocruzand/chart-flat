@@ -65,7 +65,7 @@ use svg_flat::{
 
 use crate::ChartError;
 use crate::anim::Hover;
-use crate::data::Mark;
+use crate::data::{IntervalStyle, Mark};
 use crate::hover::Emphasis;
 use crate::layout::PlacedLabel;
 use crate::layout::{
@@ -171,6 +171,12 @@ pub(crate) fn emit(
     for g in layout.series.iter().filter(|g| g.mark == Mark::Area) {
         area(scene, g, layout.plot, theme.area_opacity, theme.area_floor_opacity)?;
     }
+    // Confidence bands, under every line and bar.
+    for g in &layout.series {
+        if g.mark.is_line() && g.interval_style == IntervalStyle::Band && g.opacity > 0.0 {
+            band(scene, g, theme.band_opacity)?;
+        }
+    }
     for g in &layout.series {
         if crate::data::is_cancelled(cancel) {
             return Err(ChartError::Cancelled);
@@ -186,12 +192,23 @@ pub(crate) fn emit(
                 (g.bars.get(bar), g.bar_negative.get(bar), g.bar_round.get(bar))
         {
             let mut path = Path::new();
-            rounded_bar(&mut path, r, if round { theme.bar_radius } else { 0.0 }, neg);
+            rounded_bar(
+                &mut path,
+                r,
+                if round { theme.bar_radius } else { 0.0 },
+                neg,
+                layout.horizontal,
+            );
             fill(scene, path, color.into())?;
         }
     }
     for g in layout.series.iter().filter(|g| g.mark == Mark::Scatter) {
         series(scene, g, layout, &opts)?;
+    }
+    for g in &layout.series {
+        if !g.intervals.is_empty() && !(g.mark.is_line() && g.interval_style == IntervalStyle::Band) {
+            error_bars(scene, g, layout)?;
+        }
     }
     bubbles(scene, layout)?;
     scene.pop_layer()?;
@@ -541,13 +558,89 @@ fn series(
                 let mut path = Path::new();
                 for ((r, &neg), &round) in g.bars.iter().zip(&g.bar_negative).zip(&g.bar_round) {
                     let radius = if round { theme.bar_radius } else { 0.0 };
-                    rounded_bar(&mut path, r, radius, neg);
+                    rounded_bar(&mut path, r, radius, neg, layout.horizontal);
                 }
                 fill(scene, path, color.into())?;
             }
         }
     }
     Ok(())
+}
+
+/// A confidence band: per run of points (split at the line's breaks and
+/// at points without an interval), a polygon through the highs forward
+/// and the lows backward, in the series color at `opacity`.
+fn band(scene: &mut VectorScene, g: &SeriesGeometry, opacity: f32) -> Result<(), ChartError> {
+    let mut path = Path::new();
+    let mut run: Vec<(Point, Point)> = Vec::new();
+    let flush = |run: &mut Vec<(Point, Point)>, path: &mut Path| {
+        if run.len() >= 2 {
+            let ring: Vec<Point> = run
+                .iter()
+                .map(|iv| iv.1)
+                .chain(run.iter().rev().map(|iv| iv.0))
+                .collect();
+            let mut poly = polyline(&ring);
+            poly.close();
+            path.extend(&poly);
+        }
+        run.clear();
+    };
+    let mut next_break = g.breaks.iter().copied().peekable();
+    for (j, iv) in g.intervals.iter().enumerate() {
+        if next_break.next_if(|&b| b <= j).is_some() {
+            flush(&mut run, &mut path);
+        }
+        match iv {
+            Some(iv) => run.push(*iv),
+            None => flush(&mut run, &mut path),
+        }
+    }
+    flush(&mut run, &mut path);
+    if path.is_empty() {
+        return Ok(());
+    }
+    fill(scene, path, g.color.with_opacity(opacity * g.opacity).into())
+}
+
+/// Error bars: a whisker from each interval's low end to its high end
+/// with a cap across each end, in the primary ink. Caps are
+/// [`Theme::error_bar_cap`](crate::Theme::error_bar_cap) long, at most 60%
+/// of the bar they sit on.
+fn error_bars(scene: &mut VectorScene, g: &SeriesGeometry, layout: &ChartLayout) -> Result<(), ChartError> {
+    let theme = &layout.theme;
+    if g.opacity <= 0.0 {
+        return Ok(());
+    }
+    let mut path = Path::new();
+    for (k, iv) in g.intervals.iter().enumerate() {
+        let Some((a, b)) = *iv else { continue };
+        // Caps run across the whisker: horizontal on a vertical whisker.
+        let vertical = (a.x - b.x).abs() <= (a.y - b.y).abs();
+        let across = g.bars.get(k).map_or(
+            f32::INFINITY,
+            |r| {
+                if layout.horizontal { r.height() } else { r.width() }
+            },
+        );
+        let half = theme.error_bar_cap.min(across * 0.6) / 2.0;
+        path.move_to(a);
+        path.line_to(b);
+        for p in [a, b] {
+            if vertical {
+                path.move_to(Point::new(p.x - half, p.y));
+                path.line_to(Point::new(p.x + half, p.y));
+            } else {
+                path.move_to(Point::new(p.x, p.y - half));
+                path.line_to(Point::new(p.x, p.y + half));
+            }
+        }
+    }
+    if path.is_empty() {
+        return Ok(());
+    }
+    let style = StrokeStyle::new(theme.error_bar_width).cap(LineCap::Butt);
+    stroke(scene, path, theme.text.with_opacity(0.75 * g.opacity), style)
 }
 
 /// Bubbles of every series, largest first: a translucent fill
@@ -771,12 +864,49 @@ fn polyline(points: &[Point]) -> Path {
 }
 
 /// Appends a bar with the end away from the baseline rounded (radius
-/// capped at half the bar's width and height).
-fn rounded_bar(path: &mut Path, r: &Rect, radius: f32, negative: bool) {
+/// capped at half the bar's width and height): the top or bottom end, or
+/// for a `horizontal` bar the right or left one.
+fn rounded_bar(path: &mut Path, r: &Rect, radius: f32, negative: bool, horizontal: bool) {
     let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
     // Cubic approximation of a quarter circle.
     let k = rad * 0.552_284_8;
     let (x0, x1, y0, y1) = (r.x0, r.x1, r.y0, r.y1);
+    if horizontal {
+        // The data end is the right one (left for negative values).
+        if negative {
+            path.move_to(Point::new(x1, y0));
+            path.line_to(Point::new(x1, y1));
+            path.line_to(Point::new(x0 + rad, y1));
+            path.cubic_to(
+                Point::new(x0 + rad - k, y1),
+                Point::new(x0, y1 - rad + k),
+                Point::new(x0, y1 - rad),
+            );
+            path.line_to(Point::new(x0, y0 + rad));
+            path.cubic_to(
+                Point::new(x0, y0 + rad - k),
+                Point::new(x0 + rad - k, y0),
+                Point::new(x0 + rad, y0),
+            );
+        } else {
+            path.move_to(Point::new(x0, y0));
+            path.line_to(Point::new(x1 - rad, y0));
+            path.cubic_to(
+                Point::new(x1 - rad + k, y0),
+                Point::new(x1, y0 + rad - k),
+                Point::new(x1, y0 + rad),
+            );
+            path.line_to(Point::new(x1, y1 - rad));
+            path.cubic_to(
+                Point::new(x1, y1 - rad + k),
+                Point::new(x1 - rad + k, y1),
+                Point::new(x1 - rad, y1),
+            );
+            path.line_to(Point::new(x0, y1));
+        }
+        path.close();
+        return;
+    }
     if negative {
         path.move_to(Point::new(x0, y0));
         path.line_to(Point::new(x1, y0));
@@ -1148,7 +1278,7 @@ mod tests {
     #[test]
     fn rounded_bar_caps_radius() {
         let mut p = Path::new();
-        rounded_bar(&mut p, &Rect::from_xywh(0.0, 0.0, 4.0, 100.0), 50.0, false);
+        rounded_bar(&mut p, &Rect::from_xywh(0.0, 0.0, 4.0, 100.0), 50.0, false, false);
         let b = p.bounds().unwrap();
         assert_eq!((b.x0, b.x1, b.y0, b.y1), (0.0, 4.0, 0.0, 100.0));
     }

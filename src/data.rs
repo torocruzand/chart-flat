@@ -35,6 +35,7 @@
 //! All work here is linear in the number of points read, and polls the
 //! chart's cancel flag every [`CANCEL_POLL_POINTS`] points.
 
+use std::borrow::Borrow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -140,6 +141,32 @@ pub enum BarLabelMode {
     None,
 }
 
+/// Most values a series constructor reads from its input; the rest are
+/// dropped. Sanitization reads at most
+/// [`ChartLimits::max_points_per_series`] of them, so a limit above this
+/// one has no effect on series built by the constructors.
+pub const MAX_INPUT_VALUES: usize = 1 << 24;
+
+/// Collects at most [`MAX_INPUT_VALUES`] values from `values` (a slice, a
+/// `Vec`, an array or any iterator of `f64` or `&f64`).
+fn collect_values(values: impl IntoIterator<Item = impl Borrow<f64>>) -> Vec<f64> {
+    values.into_iter().take(MAX_INPUT_VALUES).map(|v| *v.borrow()).collect()
+}
+
+/// How a series' value intervals are drawn (see [`Series::error_bars`] and
+/// [`Series::confidence_band`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum IntervalStyle {
+    /// A whisker from low to high with a cap at each end, per point or
+    /// bar.
+    #[default]
+    ErrorBars,
+    /// A translucent band between the lows and the highs, under the line
+    /// (line and area series; other marks draw error bars).
+    Band,
+}
+
 /// Inner radius ratio of [`Series::donut`].
 pub const DONUT_INNER_RADIUS: f32 = 0.60;
 
@@ -167,6 +194,10 @@ pub struct Series {
     bar_labels: Option<BarLabelMode>,
     center_title: Option<String>,
     center_subtitle: Option<String>,
+    lows: Option<Vec<f64>>,
+    highs: Option<Vec<f64>>,
+    interval_style: IntervalStyle,
+    horizontal: bool,
 }
 
 /// A shared icon compared by identity (an `SvgDocument` has no structural
@@ -184,12 +215,12 @@ impl Series {
     /// A series of `ys` drawn with `mark`; x values are the indices
     /// `0, 1, 2, …` (or category slots for bar charts).
     #[must_use]
-    pub fn new(name: impl Into<String>, mark: Mark, ys: impl Into<Vec<f64>>) -> Self {
+    pub fn new(name: impl Into<String>, mark: Mark, ys: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
         Series {
             name: name.into(),
             mark,
             xs: None,
-            ys: ys.into(),
+            ys: collect_values(ys),
             color: None,
             icon: None,
             span_gaps: false,
@@ -203,30 +234,58 @@ impl Series {
             bar_labels: None,
             center_title: None,
             center_subtitle: None,
+            lows: None,
+            highs: None,
+            interval_style: IntervalStyle::ErrorBars,
+            horizontal: false,
         }
     }
 
     /// A line series.
     #[must_use]
-    pub fn line(name: impl Into<String>, ys: impl Into<Vec<f64>>) -> Self {
+    pub fn line(name: impl Into<String>, ys: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
         Self::new(name, Mark::Line, ys)
     }
 
     /// An area series (a line with a gradient fill down to the baseline).
     #[must_use]
-    pub fn area(name: impl Into<String>, ys: impl Into<Vec<f64>>) -> Self {
+    pub fn area(name: impl Into<String>, ys: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
         Self::new(name, Mark::Area, ys)
     }
 
     /// A bar series.
     #[must_use]
-    pub fn bar(name: impl Into<String>, ys: impl Into<Vec<f64>>) -> Self {
+    pub fn bar(name: impl Into<String>, ys: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
         Self::new(name, Mark::Bar, ys)
+    }
+
+    /// A horizontal bar series: bars grow from zero to the right (negative
+    /// values to the left), one row per category. A chart with a
+    /// horizontal bar series is laid out horizontally (as with
+    /// [`Chart::horizontal`](crate::Chart::horizontal)).
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(360, 240)
+    ///     .categories(["Rust", "Go", "Zig"])
+    ///     .series(Series::horizontal_bar("stars", [98.0, 120.0, 34.0]));
+    /// let l = chart.layout()?;
+    /// let bars = &l.series[0].bars;
+    /// assert!(bars[1].width() > bars[0].width());
+    /// assert!(bars[0].y1 <= bars[1].y0, "rows top to bottom");
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn horizontal_bar(name: impl Into<String>, ys: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
+        let mut s = Self::new(name, Mark::Bar, ys);
+        s.horizontal = true;
+        s
     }
 
     /// A scatter series.
     #[must_use]
-    pub fn scatter(name: impl Into<String>, ys: impl Into<Vec<f64>>) -> Self {
+    pub fn scatter(name: impl Into<String>, ys: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
         Self::new(name, Mark::Scatter, ys)
     }
 
@@ -237,9 +296,13 @@ impl Series {
     /// the largest size over all bubble series of the chart drawn at the
     /// maximum. Points with a non-finite or negative size are dropped.
     #[must_use]
-    pub fn bubble(name: impl Into<String>, ys: impl Into<Vec<f64>>, sizes: impl Into<Vec<f64>>) -> Self {
+    pub fn bubble(
+        name: impl Into<String>,
+        ys: impl IntoIterator<Item = impl Borrow<f64>>,
+        sizes: impl IntoIterator<Item = impl Borrow<f64>>,
+    ) -> Self {
         let mut s = Self::new(name, Mark::Bubble, ys);
-        s.sizes = Some(sizes.into());
+        s.sizes = Some(collect_values(sizes));
         s
     }
 
@@ -248,7 +311,7 @@ impl Series {
     /// [`Chart::categories`](crate::Chart::categories). Values that are
     /// zero, negative or non-finite are dropped.
     #[must_use]
-    pub fn pie(name: impl Into<String>, values: impl Into<Vec<f64>>) -> Self {
+    pub fn pie(name: impl Into<String>, values: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
         Self::new(name, Mark::Pie, values)
     }
 
@@ -272,7 +335,7 @@ impl Series {
     /// # Ok::<(), chart_flat::ChartError>(())
     /// ```
     #[must_use]
-    pub fn radar(name: impl Into<String>, values: impl Into<Vec<f64>>) -> Self {
+    pub fn radar(name: impl Into<String>, values: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
         Self::new(name, Mark::Radar, values)
     }
 
@@ -294,14 +357,14 @@ impl Series {
     /// # Ok::<(), chart_flat::ChartError>(())
     /// ```
     #[must_use]
-    pub fn polar_area(name: impl Into<String>, values: impl Into<Vec<f64>>) -> Self {
+    pub fn polar_area(name: impl Into<String>, values: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
         Self::new(name, Mark::PolarArea, values)
     }
 
     /// A donut series: a pie with an inner radius of
     /// [`DONUT_INNER_RADIUS`] of the outer radius.
     #[must_use]
-    pub fn donut(name: impl Into<String>, values: impl Into<Vec<f64>>) -> Self {
+    pub fn donut(name: impl Into<String>, values: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
         Self::pie(name, values).inner_radius(DONUT_INNER_RADIUS)
     }
 
@@ -452,17 +515,91 @@ impl Series {
     /// Replaces the y values (bubble sizes, x values and every option are
     /// kept), for live updates of an existing series.
     #[must_use]
-    pub fn with_values(mut self, ys: impl Into<Vec<f64>>) -> Self {
-        self.ys = ys.into();
+    pub fn with_values(mut self, ys: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
+        self.ys = collect_values(ys);
         self
     }
 
     /// Sets explicit x values. If the lengths of `xs` and the y values
     /// differ, the longer one is truncated during sanitization.
     #[must_use]
-    pub fn with_x(mut self, xs: impl Into<Vec<f64>>) -> Self {
-        self.xs = Some(xs.into());
+    pub fn with_x(mut self, xs: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
+        self.xs = Some(collect_values(xs));
         self
+    }
+
+    /// Error bars from `lows` to `highs` (absolute values, one pair per
+    /// point; a pair with a non-finite end draws none, and a reversed pair
+    /// is swapped). Line, area, bar and scatter series draw them; the
+    /// intervals count in the axis domain.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(360, 240)
+    ///     .series(Series::bar("p50", [4.0, 6.0]).error_bars([3.0, 5.0], [5.5, 9.0]));
+    /// let l = chart.layout()?;
+    /// assert_eq!(l.series[0].intervals.len(), 2);
+    /// assert!(l.y_scale.domain().1 >= 9.0);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn error_bars(
+        mut self,
+        lows: impl IntoIterator<Item = impl Borrow<f64>>,
+        highs: impl IntoIterator<Item = impl Borrow<f64>>,
+    ) -> Self {
+        self.lows = Some(collect_values(lows));
+        self.highs = Some(collect_values(highs));
+        self.interval_style = IntervalStyle::ErrorBars;
+        self
+    }
+
+    /// Symmetric error bars: `value ± margin` per point (a non-finite or
+    /// negative margin draws none).
+    #[must_use]
+    pub fn error_margins(self, margins: impl IntoIterator<Item = impl Borrow<f64>>) -> Self {
+        let margins = collect_values(margins);
+        let (lows, highs): (Vec<f64>, Vec<f64>) = self
+            .ys
+            .iter()
+            .zip(margins.iter().chain(std::iter::repeat(&f64::NAN)))
+            .map(|(&y, &m)| if m >= 0.0 { (y - m, y + m) } else { (f64::NAN, f64::NAN) })
+            .unzip();
+        self.error_bars(lows, highs)
+    }
+
+    /// A confidence band from `lows` to `highs` (`p10 ..= p90` around a
+    /// median line, say): a translucent fill under a line or area series
+    /// (other marks draw error bars). Missing pairs split the band like
+    /// gaps split the line.
+    #[must_use]
+    pub fn confidence_band(
+        self,
+        lows: impl IntoIterator<Item = impl Borrow<f64>>,
+        highs: impl IntoIterator<Item = impl Borrow<f64>>,
+    ) -> Self {
+        let mut s = self.error_bars(lows, highs);
+        s.interval_style = IntervalStyle::Band;
+        s
+    }
+
+    /// The interval lows and highs, when set.
+    #[must_use]
+    pub fn intervals(&self) -> Option<(&[f64], &[f64])> {
+        self.lows.as_deref().zip(self.highs.as_deref())
+    }
+
+    /// How the intervals are drawn.
+    #[must_use]
+    pub fn interval_style(&self) -> IntervalStyle {
+        self.interval_style
+    }
+
+    /// `true` for a [`horizontal_bar`](Self::horizontal_bar) series.
+    #[must_use]
+    pub fn is_horizontal(&self) -> bool {
+        self.horizontal
     }
 
     /// Overrides the palette color for this series.
@@ -606,13 +743,19 @@ pub struct CleanSeries {
     pub breaks: Vec<usize>,
     /// What was removed.
     pub report: SanitizeReport,
+    /// The `(low, high)` interval of each point, aligned with
+    /// [`points`](Self::points) (`None` where a bound is missing), for
+    /// line, area, bar and scatter series with
+    /// [intervals](Series::error_bars); empty otherwise.
+    pub intervals: Vec<Option<(f64, f64)>>,
 }
 
 impl CleanSeries {
     /// The smallest and largest finite y values, or `None` when empty.
     #[must_use]
     pub fn y_extent(&self) -> Option<(f64, f64)> {
-        extent(self.points.iter().map(|p| p.y))
+        let bounds = self.intervals.iter().flatten().flat_map(|&(lo, hi)| [lo, hi]);
+        extent(self.points.iter().map(|p| p.y).chain(bounds))
     }
 
     /// The smallest and largest finite x values, or `None` when empty.
@@ -708,7 +851,23 @@ pub(crate) fn sanitize_with_cancel(
         points = lttb(&points, target);
     }
     let breaks = breaks_at(&points, &gap_starts);
-    Ok(CleanSeries { points, breaks, report })
+    let with_intervals = matches!(series.mark, Mark::Line | Mark::Area | Mark::Bar | Mark::Scatter);
+    let intervals = match series.intervals() {
+        Some((lows, highs)) if with_intervals => points
+            .iter()
+            .map(|p| match (lows.get(p.index), highs.get(p.index)) {
+                (Some(&a), Some(&b)) if a.is_finite() && b.is_finite() => Some((a.min(b), a.max(b))),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(CleanSeries {
+        points,
+        breaks,
+        report,
+        intervals,
+    })
 }
 
 /// Indices into `points` where a new run starts: a point starts a run when

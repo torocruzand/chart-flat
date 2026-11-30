@@ -170,6 +170,8 @@ default) and a damped spring.
 | Radar | `Series::radar` | radial linear scale, polygon rings, spokes and spoke names; grows from the center; vertex hover |
 | Polar area | `Series::polar_area` | equal-angle slices, radius by value from zero; slice growth on hover, slice toggles |
 | Sparklines | `Chart::sparkline(w, h)` | no chrome; min / max / last highlight dots (`Highlights`) |
+| Horizontal bars, grouped and stacked | `Chart::horizontal(true)`, `Series::horizontal_bar`, `Chart::horizontal_bar_chart` | rows down the left, values along x from zero (negatives to the left); labels, hover, tooltips, legend toggles and the entry animation as for vertical bars; the value axis is still configured with `Chart::y_axis` |
+| Error bars and confidence bands | `.error_bars(lows, highs)`, `.error_margins(margins)`, `.confidence_band(lows, highs)` | on line, area, bar (vertical or horizontal) and scatter series; intervals widen the axis, follow the animation and show in tooltips |
 | Combo (bar + line) | `Series::bar` and `Series::line` in one chart | Chart.js mixed charts: lines through the band centers, over the bars; stacking stacks the bars only |
 | Reference lines | `Chart::reference_line(ReferenceLine::horizontal(y, "SLA"))`, `ReferenceLine::vertical(x, "Release")` | targets, budgets and events on y, y2 or x; always inside the domain; dashed by default, labelled without overlap |
 
@@ -181,7 +183,9 @@ Axes follow Chart.js:
 - **Styling:** `grid_dash`, `border`, `tick_marks`, `tick_padding` and
   `rotation(min, max)`.
 - **Labels:** multiline tick labels (`\n`) and `NumberFormat` (`Compact`
-  1.2k, `Percent`, `Currency('$')`, `Fixed(n)`). Narrow axes never repeat
+  1.2k, `Percent`, `Currency('$')`, `Fixed(n)`, and
+  `Custom(Arc::new(|v| format!("{v:.0} ms")))`, whose output is cut to
+  200 characters and stripped of control characters). Narrow axes never repeat
   a label (`1.00000010`, `1.00000012`, … or `1.00010e-10`, …), and log
   axes get 2× / 5× ticks when few decades show.
 - **Dual y axes:** `Series::y_axis(AxisId::Secondary)` with
@@ -190,6 +194,23 @@ Axes follow Chart.js:
   milliseconds, and `Axis::timeseries()`, which spaces points evenly.
 - **Titles and legends:** `Chart::subtitle` and `title_align`, and
   `legend_position` / `legend_align` to place the legend on any side.
+
+One-call constructors cover the common charts, and every `Series`
+constructor takes a slice, a `Vec`, an array or any iterator of `f64`
+(at most `data::MAX_INPUT_VALUES` values are read):
+
+```rust
+use chart_flat::Chart;
+
+let bars = Chart::bar_chart(480, 280, ["Q1", "Q2", "Q3"], [("North", [12.0, 18.0, 15.0])]);
+let rows = Chart::horizontal_bar_chart(480, 280, ["Rust", "Go"], [("stars", [98.0, 120.0])]);
+let line = Chart::line_chart(480, 280, ["Mon", "Tue"], [("p50", (1..=2).map(f64::from))]);
+let pie = Chart::pie_chart(320, 240, ["Build", "Test"], [38.0, 24.0]);
+```
+
+Every builder setter has a getter (`Chart::title_text`, `is_stacked`,
+`is_horizontal`, `reference_lines`, `Axis::number_format`, …), so a host
+can inspect a chart's configuration.
 
 A combo chart with a threshold:
 

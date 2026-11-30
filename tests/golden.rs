@@ -730,3 +730,50 @@ fn extreme_scales() {
         .series(Series::line("ratio", vec![1.011, 1.014, 1.012, 1.019]));
     check("extreme_log_narrow", &log);
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "rasterization is too slow under Miri")]
+fn horizontal_bars() {
+    let grouped = Chart::new(480, 280)
+        .glyph_outliner(font())
+        .title("GitHub stars (k)")
+        .horizontal(true)
+        .categories(["Rust", "Go", "TypeScript", "Python", "Zig"])
+        .series(Series::bar("2024", vec![98.0, 120.0, 100.0, 60.0, 34.0]))
+        .series(Series::bar("2025", vec![110.0, 125.0, 104.0, 66.0, 41.0]));
+    check("horizontal_bar_grouped", &grouped);
+    let stacked = Chart::new(480, 280)
+        .glyph_outliner(font())
+        .title("Net revenue by quarter")
+        .stacked(true)
+        .bar_label_mode(chart_flat::BarLabelMode::All)
+        .categories(quarters())
+        .series(Series::horizontal_bar("New", vec![8.0, 10.0, 12.0, 9.0]))
+        .series(Series::horizontal_bar("Expansion", vec![4.0, 5.0, 3.0, 6.0]))
+        .series(Series::horizontal_bar("Churn", vec![-3.0, -2.0, -4.0, -2.0]));
+    check("horizontal_bar_stacked", &stacked);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "rasterization is too slow under Miri")]
+fn intervals() {
+    use chart_flat::NumberFormat;
+    let band = Chart::new(480, 280)
+        .glyph_outliner(font())
+        .title("Request latency, p50 with p10\u{2013}p90")
+        .y_axis(Axis::new().format(NumberFormat::Custom(Arc::new(|v| format!("{v:.0} ms")))))
+        .series(
+            Series::line("p50", vec![120.0, 132.0, 125.0, 150.0, 142.0, 170.0, 160.0]).confidence_band(
+                vec![95.0, 105.0, 98.0, 118.0, 110.0, 130.0, 124.0],
+                vec![150.0, 168.0, 160.0, 198.0, 182.0, 226.0, 210.0],
+            ),
+        );
+    check("confidence_band", &band);
+    let bars = Chart::new(480, 280)
+        .glyph_outliner(font())
+        .title("Build time by runner (mean, 1 sd)")
+        .categories(["linux", "macos", "windows"])
+        .series(Series::bar("debug", vec![4.2, 6.1, 7.4]).error_margins(vec![0.4, 0.9, 1.3]))
+        .series(Series::bar("release", vec![7.9, 10.2, 12.8]).error_margins(vec![0.6, 1.1, 2.0]));
+    check("error_bars", &bars);
+}

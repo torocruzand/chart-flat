@@ -286,6 +286,13 @@ pub struct Theme {
     pub area_opacity: f32,
     /// Opacity of the area gradient at the baseline.
     pub area_floor_opacity: f32,
+    /// Fill opacity of a confidence band ([`Series::confidence_band`](crate::Series::confidence_band)), 0.18 by default.
+    pub band_opacity: f32,
+    /// Stroke width of error bars in pixels (1.5 by default).
+    pub error_bar_width: f32,
+    /// Length of an error bar's end caps in pixels (8 by default, at most
+    /// 60% of the bar it sits on).
+    pub error_bar_cap: f32,
     /// Hit-test search radius in pixels.
     pub hit_radius: f32,
     /// Smallest bubble radius in pixels.
@@ -367,6 +374,9 @@ impl Theme {
             point_radius: 4.0,
             area_opacity: 0.28,
             area_floor_opacity: 0.02,
+            band_opacity: 0.18,
+            error_bar_width: 1.5,
+            error_bar_cap: 8.0,
             hit_radius: 8.0,
             bubble_min_radius: 4.0,
             bubble_max_radius: 28.0,
@@ -469,6 +479,9 @@ impl Theme {
             point_radius: size(self.point_radius, d.point_radius, 512.0),
             area_opacity: unit(self.area_opacity, d.area_opacity),
             area_floor_opacity: unit(self.area_floor_opacity, d.area_floor_opacity),
+            band_opacity: unit(self.band_opacity, d.band_opacity),
+            error_bar_width: size(self.error_bar_width, d.error_bar_width, 64.0),
+            error_bar_cap: size(self.error_bar_cap, d.error_bar_cap, 512.0),
             hit_radius: size(self.hit_radius, d.hit_radius, 4096.0),
             bubble_min_radius: min_r,
             bubble_max_radius: size(self.bubble_max_radius, d.bubble_max_radius, 4096.0).max(min_r),

@@ -519,18 +519,37 @@ fn row_of(chart: &Chart, layout: &ChartLayout, t: &HitResult) -> Option<(String,
         .filter(|r| r.polar_series == Some(t.series))
         .and_then(|r| r.slices.iter().find(|s| s.index == t.index))
     {
-        let value = value(layout.y_formats[0], layout.y_steps[0], t.y);
+        let value = value(layout.y_formats[0].clone(), layout.y_steps[0], t.y);
         return Some((line(value), slice.color));
     }
     // In the series' y axis format.
     let secondary = chart.series.get(t.series)?.y_axis_id() == crate::AxisId::Secondary && layout.y2_scale.is_some();
     let k = usize::from(secondary);
-    let value = value(
-        layout.y_formats.get(k).copied().unwrap_or_default(),
-        layout.y_steps.get(k).copied().unwrap_or(0.0),
-        t.y,
-    );
-    Some((line(value), layout.series.get(t.series)?.color))
+    let format = layout.y_formats.get(k).cloned().unwrap_or_default();
+    let step = layout.y_steps.get(k).copied().unwrap_or(0.0);
+    let mut text = value(format.clone(), step, t.y);
+    // The point's interval, when it has one: `5 (3 – 7)`.
+    if let Some((lo, hi)) = interval_of(chart, t.series, t.index) {
+        text = format!(
+            "{text} ({} \u{2013} {})",
+            value(format.clone(), step, lo),
+            value(format, step, hi)
+        );
+    }
+    Some((line(text), layout.series.get(t.series)?.color))
+}
+
+/// The sanitized interval of point `index` (in the caller's data) of
+/// series `series`, if it has one.
+fn interval_of(chart: &Chart, series: usize, index: usize) -> Option<(f64, f64)> {
+    let clean = chart.clean_series().ok()?;
+    let c = clean.get(series)?;
+    if c.intervals.is_empty() {
+        return None;
+    }
+    let k = c.points.partition_point(|p| p.index < index);
+    c.points.get(k).filter(|p| p.index == index)?;
+    c.intervals.get(k).copied().flatten()
 }
 
 /// A value at about four significant digits, trailing zeros dropped.
@@ -551,7 +570,7 @@ fn value(format: crate::NumberFormat, step: f64, v: f64) -> String {
     match format {
         // Plain values print a tenth of the step as `number` does.
         crate::NumberFormat::Plain => layout::value_text(v, axis.min(own)),
-        f => layout::value_label(f, v, axis.min(own * 10.0)),
+        f => layout::value_label(&f, v, axis.min(own * 10.0)),
     }
 }
 

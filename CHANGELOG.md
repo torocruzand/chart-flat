@@ -212,12 +212,43 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   join the axis domain; labels go to the first free spot inside the plot;
   `ChartLayout::references` (`layout::ReferenceGeometry`). They count with
   annotations against `ChartLimits::max_annotations`.
+- Horizontal bar charts, grouped and stacked: `Chart::horizontal`,
+  `Series::horizontal_bar`, `Chart::is_horizontal`,
+  `ChartLayout::horizontal`, module `hbar`. Rows down the left, values
+  along x from zero, signs apart in stacks, rounded outer ends, value
+  labels in every `BarLabelMode`, entry animation, hover, index and
+  nearest tooltips, legend toggles, reference lines and annotations.
+- Error bars and confidence bands: `Series::error_bars`,
+  `error_margins`, `confidence_band`, `intervals`, `interval_style`
+  (`IntervalStyle`), `CleanSeries::intervals`,
+  `SeriesGeometry::intervals` / `interval_style`, and the theme's
+  `band_opacity`, `error_bar_width`, `error_bar_cap`. Intervals widen the
+  domain, ride animations and show in tooltips.
+- `NumberFormat::Custom` (`scale::ValueFormatter`), with its output cut
+  to `scale::MAX_CUSTOM_CHARS` and control characters removed.
+- One-call constructors: `Chart::line_chart`, `bar_chart`,
+  `horizontal_bar_chart`, `pie_chart`, `donut_chart`, `radar_chart` and
+  `scatter_chart` (at most `MAX_HELPER_SERIES` series read).
+- Getters for every builder setter: `Chart::dimensions`, `title_text`,
+  `subtitle_text`, `categories_list`, `title_alignment`,
+  `legend_position_setting`, `legend_alignment`, `theme_setting`,
+  `is_stacked`, `legend_mode`, `annotations_list`, `reference_lines`,
+  `glyph_outliner_setting`, `cancel_flag_setting`, `is_sparkline`,
+  `highlights_setting`, `direct_labels_setting`, `tooltip_position`,
+  `hover_position`; `Series::is_horizontal`.
 - `NumberFormat::Fixed(n)` (exactly `n` decimals, at most
   `scale::MAX_DECIMALS`).
 - Bar + line combo charts are documented and tested (golden
   `combo_reference_lines`).
 
 ### Changed
+
+- `Series` constructors, `with_values` and `with_x` take any
+  `IntoIterator` of `f64` or `&f64` (slices, `Vec`, arrays, iterators),
+  reading at most `data::MAX_INPUT_VALUES`; an untyped empty `vec![]`
+  now needs a type (`Vec::<f64>::new()`).
+- `NumberFormat` is `Clone` but no longer `Copy` (it can hold a
+  closure); `NumberFormat::format` takes `&self`.
 
 - Horizontal x tick labels need 16 px of clear space between neighbours
   (`layout::MIN_X_LABEL_CLEARANCE`) and may fill at most 72% of the tick
