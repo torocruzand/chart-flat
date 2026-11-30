@@ -449,6 +449,14 @@ impl Series {
         self
     }
 
+    /// Replaces the y values (bubble sizes, x values and every option are
+    /// kept), for live updates of an existing series.
+    #[must_use]
+    pub fn with_values(mut self, ys: impl Into<Vec<f64>>) -> Self {
+        self.ys = ys.into();
+        self
+    }
+
     /// Sets explicit x values. If the lengths of `xs` and the y values
     /// differ, the longer one is truncated during sanitization.
     #[must_use]

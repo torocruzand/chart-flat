@@ -39,6 +39,12 @@ stages that loop over points poll the chart's cancel flag.
   every bar is drawn, so they are capped instead.
 * Averages are computed with pre-divided terms so `f64::MAX` inputs cannot
   overflow.
+* Live edits go through the same path: `Series::with_values` replaces a
+  series' y values, `Chart::map_series` rewrites every series, and both
+  invalidate the cached layout, so the next frame re-sanitizes and
+  re-lays out. The `*_setting` getters (`y_axis_settings`,
+  `bar_label_mode_setting`, …) let a host change one option of a built
+  chart without rebuilding it from scratch.
 
 ## 2. Scales and ticks (`src/scale.rs`)
 

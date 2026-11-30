@@ -485,3 +485,31 @@ fn sparkline_is_chrome_free() {
         .count();
     assert_eq!(strokes, 1);
 }
+
+#[test]
+fn live_edits_rebuild_the_layout() {
+    use chart_flat::{BarLabelMode, TooltipMode};
+    let chart = sample();
+    let before = chart.state().ok().and_then(|s| s.y_domain);
+    let doubled = chart.map_series(|i, s| {
+        let ys: Vec<f64> = s.ys().iter().map(|v| v * 2.0 + i as f64).collect();
+        s.with_values(ys)
+    });
+    assert_eq!(doubled.series_list()[0].ys(), &[2.0, 6.0, 4.0, 10.0]);
+    assert_eq!(doubled.series_list()[1].ys(), &[5.0, 3.0, 9.0, 7.0]);
+    let after = doubled.state().ok().and_then(|s| s.y_domain);
+    assert!(
+        after.zip(before).is_some_and(|(a, b)| a.1 > b.1),
+        "{before:?} -> {after:?}"
+    );
+    // Getters return what the builder set.
+    let tuned = doubled
+        .bar_label_mode(BarLabelMode::All)
+        .tooltip_mode(TooltipMode::Nearest);
+    assert_eq!(tuned.bar_label_mode_setting(), BarLabelMode::All);
+    assert_eq!(tuned.tooltip_mode_setting(), TooltipMode::Nearest);
+    let axis = tuned.y_axis_settings().clone().begin_at_zero(true);
+    let _ = tuned.x_axis_settings();
+    let _ = tuned.y2_axis_settings();
+    assert!(tuned.y_axis(axis).state().is_ok());
+}

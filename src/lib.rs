@@ -929,6 +929,57 @@ impl Chart {
         &self.series
     }
 
+    /// This chart with every series passed through `f` (with its index),
+    /// for live edits that keep the rest of the chart: new values, colors
+    /// or options.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(300, 200).series(Series::line("a", vec![1.0, 2.0]));
+    /// let doubled = chart.map_series(|_, s| {
+    ///     let ys: Vec<f64> = s.ys().iter().map(|v| v * 2.0).collect();
+    ///     s.with_values(ys)
+    /// });
+    /// assert_eq!(doubled.series_list()[0].ys(), &[2.0, 4.0]);
+    /// ```
+    #[must_use]
+    pub fn map_series(mut self, mut f: impl FnMut(usize, Series) -> Series) -> Self {
+        let series = std::mem::take(&mut self.series);
+        self.series = series.into_iter().enumerate().map(|(i, s)| f(i, s)).collect();
+        self.touch()
+    }
+
+    /// The x axis's settings.
+    #[must_use]
+    pub fn x_axis_settings(&self) -> &Axis {
+        &self.x_axis
+    }
+
+    /// The primary y axis's settings.
+    #[must_use]
+    pub fn y_axis_settings(&self) -> &Axis {
+        &self.y_axis
+    }
+
+    /// The secondary y axis's settings.
+    #[must_use]
+    pub fn y2_axis_settings(&self) -> &Axis {
+        &self.y2_axis
+    }
+
+    /// The bar label mode (see [`bar_label_mode`](Self::bar_label_mode)).
+    #[must_use]
+    pub fn bar_label_mode_setting(&self) -> BarLabelMode {
+        self.bar_labels
+    }
+
+    /// The tooltip mode (see [`tooltip_mode`](Self::tooltip_mode)).
+    #[must_use]
+    pub fn tooltip_mode_setting(&self) -> TooltipMode {
+        self.tooltip_mode
+    }
+
     /// The limits.
     #[must_use]
     pub fn chart_limits(&self) -> ChartLimits {

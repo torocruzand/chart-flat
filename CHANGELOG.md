@@ -153,7 +153,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and descriptions, plus search, a light/dark switch, animated hover and
   tooltips, legend toggles, replay, and HiDPI resizing. Three backends sit
   behind features: `backend-cpu` (winit + softbuffer, the whole UI drawn
-  by svg-flat), `backend-egui` and `backend-slint`.
+  by svg-flat), `backend-egui` and `backend-slint`. All three have a
+  *Live tweak* sandbox (bar label mode, tooltip mode, begin at zero,
+  reverse, dashed grid, scaled or shuffled data, re-rendered and animated
+  at once, with the builder calls added to the code panel), the same
+  syntax colors in the code panel, a renderer / window status label and a
+  copyright footer.
 
 - docs.rs builds the documentation for Linux, macOS, Windows and
   `wasm32-unknown-unknown` (`[package.metadata.docs.rs]`); the README
@@ -191,6 +196,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Entry, toggle and data animations, hover (vertex halo, slice growth),
   tooltips, legend toggles and hit testing all work on them.
 
+- Live edits: `Chart::map_series`, `Series::with_values`, and the
+  getters `Chart::x_axis_settings`, `y_axis_settings`,
+  `y2_axis_settings`, `bar_label_mode_setting` and
+  `tooltip_mode_setting`.
 - `BarLabelMode` (`PeakOnly`, the default; `All`; `None`) with
   `Chart::bar_label_mode` and a per-series override,
   `Series::bar_label_mode`. In `All` mode every grouped bar is labelled at
