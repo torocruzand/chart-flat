@@ -519,28 +519,40 @@ fn row_of(chart: &Chart, layout: &ChartLayout, t: &HitResult) -> Option<(String,
         .filter(|r| r.polar_series == Some(t.series))
         .and_then(|r| r.slices.iter().find(|s| s.index == t.index))
     {
-        let value = layout.y_formats[..1].first().map_or_else(
-            || number(t.y),
-            |f| match f {
-                crate::NumberFormat::Plain => number(t.y),
-                f => f.format(t.y, (t.y.abs() * 1e-3).max(f64::MIN_POSITIVE)),
-            },
-        );
+        let value = value(layout.y_formats[0], layout.y_steps[0], t.y);
         return Some((line(value), slice.color));
     }
     // In the series' y axis format.
     let secondary = chart.series.get(t.series)?.y_axis_id() == crate::AxisId::Secondary && layout.y2_scale.is_some();
-    let [f1, f2] = layout.y_formats;
-    let value = match if secondary { f2 } else { f1 } {
-        crate::NumberFormat::Plain => number(t.y),
-        f => f.format(t.y, (t.y.abs() * 1e-3).max(f64::MIN_POSITIVE)),
-    };
+    let k = usize::from(secondary);
+    let value = value(
+        layout.y_formats.get(k).copied().unwrap_or_default(),
+        layout.y_steps.get(k).copied().unwrap_or(0.0),
+        t.y,
+    );
     Some((line(value), layout.series.get(t.series)?.color))
 }
 
 /// A value at about four significant digits, trailing zeros dropped.
 fn number(v: f64) -> String {
     layout::value_text(v, v.abs() * 1e-3)
+}
+
+/// A tooltip value in `format`, as precise as a tenth of the axis tick
+/// `step` (when known) and at least four significant digits, so values
+/// on a narrow axis (`1.0000002`) keep the digits that tell them apart.
+fn value(format: crate::NumberFormat, step: f64, v: f64) -> String {
+    let own = (v.abs() * 1e-3).max(f64::MIN_POSITIVE);
+    let axis = if step.is_finite() && step > 0.0 {
+        step
+    } else {
+        f64::INFINITY
+    };
+    match format {
+        // Plain values print a tenth of the step as `number` does.
+        crate::NumberFormat::Plain => layout::value_text(v, axis.min(own)),
+        f => layout::value_label(f, v, axis.min(own * 10.0)),
+    }
 }
 
 /// `text` and its width, shortened with an ellipsis until it is at most

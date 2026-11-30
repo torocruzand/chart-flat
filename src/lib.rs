@@ -339,6 +339,110 @@ impl Annotation {
     }
 }
 
+/// The axis a [`ReferenceLine`] marks a value on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum ReferenceAxis {
+    /// A horizontal line at a primary y value.
+    #[default]
+    Y,
+    /// A horizontal line at a secondary y value (the primary axis when the
+    /// chart has no secondary one).
+    Y2,
+    /// A vertical line at an x value (a category index on a categorical
+    /// axis, a time on a time or time-series axis).
+    X,
+}
+
+/// A reference (threshold) line across the plot: a target, a budget, an
+/// SLA, an event. Its value is always inside the axis's domain, so the
+/// line is never off the chart; it is drawn over the data with an
+/// optional label at its end.
+///
+/// ```
+/// use chart_flat::{Chart, ReferenceLine, Series};
+///
+/// let chart = Chart::new(400, 240)
+///     .series(Series::line("latency", vec![120.0, 180.0, 150.0]))
+///     .reference_line(ReferenceLine::horizontal(200.0, "SLA 200 ms"));
+/// let layout = chart.layout().unwrap();
+/// assert_eq!(layout.references.len(), 1);
+/// assert!(layout.y_scale.domain().1 >= 200.0);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReferenceLine {
+    /// The axis the value is on.
+    pub axis: ReferenceAxis,
+    /// The data value.
+    pub value: f64,
+    /// Label text drawn at the line's end (none when empty).
+    pub label: Option<String>,
+    /// Line and label color (the theme's muted text color by default).
+    pub color: Option<svg_flat::Color>,
+    /// Dash pattern in pixels (`[4, 4]` by default; empty for solid).
+    pub dash: Vec<f32>,
+    /// Stroke width in pixels (0.5 to 8).
+    pub width: f32,
+}
+
+impl ReferenceLine {
+    /// A horizontal line at primary y value `y`, labelled `label` (no
+    /// label when empty).
+    #[must_use]
+    pub fn horizontal(y: f64, label: impl Into<String>) -> Self {
+        Self::on(ReferenceAxis::Y, y, label.into())
+    }
+
+    /// A vertical line at x value `x`, labelled `label` (no label when
+    /// empty).
+    #[must_use]
+    pub fn vertical(x: f64, label: impl Into<String>) -> Self {
+        Self::on(ReferenceAxis::X, x, label.into())
+    }
+
+    fn on(axis: ReferenceAxis, value: f64, label: String) -> Self {
+        ReferenceLine {
+            axis,
+            value,
+            label: (!label.is_empty()).then_some(label),
+            color: None,
+            dash: vec![4.0, 4.0],
+            width: 1.5,
+        }
+    }
+
+    /// Puts a horizontal line on the secondary y axis.
+    #[must_use]
+    pub fn secondary(mut self) -> Self {
+        if self.axis == ReferenceAxis::Y {
+            self.axis = ReferenceAxis::Y2;
+        }
+        self
+    }
+
+    /// Sets the line and label color.
+    #[must_use]
+    pub fn color(mut self, color: svg_flat::Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// Sets the dash pattern (empty for a solid line; invalid patterns
+    /// draw solid).
+    #[must_use]
+    pub fn dash(mut self, dash: &[f32]) -> Self {
+        self.dash = scale::sanitize_dash(dash);
+        self
+    }
+
+    /// Sets the stroke width (clamped to 0.5 ..= 8 pixels).
+    #[must_use]
+    pub fn width(mut self, px: f32) -> Self {
+        self.width = num::clamp_f32(px, 0.5, 8.0);
+        self
+    }
+}
+
 /// A shared text shaper (see [`svg_flat::GlyphOutliner`]).
 pub type SharedOutliner = Arc<dyn GlyphOutliner + Send + Sync>;
 
@@ -366,6 +470,7 @@ pub struct Chart {
     pub(crate) stacked: bool,
     pub(crate) legend: LegendMode,
     pub(crate) annotations: Vec<Annotation>,
+    pub(crate) references: Vec<ReferenceLine>,
     pub(crate) outliner: Option<SharedOutliner>,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
     pub(crate) sparkline: bool,
@@ -435,6 +540,7 @@ impl Chart {
             stacked: false,
             legend: LegendMode::Auto,
             annotations: Vec::new(),
+            references: Vec::new(),
             outliner: None,
             cancel: None,
             sparkline: false,
@@ -904,6 +1010,14 @@ impl Chart {
     #[must_use]
     pub fn annotation(mut self, annotation: Annotation) -> Self {
         self.annotations.push(annotation);
+        self.touch()
+    }
+
+    /// Adds a reference (threshold) line. Reference lines and annotations
+    /// together count against [`ChartLimits::max_annotations`].
+    #[must_use]
+    pub fn reference_line(mut self, line: ReferenceLine) -> Self {
+        self.references.push(line);
         self.touch()
     }
 

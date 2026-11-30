@@ -135,7 +135,9 @@ are labeled. The y axis has gridlines and the x axis does not, unless
 | End value | charts with one to four line or area series: a dot of radius 4 with a 2 px surface ring on the last point, the value beside it in the data label style; labels are spread so they never overlap (`Chart::direct_labels(false)` turns them off) |
 | Area | the line over a vertical gradient: series hue at 28% opacity at the highest point, 2% at the baseline |
 | Gaps | a missing value ends the line and the area; a point isolated between gaps is drawn as a dot; `.span_gaps(true)` bridges them |
-| Bar | at most 24 px wide, leftover band space left empty; 4 px rounded data end, square at the baseline; no border strokes |
+| Bar | at most 24 px wide and at least 1 px (dense bars may touch rather than fade), leftover band space left empty; 4 px rounded data end, square at the baseline; no border strokes |
+| Combo (bar + line) | bars and lines in one chart share the category axis; lines pass through the band centers and are drawn over the bars; stacking stacks the bars only |
+| Reference line | 1.5 px, dashed 4 / 4, in the secondary ink (`ReferenceLine::color`, `dash`, `width` change it); drawn over the marks; its label 11 px, weight 500, in the line's color, 4 px from the line inside the plot (right end above the line by default, beside the top of a vertical line), moved to a free spot or left out rather than overlapping another label |
 | Grouped bars | 2 px surface gap between adjacent bars; 20% of each band left around the group; the tallest bar's value at its tip (`BarLabelMode::PeakOnly`, the default) |
 | Bar labels | `Chart::bar_label_mode` / `Series::bar_label_mode`: `PeakOnly` (tallest grouped bar), `All` (every bar at its tip, negative values below the bar; inside each stacked segment tall enough, in white or near-black for contrast), `None`; overlapping labels are left out |
 | Stacked bars | positive and negative stacks kept apart on either side of zero; 2 px surface gap between segments; only the outer end of each stack rounded |
@@ -157,8 +159,13 @@ marks are left out (there is no surface color to cut with).
   `Axis::tick_marks` is on). Multiline labels stack at the tick line
   height.
 - **Formats:** `NumberFormat::Compact` prints 1.2k / 3.4M / 5B / 2T,
-  `Percent` multiplies by 100 and adds `%`, and `Currency(c)` puts the
-  symbol before a compact amount (`-$1.5k`).
+  `Percent` multiplies by 100 and adds `%`, `Currency(c)` puts the
+  symbol before a compact amount (`-$1.5k`), and `Fixed(n)` prints
+  exactly `n` decimals. Ticks never repeat: a narrow axis gets the
+  decimals (or scientific mantissa digits) its step needs, and one axis
+  never mixes plain and scientific labels.
+- **Log axes:** decades; the 2× and 5× multiples too when fewer than
+  three decades show; nice linear ticks when no power of ten does.
 - **Gridlines:** dashed with `Axis::grid_dash`. The secondary y axis
   draws none unless `Axis::grid` asks for them.
 - **Subtitle:** 12 px in the secondary ink under the title, aligned with
@@ -171,7 +178,10 @@ marks are left out (there is no surface color to cut with).
 - **Rings:** polygons through the spokes on a radar, circles on a polar
   area. Rings and spokes are 1 px in the grid tone.
 - **Ring labels:** 11 px, just inside each ring beside the start spoke.
-- **Spoke names:** 12 px, 10 px outside the outer ring.
+- **Spoke names:** 12 px, 10 px outside the outer ring; every k-th name
+  when they would overlap (the first spoke always named).
+- **Degenerate radars:** one or two spokes show their vertex dots without
+  a polygon.
 - **Radar series:** each is its line color at 2 px with the area wash
   (28%) inside, and 3 px dots at the vertices.
 - **Polar area slices:** palette colors at the bubble fill opacity
@@ -234,7 +244,8 @@ titles or the legend, and the tooltip is always on top:
 4. bars and line strokes (a hovered bar redrawn lighter);
 5. scatter points, then bubbles (3–5 clipped to the plot; bubbles at an
    axis end the caller fixed reach past the plot into the margin, whole);
-6. highlight and end dots, annotation markers, tick labels, axis titles,
+6. reference lines, highlight and end dots, annotation markers, tick
+   labels, axis titles,
    direct labels, slice labels and a donut's callout (pies draw their
    slices just before);
 7. the legend and the title;

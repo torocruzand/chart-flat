@@ -64,7 +64,25 @@ stages that loop over points poll the chart's cancel flag.
   is expanded to whole steps, the simple case of Wilkinson's extended
   labeling. Tick loops are capped at `max_ticks` and stop when adding the
   step no longer changes the value (huge magnitude, tiny span).
-* Log ticks fall on decades, thinned to `max_ticks`. Time ticks use a table
+* Labels never repeat on a narrow axis. Plain labels print the decimals
+  the step needs (up to `MAX_DECIMALS`, 15), and each axis picks one
+  notation for all its ticks: scientific when its largest end is at least
+  1e15 or below 1e-9, with as many mantissa digits as the step needs
+  (`1.00010e-10`, `1.00012e-10`; `0`, `2.0e14` … `1.0e15`), so plain and
+  scientific labels never mix. `Compact` and `Currency` print the full
+  number when three decimals of the unit cannot tell the ticks apart
+  (`1000.0012`, not `1k`). `NumberFormat::Fixed(n)` prints exactly `n`
+  decimals. Direct labels and tooltips use the axis's tick step (a tenth
+  of it, trailing zeros dropped), so a value on a 1e-7-wide axis keeps
+  its digits.
+* Linear spans down to `MIN_RELATIVE_SPAN` (1e-14) of the magnitude are
+  kept as they are; only narrower ones are widened around their value
+  (a 1000-wide variation at 1e15 is drawn, not flattened).
+* Log ticks fall on decades, thinned to `max_ticks`. With fewer than three
+  decades in the domain the 2× and 5× multiples are added (`1 2 5 10 20
+  50`); with no power of ten inside (`1.01 ..= 1.02`) the ticks are nice
+  linear ones, so a narrow log axis is never labelled at its two ends
+  only. Time ticks use a table
   of calendar steps (seconds to years) and format dates in UTC with a
   civil-from-days conversion: no clock, time zone or locale is read.
   Categorical scales place one band per category; bar charts select them
@@ -169,7 +187,11 @@ stages that loop over points poll the chart's cancel flag.
   series are closed polygons of vertices on the spokes. A polar area gets
   equal-angle slices with a radius by value on circular rings. Ring
   labels sit inside their ring beside the start spoke, thinned when
-  crowded. The frame comes from the data, and `y_scale` is the radial
+  crowded. Spoke names are thinned too: `radial::spoke_stride` finds the
+  smallest stride at which every kept name clears its neighbours
+  (wrapping around), checking only neighbours, so thirty names on a small
+  chart become every third one instead of a pile. A radar with one or
+  two spokes still draws its vertex dots (no polygon). The frame comes from the data, and `y_scale` is the radial
   scale, so animated domains move rings and marks together.
 * **Pie and donut (`src/polar.rs`).** A chart with a pie series is laid
   out in polar coordinates: title and a per-slice legend on top, then the
@@ -283,6 +305,21 @@ stages that loop over points poll the chart's cancel flag.
   rings, so they never tint the mark); and last the tooltip card: a
   translucent rounded fill, its border stroked inside the card, one
   swatch and label per row.
+* Reference lines (`Chart::reference_line`) are laid out after the
+  annotations: a horizontal line across the plot at a y (or y2) value, a
+  vertical one at an x value (its rank on a time-series axis, like
+  annotations). Their values join the axis domain, so a threshold is
+  never off the chart. Each label tries a few spots (the line's right
+  end above, then below, then the left end; beside the top of a vertical
+  line, right then left, a line lower each round) and takes the first
+  inside the plot and clear of every label placed so far; with none it
+  is left out and the line stays. They are stroked over the marks, before
+  the plot's labels, and count with annotations against
+  `ChartLimits::max_annotations`.
+* Bars are never narrower than `layout::MIN_BAR_WIDTH` (1 px, unless the
+  theme's maximum is smaller): with hundreds of categories on a small
+  chart neighbours may touch, but no bar fades into anti-aliasing, and
+  every bar is kept inside the x range.
 * Gaps: a line with breaks is one stroke with one subpath per run, its
   area one fill with each run closed to the baseline; single-point runs
   become dots.

@@ -910,3 +910,178 @@ fn hostile_radial_charts() {
     let c = Chart::new(300, 300).series(Series::polar_area("p", many));
     assert!(c.layout().unwrap().radial.clone().unwrap().slices.len() <= ChartLimits::default().max_categories);
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "thousands of bars; too slow under Miri")]
+fn thousands_of_bars_never_vanish_below_a_pixel() {
+    for n in [200usize, 1000, 5000] {
+        let chart = Chart::new(480, 300)
+            .categories((0..n).map(|i| format!("c{i}")).collect::<Vec<_>>())
+            .series(Series::bar(
+                "a",
+                (0..n).map(|i| (i % 7) as f64 + 1.0).collect::<Vec<_>>(),
+            ));
+        let l = chart.layout().unwrap();
+        assert_eq!(l.series[0].bars.len(), n);
+        for r in &l.series[0].bars {
+            assert!(
+                r.width() >= 1.0 - 1e-3 || r.x0 <= l.plot.x0 + 1.0 || r.x1 >= l.plot.x1 - 1.0,
+                "{n}: {r:?}"
+            );
+            assert!(
+                r.x0 >= l.plot.x0 - 1e-3 && r.x1 <= l.plot.x1 + 1e-3,
+                "{n}: bar off the plot"
+            );
+        }
+        attack(&chart);
+    }
+}
+
+#[test]
+fn stacked_columns_mixing_signs_zero_and_nan() {
+    let chart = Chart::new(480, 300)
+        .categories(["a", "b", "c", "d"])
+        .stacked(true)
+        .series(Series::bar("p", vec![5.0, -3.0, 0.0, f64::NAN]))
+        .series(Series::bar("q", vec![-2.0, f64::NAN, 4.0, -1.0]))
+        .series(Series::bar("r", vec![0.0, 6.0, -5.0, 2.0]));
+    let l = chart.layout().unwrap();
+    // Positive and negative stacks grow from zero apart.
+    let zero = l.y_scale.map(0.0).unwrap();
+    for g in &l.series {
+        for (r, neg) in g.bars.iter().zip(&g.bar_negative) {
+            if *neg {
+                assert!(r.y0 >= zero - 2.5, "negative segment above zero: {r:?}");
+            } else {
+                assert!(r.y1 <= zero + 2.5, "positive segment below zero: {r:?}");
+            }
+        }
+    }
+    assert_eq!(l.y_scale.domain(), (-6.0, 6.0));
+    attack(&chart);
+    // Negative-only stacks: the domain tops out at zero.
+    let neg = Chart::new(480, 300)
+        .categories(["a", "b"])
+        .stacked(true)
+        .series(Series::bar("p", vec![-5.0, -3.0]))
+        .series(Series::bar("q", vec![-2.0, -4.0]));
+    assert_eq!(neg.layout().unwrap().y_scale.domain().1, 0.0);
+    attack(&neg);
+}
+
+#[test]
+fn lines_and_areas_with_lone_valid_points() {
+    let nan = f64::NAN;
+    for ys in [
+        vec![nan, nan, 3.0, nan],
+        vec![10.0, nan, 10.0, nan, 10.0],
+        vec![nan; 5],
+        vec![nan, 1e-300, nan, -1e300],
+    ] {
+        for s in [Series::line("a", ys.clone()), Series::area("a", ys.clone())] {
+            let chart = Chart::new(360, 240).series(s);
+            let l = chart.layout().unwrap();
+            // Every valid value is a point; each lone one its own segment.
+            let valid = ys.iter().filter(|v| v.is_finite()).count();
+            assert_eq!(l.series[0].points.len(), valid);
+            assert_eq!(l.series[0].segments().count(), valid.min(l.series[0].points.len()));
+            attack(&chart);
+        }
+    }
+}
+
+#[test]
+fn skewed_and_empty_slices() {
+    let skew = vec![99.999, 0.0002, 0.0002, 0.0002, 0.0002, 0.0002];
+    for s in [
+        Series::pie("p", skew.clone()),
+        Series::donut("p", skew.clone()),
+        Series::polar_area("p", skew),
+        Series::pie("p", vec![0.0, 0.0, 0.0]),
+        Series::polar_area("p", vec![0.0, 0.0]),
+        Series::pie("p", vec![f64::MAX, f64::MAX, f64::MIN_POSITIVE]),
+    ] {
+        let chart = Chart::new(360, 240).series(s);
+        attack(&chart);
+        if let Some(p) = &chart.layout().unwrap().pie {
+            assert!(
+                p.slices
+                    .iter()
+                    .all(|s| s.start.is_finite() && s.end.is_finite() && s.end >= s.start)
+            );
+        }
+    }
+}
+
+#[test]
+fn degenerate_radars() {
+    for (n, vals) in [
+        (1usize, vec![3.0]),
+        (2, vec![3.0, 5.0]),
+        (5, vec![-3.0, 2.0, -1.0, 4.0, 0.0]),
+        (3, vec![f64::NAN, f64::INFINITY, 1.0]),
+        (40, vec![1.0; 40]),
+    ] {
+        let chart = Chart::new(360, 240)
+            .categories((0..n).map(|i| format!("spoke {i}")).collect::<Vec<_>>())
+            .series(Series::radar("r", vals));
+        attack(&chart);
+    }
+}
+
+#[test]
+fn hostile_reference_lines() {
+    use chart_flat::ReferenceLine;
+    let base = || Chart::new(360, 240).series(Series::line("a", vec![1.0, 2.0, 3.0]));
+    for v in HOSTILE {
+        let chart = base()
+            .reference_line(ReferenceLine::horizontal(v, "h"))
+            .reference_line(ReferenceLine::vertical(v, "v").secondary())
+            .reference_line(ReferenceLine::horizontal(v, "y2").secondary())
+            .reference_line(
+                ReferenceLine::horizontal(1.5, "x".repeat(10_000))
+                    .dash(&[f32::NAN, -1.0, f32::INFINITY])
+                    .width(f32::NAN),
+            );
+        attack(&chart);
+        for r in &chart.layout().unwrap().references {
+            assert!(r.from.x.is_finite() && r.to.y.is_finite() && r.width.is_finite());
+        }
+    }
+    // Log axes ignore non-positive lines instead of breaking the domain.
+    let log = base()
+        .y_axis(Axis::new().kind(ScaleKind::Log))
+        .reference_line(ReferenceLine::horizontal(-5.0, "below"));
+    assert!(log.layout().unwrap().y_scale.domain().0 > 0.0);
+    // Reference lines count against the annotation limit.
+    let limits = ChartLimits::default().max_annotations(2);
+    let over = (0..3).fold(base().limits(limits), |c, k| {
+        c.reference_line(ReferenceLine::horizontal(f64::from(k), ""))
+    });
+    assert!(matches!(over.layout(), Err(ChartError::LimitExceeded { .. })));
+    // Sparklines draw none.
+    let spark = Chart::sparkline(120, 30)
+        .series(Series::line("a", vec![1.0, 2.0]))
+        .reference_line(ReferenceLine::horizontal(1.5, "t"));
+    assert!(spark.layout().unwrap().references.is_empty());
+}
+
+#[test]
+fn extreme_number_formats_stay_bounded() {
+    use chart_flat::NumberFormat;
+    for f in [
+        NumberFormat::Plain,
+        NumberFormat::Compact,
+        NumberFormat::Percent,
+        NumberFormat::Currency('$'),
+        NumberFormat::Fixed(255),
+    ] {
+        for v in HOSTILE.iter().chain(&[1e15, -1e-12, 123.456]) {
+            for step in HOSTILE {
+                let s = f.format(*v, step);
+                assert!(s.len() <= 40, "{f:?} {v} {step}: {s}");
+                assert!(!s.contains("NaN") && !s.contains("inf"), "{s}");
+            }
+        }
+    }
+}

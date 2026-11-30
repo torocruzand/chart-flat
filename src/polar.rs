@@ -556,6 +556,7 @@ fn pie_pass(
         legend,
         series: Vec::new(),
         annotations: Vec::new(),
+        references: Vec::new(),
         highlights: Vec::new(),
         bubble_order: Vec::new(),
         pie: Some(pie_geometry),
@@ -570,6 +571,7 @@ fn pie_pass(
         grid_dash: Vec::new(),
         decor: Vec::new(),
         y_formats: [crate::NumberFormat::Plain; 2],
+        y_steps: [0.0; 2],
         crosshair: None,
         data_labels: Vec::new(),
     };

@@ -202,6 +202,19 @@ pub(crate) fn emit(
         radial_marks(scene, r, layout, overlay.hover)?;
     }
 
+    // Reference lines, over the marks (their labels follow with the
+    // plot's labels).
+    for r in &layout.references {
+        let mut path = Path::new();
+        path.move_to(r.from);
+        path.line_to(r.to);
+        let mut style = StrokeStyle::new(r.width);
+        if !r.dash.is_empty() {
+            style = style.dash_array(Arc::from(r.dash.as_slice()));
+        }
+        stroke(scene, path, r.color, style)?;
+    }
+
     // 6. Dots, annotation markers and the plot's labels (ticks, axis
     // titles, direct labels, slice labels, a donut's callout).
     for dot in &layout.highlights {
@@ -722,18 +735,19 @@ fn radial_marks(
         .iter()
         .filter(|g| g.mark == Mark::Radar && g.opacity > 0.0)
     {
-        if g.points.len() < 2 {
-            continue;
+        // One or two spokes give a point or a segment: their dots still
+        // show the values.
+        if g.points.len() >= 2 {
+            let mut poly = polyline(&g.points);
+            poly.close();
+            fill(
+                scene,
+                poly.clone(),
+                g.color.with_opacity(theme.area_opacity * g.opacity).into(),
+            )?;
+            let style = StrokeStyle::new(theme.line_width).join(LineJoin::Round);
+            stroke(scene, poly, g.color.with_opacity(g.opacity), style)?;
         }
-        let mut poly = polyline(&g.points);
-        poly.close();
-        fill(
-            scene,
-            poly.clone(),
-            g.color.with_opacity(theme.area_opacity * g.opacity).into(),
-        )?;
-        let style = StrokeStyle::new(theme.line_width).join(LineJoin::Round);
-        stroke(scene, poly, g.color.with_opacity(g.opacity), style)?;
         let mut dots = Path::new();
         for p in &g.points {
             dots.extend(&Path::circle(p.x, p.y, theme.point_radius * 0.75));

@@ -143,7 +143,27 @@ current output:
     clickable;
   - millisecond time axes tick on calendar months, and time series space
     points evenly.
+* Extreme domains and labels:
+  - no axis repeats a tick label on a 1e-7-wide axis at 1, a 1e-14-wide
+    one at 1e-10, 0 ..= 1e15, a 1000-wide span at 1e15 (drawn, not
+    flattened), subnormals, and narrow `Compact`, `Percent` and
+    `Currency` axes; scientific and plain labels never mix on one axis;
+  - end labels and tooltips keep the narrow axis's digits
+    (`1.0000002`, `a: 1.00000015`);
+  - log axes over `1.01 ..= 1.02`, `1 ..= 50` and twelve decades get
+    distinct ticks (2× and 5× multiples when few decades show);
+  - `NumberFormat::Fixed` prints exact, capped decimals.
+* Combo and reference lines:
+  - a line over bars passes through the band centers, is not stacked
+    with stacked bars, and is hit-tested;
+  - reference lines on y, y2 (and its primary fallback) and x sit at
+    their mapped value across the plot, widen the domain to show the
+    threshold, and their labels stay inside the plot and clear of each
+    other, even when two compete for one corner.
 * Radial charts:
+  - one- and two-spoke radars draw their vertex dots and hit-test them;
+  - thirty spoke names on a small radar are thinned so none overlap,
+    the first spoke keeping its name, while five keep all;
   - radar vertices lie on their spokes at the distance their value maps
     to, with names outside the outer ring;
   - polar area slices share the circle equally with radius by value, and
@@ -172,7 +192,9 @@ states on lines in both themes, grouped bars, a donut and bubbles; dual
 axes with formats, dashes, ticks and a border, reversed and repositioned
 axes with multiline labels, compact numbers with grace, a millisecond
 time axis and a trading-day time series; radar and polar area in both
-themes, with hover) and compares each with
+themes, with hover; a bar and line combo with a budget line and a
+release line; a 1e-14-wide axis at 1e-10 and a log axis with no power
+of ten inside) and compares each with
 `tests/golden/<name>.png` (keyframes under `tests/golden/keyframes/`). Text is drawn with the monoline vector font in
 `tests/support/vector_font.rs`, which needs no font files and gives the
 same outlines everywhere.
@@ -225,6 +247,18 @@ every tooltip mode run over a 7 × 7 grid of pointers on empty, all-NaN,
 zero-slice, single-slice, 0° arc, zero-span and 3 × 3 charts, animated in
 and out; a state with a thousand hostile hover entries and a hostile
 hover style render finite scenes.
+
+Hundreds to thousands of bars (200, 1000, 5000 on 480 px) keep at least
+1 px each inside the plot; stacked columns mix positive, negative, zero
+and NaN segments (and negative-only stacks top out at zero); lines and
+areas keep each lone valid point between NaNs as its own segment; pies,
+donuts and polar areas with a 99.999% slice beside five 0.0002% ones, all
+zeros or `f64::MAX` slices stay finite; radars with 1, 2, 40 spokes,
+negative and non-finite values render; reference lines at every hostile
+value, on every axis, with 10,000-character labels, invalid dashes and
+NaN widths stay finite, log axes ignore non-positive ones, and they
+count against the annotation limit; every `NumberFormat` stays short and
+free of `NaN` / `inf` for every hostile value and step.
 
 Add a case here for every new loop, allocation or input.
 

@@ -375,6 +375,23 @@ pub struct AnnotationGeometry {
     pub label: Option<usize>,
 }
 
+/// A placed reference line (see [`crate::ReferenceLine`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReferenceGeometry {
+    /// Start of the line, on the plot's edge.
+    pub from: Point,
+    /// End of the line, on the opposite edge.
+    pub to: Point,
+    /// Stroke color.
+    pub color: Color,
+    /// Stroke width in pixels.
+    pub width: f32,
+    /// Dash pattern (empty for solid).
+    pub dash: Vec<f32>,
+    /// Index of its label in [`ChartLayout::labels`], if any.
+    pub label: Option<usize>,
+}
+
 /// The result of laying out a chart.
 #[derive(Clone, Debug)]
 pub struct ChartLayout {
@@ -413,6 +430,8 @@ pub struct ChartLayout {
     pub series: Vec<SeriesGeometry>,
     /// Annotations.
     pub annotations: Vec<AnnotationGeometry>,
+    /// Reference lines, in the order they were added.
+    pub references: Vec<ReferenceGeometry>,
     /// Highlight and end dots.
     pub highlights: Vec<HighlightDot>,
     /// Bubbles in drawing order, largest first (ties by series, then
@@ -443,6 +462,8 @@ pub struct ChartLayout {
     pub(crate) decor: Vec<DecorStroke>,
     /// The primary and secondary y axes' number formats (for tooltips).
     pub(crate) y_formats: [NumberFormat; 2],
+    /// The primary and secondary y axes' tick steps (tooltip precision).
+    pub(crate) y_steps: [f64; 2],
     /// The x axis's crosshair setting ([`Axis::crosshair`](crate::Axis::crosshair)).
     pub(crate) crosshair: Option<bool>,
     /// Indices of direct data labels (end values and bar values) in
@@ -602,7 +623,7 @@ pub(crate) fn compute(
             limit: limits.max_series,
         });
     }
-    if chart.annotations.len() > limits.max_annotations {
+    if chart.annotations.len().saturating_add(chart.references.len()) > limits.max_annotations {
         return Err(ChartError::LimitExceeded {
             what: "annotations",
             limit: limits.max_annotations,
@@ -714,8 +735,15 @@ pub(crate) fn compute(
         (chart.stacked && has_bars).then(|| stack_extents(chart, clean, &shown_on(a), limits.max_categories))
     };
     let y1_shown = shown_on(AxisId::Primary);
+    // Without a secondary axis, its reference lines go on the primary one.
+    let y1_lines: &[crate::ReferenceAxis] = if has_y2 {
+        &[crate::ReferenceAxis::Y]
+    } else {
+        &[crate::ReferenceAxis::Y, crate::ReferenceAxis::Y2]
+    };
     let (y_domain, y_step_nice) = axis_domain(
         chart,
+        y1_lines,
         &chart.y_axis,
         clean,
         &y1_shown,
@@ -743,6 +771,7 @@ pub(crate) fn compute(
         let shown2 = shown_on(AxisId::Secondary);
         let (d, step) = axis_domain(
             chart,
+            &[crate::ReferenceAxis::Y2],
             &chart.y2_axis,
             clean,
             &shown2,
@@ -765,6 +794,7 @@ pub(crate) fn compute(
     } else {
         ((0.0, 1.0), None, Vec::new())
     };
+    let y2_step = tick_step(&y2_tick_labels, y2_domain);
     let label_w = |t: &[(f64, String, f32)]| t.iter().map(|t| t.2).fold(0.0, f32::max);
     let (y_label_w, y2_label_w) = (label_w(&y_tick_labels), label_w(&y2_tick_labels));
     let title_room = |a: &Axis| {
@@ -890,13 +920,7 @@ pub(crate) fn compute(
         0.0
     };
     // Direct end-value labels need room right of the plot.
-    let y_step = y_tick_labels
-        .windows(2)
-        .find_map(|w| match w {
-            [a, b] => Some((b.0 - a.0).abs()),
-            _ => None,
-        })
-        .unwrap_or_else(|| (y_domain.1 - y_domain.0).abs() / 5.0);
+    let y_step = tick_step(&y_tick_labels, y_domain);
     let formats = [chart.y_axis.number_format(), chart.y2_axis.number_format()];
     let end_texts = end_label_texts(chart, clean, &shown, state, spark, y_step, formats, &theme, &mut text);
     // The room comes from the data and the domain's ends, never from an
@@ -1291,10 +1315,11 @@ pub(crate) fn compute(
     let data_labels: Vec<usize> = (first_data_label..labels.len()).collect();
     let bubble_order = bubble_order(&series);
 
-    // Annotations.
+    // Annotations (at their time's rank on a time-series axis).
+    let x_pos = |x: f64| ranks.as_deref().map_or(x, |r| rank_of(r, x));
     let mut annotations = Vec::new();
     for a in &chart.annotations {
-        let (Some(px), Some(py)) = (x_scale.map(a.x), y_scale.map(a.y)) else {
+        let (Some(px), Some(py)) = (x_scale.map(x_pos(a.x)), y_scale.map(a.y)) else {
             continue;
         };
         let label_idx = a.text.as_ref().map(|t| {
@@ -1319,6 +1344,20 @@ pub(crate) fn compute(
             label: label_idx,
         });
     }
+    let references = if spark {
+        Vec::new()
+    } else {
+        reference_lines(
+            chart,
+            &theme,
+            plot,
+            (&x_scale, &y_scale, y2_scale.as_ref()),
+            &x_pos,
+            max_chars,
+            &mut text,
+            &mut labels,
+        )
+    };
 
     Ok(ChartLayout {
         width,
@@ -1335,6 +1374,7 @@ pub(crate) fn compute(
         legend,
         series,
         annotations,
+        references,
         highlights,
         bubble_order,
         pie: None,
@@ -1349,6 +1389,7 @@ pub(crate) fn compute(
         grid_dash,
         decor,
         y_formats: formats,
+        y_steps: [y_step, y2_step],
         crosshair: chart.x_axis.crosshair_setting(),
         data_labels,
     })
@@ -1526,15 +1567,25 @@ pub(crate) fn series_colors(chart: &Chart, theme: &Theme) -> Vec<Color> {
         .collect()
 }
 
+/// The step between the first two ticks, or a fifth of the domain.
+fn tick_step(ticks: &[(f64, String, f32)], domain: (f64, f64)) -> f64 {
+    ticks
+        .windows(2)
+        .find_map(|w| match w {
+            [a, b] => Some((b.0 - a.0).abs()),
+            _ => None,
+        })
+        .unwrap_or_else(|| (domain.1 - domain.0).abs() / 5.0)
+}
+
 /// A data value formatted for a direct label: the precision of a tenth of
 /// the tick step, trailing zeros dropped.
 pub(crate) fn value_text(v: f64, step: f64) -> String {
-    let s = crate::scale::format_number(v, crate::scale::decimals_for(step / 10.0).min(6), step);
-    if s.contains('.') && !s.contains('e') {
-        s.trim_end_matches('0').trim_end_matches('.').to_owned()
-    } else {
-        s
-    }
+    crate::scale::trim_zeros(crate::scale::format_number(
+        v,
+        crate::scale::decimals_for(step / 10.0),
+        step / 10.0,
+    ))
 }
 
 /// End-value label texts, one slot per series: `(drawn last value, text,
@@ -1937,16 +1988,119 @@ fn x_domain(chart: &Chart, clean: &[CleanSeries], shown: &[bool], kind: ScaleKin
         return (0.0, (n - 1) as f64);
     }
     let ext = union(visible().filter_map(CleanSeries::x_extent));
-    let (lo, hi) = ext.unwrap_or((0.0, 1.0));
+    let (mut lo, mut hi) = ext.unwrap_or((0.0, 1.0));
+    // Vertical reference lines stay on the chart.
+    for r in &chart.references {
+        if r.axis == crate::ReferenceAxis::X && r.value.is_finite() && (kind != ScaleKind::Log || r.value > 0.0) {
+            lo = lo.min(r.value);
+            hi = hi.max(r.value);
+        }
+    }
     let (fmin, fmax) = chart.x_axis.fixed_bounds();
     (fmin.unwrap_or(lo), fmax.unwrap_or(hi))
 }
 
+/// Places the chart's reference lines across `plot`, with their labels:
+/// a horizontal line's at its right end (above it, or below near the
+/// top), a vertical line's beside its top. Lines whose value maps off the
+/// plot (an animated domain on its way) are left out.
+#[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
+fn reference_lines(
+    chart: &Chart,
+    theme: &Theme,
+    plot: Rect,
+    (x_scale, y_scale, y2_scale): (&Scale, &Scale, Option<&Scale>),
+    x_pos: &dyn Fn(f64) -> f64,
+    max_chars: usize,
+    text: &mut TextEngine<'_>,
+    labels: &mut Vec<PlacedLabel>,
+) -> Vec<ReferenceGeometry> {
+    let size = theme.tick_size;
+    let mut out = Vec::with_capacity(chart.references.len());
+    for r in &chart.references {
+        let color = r.color.unwrap_or(theme.text_muted);
+        let horizontal = r.axis != crate::ReferenceAxis::X;
+        let pos = if horizontal {
+            let scale = if r.axis == crate::ReferenceAxis::Y2 {
+                y2_scale.unwrap_or(y_scale)
+            } else {
+                y_scale
+            };
+            scale.map(r.value).filter(|&p| p >= plot.y0 - 0.5 && p <= plot.y1 + 0.5)
+        } else {
+            x_scale
+                .map(x_pos(r.value))
+                .filter(|&p| p >= plot.x0 - 0.5 && p <= plot.x1 + 0.5)
+        };
+        let Some(p) = pos else { continue };
+        let (from, to) = if horizontal {
+            (Point::new(plot.x0, p), Point::new(plot.x1, p))
+        } else {
+            (Point::new(p, plot.y0), Point::new(p, plot.y1))
+        };
+        // Candidate spots in order of preference; the first clear of the
+        // labels already placed wins, and a label with none is left out
+        // (the line stays).
+        let label = r.label.as_ref().and_then(|t| {
+            let t = truncate_chars(t, max_chars);
+            let tw = text.width(&t, size, 500);
+            let lh = size * LINE_HEIGHT;
+            let candidates: Vec<(f32, f32, Anchor)> = if horizontal {
+                let (above, below) = (p - 4.0, p + size * ASCENT + 4.0);
+                vec![
+                    (plot.x1 - 4.0, above, Anchor::End),
+                    (plot.x1 - 4.0, below, Anchor::End),
+                    (plot.x0 + 4.0, above, Anchor::Start),
+                    (plot.x0 + 4.0, below, Anchor::Start),
+                ]
+            } else {
+                // Right of the line, then left, a line lower each round.
+                (0..4u8)
+                    .flat_map(|k| {
+                        let y = plot.y0 + size * ASCENT + 2.0 + f32::from(k) * lh;
+                        [(p + 4.0, y, Anchor::Start), (p - 4.0, y, Anchor::End)]
+                    })
+                    .collect()
+            };
+            candidates
+                .into_iter()
+                .map(|(x, y, anchor)| label(t.clone(), x, y, size, 500, tw, anchor, 0.0, color))
+                .find(|l| {
+                    l.bounds.x0 >= plot.x0 - 0.5
+                        && l.bounds.x1 <= plot.x1 + 0.5
+                        && l.bounds.y0 >= plot.y0 - 0.5
+                        && l.bounds.y1 <= plot.y1 + 0.5
+                        && labels.iter().all(|o| !rects_overlap(&l.bounds, &o.bounds))
+                })
+                .map(|l| {
+                    labels.push(l);
+                    labels.len() - 1
+                })
+        });
+        out.push(ReferenceGeometry {
+            from,
+            to,
+            color,
+            width: r.width,
+            dash: r.dash.clone(),
+            label,
+        });
+    }
+    out
+}
+
+/// `true` when `a` and `b` share area.
+fn rects_overlap(a: &Rect, b: &Rect) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+}
+
 /// Y domain of the shown series: data extents (or stacked sums), zero for
-/// bars and areas, fixed bounds, and nice rounding for linear scales (with
-/// the step it rounded to).
+/// bars and areas, reference lines, fixed bounds, and nice rounding for
+/// linear scales (with the step it rounded to).
+#[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
 fn axis_domain(
     chart: &Chart,
+    which: &[crate::ReferenceAxis],
     axis: &Axis,
     clean: &[CleanSeries],
     shown: &[bool],
@@ -1973,6 +2127,13 @@ fn axis_domain(
     }
     if let Some(v) = smax {
         hi = hi.max(v);
+    }
+    // Reference lines stay on the chart.
+    for r in chart.references.iter().filter(|r| which.contains(&r.axis)) {
+        if r.value.is_finite() && (kind != ScaleKind::Log || r.value > 0.0) {
+            lo = lo.min(r.value);
+            hi = hi.max(r.value);
+        }
     }
     let zero_marks: &[Mark] = if chart.sparkline {
         &[Mark::Bar]
@@ -2087,6 +2248,9 @@ fn relabel(ticks: &mut [Tick], format: NumberFormat, kind: ScaleKind) {
         t.label = format.format(t.value, step);
     }
 }
+
+/// Narrowest bar, in pixels (unless the theme's maximum is narrower).
+pub const MIN_BAR_WIDTH: f32 = 1.0;
 
 /// Most lines of a multiline tick label; further lines are dropped.
 pub const MAX_LABEL_LINES: usize = 4;
@@ -2211,6 +2375,10 @@ fn axis_decor(decor: &mut Vec<DecorStroke>, axis: &Axis, segments: Vec<(Point, P
 pub(crate) fn value_label(format: NumberFormat, v: f64, step: f64) -> String {
     match format {
         NumberFormat::Plain => value_text(v, step),
+        NumberFormat::Percent => {
+            let s = NumberFormat::Percent.format(v, step / 10.0);
+            format!("{}%", crate::scale::trim_zeros(s.trim_end_matches('%').to_owned()))
+        }
         f => f.format(v, step / 10.0),
     }
 }
@@ -2614,7 +2782,10 @@ fn mark_geometry(
     let avail = x_scale.band_width() * (1.0 - theme.bar_group_gap);
     let per = avail / slots;
     let gap = theme.bar_gap.min(per * 0.5);
+    // Never thinner than `MIN_BAR_WIDTH` (hundreds of bars on a small
+    // chart): neighbours may touch, but no bar fades into anti-aliasing.
     let bar_w = ((avail - gap * (slots - 1.0)) / slots)
+        .max(MIN_BAR_WIDTH)
         .min(theme.bar_max_width)
         .max(0.0);
     let last_w = if chart.stacked {
@@ -2747,10 +2918,16 @@ fn mark_geometry(
                 // grows positive bars downwards).
                 let data_negative = to < from;
                 let negative = data_negative != reversed;
+                // A bar held at `MIN_BAR_WIDTH` in a narrower band stays
+                // inside the x range.
+                let (r0, r1) = x_scale.range();
+                let (lo_x, hi_x) = (r0.min(r1) as f32, r0.max(r1) as f32);
+                let x1 = (x0 + width).min(hi_x);
+                let x0 = x0.max(lo_x).min(x1);
                 let mut rect = Rect {
                     x0,
                     y0: y_from.min(y_to),
-                    x1: x0 + width,
+                    x1,
                     y1: y_from.max(y_to),
                 };
                 // A stacked segment leaves a surface gap to the one below.

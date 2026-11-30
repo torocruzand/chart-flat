@@ -1790,3 +1790,290 @@ fn bar_label_modes() {
     // direct_labels(false) turns every bar label off.
     assert!(data(&all.direct_labels(false)).is_empty());
 }
+
+// ------------------------------------------- extreme domains and labels
+
+/// The y tick labels of `chart`, top to bottom order not guaranteed.
+fn y_tick_texts(chart: &Chart) -> Vec<String> {
+    let l = chart.layout().unwrap();
+    l.labels
+        .iter()
+        .filter(|t| t.bounds.x1 <= l.plot.x0 + 0.5 && t.rotation == 0.0)
+        .map(|t| t.text.clone())
+        .collect()
+}
+
+/// `true` when no two strings in `v` are equal.
+fn distinct(v: &[String]) -> bool {
+    v.iter().enumerate().all(|(i, a)| v.iter().skip(i + 1).all(|b| a != b))
+}
+
+#[test]
+fn narrow_and_extreme_domains_never_repeat_tick_labels() {
+    use chart_flat::NumberFormat;
+    // Chart.js prints `1`, `1`, `1` on a 1e-7-wide axis; chart-flat keeps
+    // the digits the step needs, in one notation per axis.
+    let cases: [(&[f64], NumberFormat); 9] = [
+        (&[1.000_000_1, 1.000_000_2], NumberFormat::Plain),
+        (&[1.0001, 1.0002], NumberFormat::Plain),
+        (&[1.0001e-10, 1.0002e-10], NumberFormat::Plain),
+        (&[0.0, 1e15], NumberFormat::Plain),
+        (&[1e15, 1e15 + 1000.0], NumberFormat::Plain),
+        (&[1e-300, 2e-300], NumberFormat::Plain),
+        (&[1000.001, 1000.002], NumberFormat::Compact),
+        (&[0.999_01, 0.999_03], NumberFormat::Percent),
+        (&[2_000_000.01, 2_000_000.02], NumberFormat::Currency('$')),
+    ];
+    for (values, format) in cases {
+        let chart = Chart::new(480, 300)
+            .y_axis(Axis::new().format(format))
+            .series(Series::line("a", values.to_vec()));
+        let ticks = y_tick_texts(&chart);
+        assert!(ticks.len() >= 2, "{values:?}: {ticks:?}");
+        assert!(distinct(&ticks), "{values:?} {format:?}: {ticks:?}");
+        // One notation per axis: all scientific or none (zero aside).
+        let sci = ticks.iter().filter(|t| t.contains('e')).count();
+        let zero = ticks.iter().filter(|t| *t == "0").count();
+        assert!(sci == 0 || sci + zero == ticks.len(), "{ticks:?}");
+        assert!(!ticks.iter().any(|t| t.starts_with("0.0000000")), "{ticks:?}");
+    }
+    // A 1000-wide variation at 1e15 is drawn, not flattened by padding.
+    let chart = Chart::new(480, 300).series(Series::line("a", vec![1e15, 1e15 + 1000.0]));
+    let (lo, hi) = chart.layout().unwrap().y_scale.domain();
+    assert!(lo >= 1e15 - 1.0 && hi <= 1e15 + 2000.0, "{lo} {hi}");
+}
+
+#[test]
+fn direct_labels_and_tooltips_keep_narrow_precision() {
+    let chart = Chart::new(480, 300).series(Series::line("a", vec![1.000_000_1, 1.000_000_15, 1.000_000_2]));
+    let l = chart.layout().unwrap();
+    let end = l
+        .data_labels
+        .iter()
+        .map(|&i| l.labels[i].text.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(end, ["1.0000002"]);
+    let p = l.series[0].points[1];
+    let tip = chart.tooltip_at(Some((p.x, p.y))).tooltip().unwrap().unwrap();
+    assert_eq!(tip.labels.last().unwrap().text, "a: 1.00000015");
+    // Percent end labels drop trailing zeros like the plain ones.
+    let pct = Chart::new(480, 300)
+        .y_axis(Axis::new().format(chart_flat::NumberFormat::Percent))
+        .series(Series::line("a", vec![0.999_01, 0.999_03]));
+    let l = pct.layout().unwrap();
+    assert_eq!(l.labels[l.data_labels[0]].text, "99.903%");
+}
+
+#[test]
+fn log_axes_without_enough_decades_get_ticks() {
+    let log = |v: Vec<f64>| {
+        y_tick_texts(
+            &Chart::new(480, 300)
+                .y_axis(Axis::new().kind(ScaleKind::Log))
+                .series(Series::line("a", v)),
+        )
+    };
+    // No power of ten inside: nice linear ticks, not just the two ends.
+    let narrow = log(vec![1.01, 1.02]);
+    assert!(narrow.len() >= 4 && distinct(&narrow), "{narrow:?}");
+    // One or two decades: the 2× and 5× multiples too, as Chart.js does.
+    let few = log(vec![1.0, 50.0]);
+    for t in ["1", "2", "5", "10", "20", "50"] {
+        assert!(few.iter().any(|s| s == t), "{t} missing from {few:?}");
+    }
+    // Twelve decades: powers of ten only, all distinct.
+    let wide = log(vec![1e-6, 1e6]);
+    assert!(wide.iter().any(|s| s == "1e-6") && distinct(&wide), "{wide:?}");
+}
+
+#[test]
+fn fixed_number_format_prints_exact_decimals() {
+    use chart_flat::NumberFormat;
+    assert_eq!(NumberFormat::Fixed(2).format(3.1, 1.0), "3.10");
+    assert_eq!(NumberFormat::Fixed(0).format(-0.4, 1.0), "0");
+    assert_eq!(
+        NumberFormat::Fixed(200).format(1.0, 1.0).len(),
+        17,
+        "capped at MAX_DECIMALS"
+    );
+    let chart = Chart::new(360, 240)
+        .y_axis(Axis::new().format(NumberFormat::Fixed(1)))
+        .series(Series::line("a", vec![0.0, 10.0]));
+    assert!(y_tick_texts(&chart).iter().all(|t| t.ends_with(".0")));
+}
+
+// ------------------------------------------------------ combo charts
+
+#[test]
+fn combo_bar_and_line_share_the_category_axis() {
+    // Chart.js mixed charts: a line dataset over bar datasets, both on
+    // the category axis, the line through the band centers.
+    let chart = Chart::new(480, 300)
+        .categories(["a", "b", "c", "d"])
+        .series(Series::bar("bars", vec![3.0, 5.0, 2.0, 6.0]))
+        .series(Series::line("trend", vec![4.0, 4.5, 3.0, 5.5]));
+    let l = chart.layout().unwrap();
+    let (bars, line) = (&l.series[0], &l.series[1]);
+    assert_eq!((bars.bars.len(), line.points.len()), (4, 4));
+    for (b, p) in bars.bars.iter().zip(&line.points) {
+        assert!(((b.x0 + b.x1) / 2.0 - p.x).abs() < 0.5, "line off the band center");
+    }
+    assert_eq!(l.legend.len(), 2);
+    // Stacking stacks the bars only: the line keeps its own values.
+    let stacked = chart
+        .clone()
+        .stacked(true)
+        .series(Series::bar("more", vec![1.0, 1.0, 1.0, 1.0]));
+    let l = stacked.layout().unwrap();
+    let y4 = l.y_scale.map(4.0).unwrap();
+    assert!((l.series[1].points[0].y - y4).abs() < 0.5, "the line was stacked");
+    // The combo hit-tests both marks.
+    let p = chart.layout().unwrap().series[1].points[2];
+    assert_eq!(chart.hit_test(p.x, p.y).map(|h| h.series), Some(1));
+}
+
+// --------------------------------------------------- reference lines
+
+#[test]
+fn reference_lines_mark_thresholds_on_every_axis() {
+    use chart_flat::{ReferenceAxis, ReferenceLine};
+    let font = Arc::new(vector_font::VectorFont::new());
+    let chart = Chart::new(480, 300)
+        .glyph_outliner(font)
+        .categories(["Mon", "Tue", "Wed", "Thu", "Fri"])
+        .series(Series::bar("deploys", vec![3.0, 5.0, 2.0, 6.0, 4.0]))
+        .reference_line(ReferenceLine::horizontal(8.0, "Budget"))
+        .reference_line(ReferenceLine::vertical(2.0, "Release").dash(&[]))
+        .reference_line(ReferenceLine::horizontal(1.0, "").secondary());
+    let l = chart.layout().unwrap();
+    assert_eq!(l.references.len(), 3);
+    // The budget is above every bar, so the domain grew to show it.
+    assert!(l.y_scale.domain().1 >= 8.0);
+    let budget = &l.references[0];
+    assert!((budget.from.y - l.y_scale.map(8.0).unwrap()).abs() < 1e-3);
+    assert_eq!((budget.from.x, budget.to.x), (l.plot.x0, l.plot.x1));
+    assert_eq!(budget.dash, [4.0, 4.0]);
+    // The vertical line runs through Wed's band center, solid.
+    let release = &l.references[1];
+    let wed = &l.series[0].bars[2];
+    assert!((release.from.x - (wed.x0 + wed.x1) / 2.0).abs() < 0.5);
+    assert!(release.dash.is_empty());
+    // No secondary axis: the y2 line falls back to the primary scale and
+    // has no label (empty text).
+    assert!((l.references[2].from.y - l.y_scale.map(1.0).unwrap()).abs() < 1e-3);
+    assert!(l.references[2].label.is_none());
+    // Labels sit inside the plot, clear of each other and every label.
+    let placed: Vec<&Rect> = l
+        .references
+        .iter()
+        .filter_map(|r| r.label)
+        .map(|i| &l.labels[i].bounds)
+        .collect();
+    assert_eq!(placed.len(), 2);
+    for (k, b) in placed.iter().enumerate() {
+        assert!(b.x0 >= l.plot.x0 - 0.5 && b.x1 <= l.plot.x1 + 0.5 && b.y0 >= l.plot.y0 - 0.5);
+        for o in placed.iter().skip(k + 1) {
+            assert!(b.x1 <= o.x0 || o.x1 <= b.x0 || b.y1 <= o.y0 || o.y1 <= b.y0);
+        }
+    }
+    // Two labels competing for the top-right corner both find a spot.
+    let crowded = Chart::new(480, 300)
+        .series(Series::line("a", vec![1.0, 2.0, 3.0]))
+        .reference_line(ReferenceLine::horizontal(3.0, "Max"))
+        .reference_line(ReferenceLine::vertical(2.0, "End"));
+    let l = crowded.layout().unwrap();
+    let [a, b] = [0, 1].map(|k| l.labels[l.references[k].label.unwrap()].bounds);
+    assert!(a.x1 <= b.x0 || b.x1 <= a.x0 || a.y1 <= b.y0 || b.y1 <= a.y0);
+    // A secondary line on a real secondary axis uses that axis.
+    let dual = Chart::new(480, 300)
+        .series(Series::line("a", vec![1.0, 2.0]))
+        .series(Series::line("b", vec![100.0, 300.0]).y_axis(chart_flat::AxisId::Secondary))
+        .reference_line(ReferenceLine::horizontal(500.0, "cap").secondary());
+    let l = dual.layout().unwrap();
+    let y2 = l.y2_scale.unwrap();
+    assert!(y2.domain().1 >= 500.0 && l.y_scale.domain().1 < 100.0);
+    assert!((l.references[0].from.y - y2.map(500.0).unwrap()).abs() < 1e-3);
+    assert_eq!(ReferenceLine::horizontal(1.0, "").secondary().axis, ReferenceAxis::Y2);
+    assert_eq!(ReferenceLine::vertical(1.0, "").secondary().axis, ReferenceAxis::X);
+}
+
+// ------------------------------------------------- degenerate radars
+
+#[test]
+fn radar_with_one_or_two_spokes_still_shows_its_values() {
+    // Chart.js draws the point of a one-spoke radar; chart-flat used to
+    // skip the whole mark below two points.
+    for n in [1usize, 2] {
+        let chart = Chart::new(360, 260)
+            .categories((0..n).map(|i| format!("s{i}")).collect::<Vec<_>>())
+            .series(Series::radar("r", (0..n).map(|i| i as f64 + 3.0).collect::<Vec<_>>()));
+        let l = chart.layout().unwrap();
+        assert_eq!(l.series[0].points.len(), n);
+        let dots = chart
+            .to_scene()
+            .unwrap()
+            .commands()
+            .iter()
+            .filter(|c| matches!(c, SceneCommand::Fill(f) if f.paint == Paint::Solid(l.series[0].color)))
+            .count();
+        assert!(dots >= 1, "{n} spokes: no dots drawn");
+        let p = l.series[0].points[n - 1];
+        assert_eq!(chart.hit_test(p.x, p.y).map(|h| h.index), Some(n - 1));
+    }
+}
+
+#[test]
+fn crowded_radar_spoke_names_are_thinned_not_overlapped() {
+    let font = Arc::new(vector_font::VectorFont::new());
+    let names: Vec<String> = (0..30).map(|i| format!("Spoke label {i}")).collect();
+    let chart = Chart::new(480, 300)
+        .glyph_outliner(font)
+        .categories(names.clone())
+        .series(Series::radar(
+            "r",
+            (0..30).map(|i| (i % 5) as f64 + 1.0).collect::<Vec<_>>(),
+        ));
+    let l = chart.layout().unwrap();
+    let spokes: Vec<&Rect> = l
+        .labels
+        .iter()
+        .filter(|t| t.text.starts_with("Spoke"))
+        .map(|t| &t.bounds)
+        .collect();
+    assert!(spokes.len() >= 5 && spokes.len() < 30, "{}", spokes.len());
+    for (k, a) in spokes.iter().enumerate() {
+        for b in spokes.iter().skip(k + 1) {
+            assert!(
+                a.x1 <= b.x0 || b.x1 <= a.x0 || a.y1 <= b.y0 || b.y1 <= a.y0,
+                "{a:?} {b:?}"
+            );
+        }
+    }
+    // Spoke 0 always keeps its name; every spoke keeps its point.
+    assert!(l.labels.iter().any(|t| t.text == "Spoke label 0"));
+    assert_eq!(l.series[0].points.len(), 30);
+    // Few spokes keep every name.
+    let five = Chart::new(480, 300)
+        .categories(names.iter().take(5).cloned().collect::<Vec<_>>())
+        .series(Series::radar("r", vec![1.0, 2.0, 3.0, 4.0, 5.0]));
+    let l = five.layout().unwrap();
+    assert_eq!(l.labels.iter().filter(|t| t.text.starts_with("Spoke")).count(), 5);
+}
+
+#[test]
+fn time_series_annotations_and_vertical_lines_use_the_rank() {
+    use chart_flat::{Annotation, ReferenceLine};
+    // Trading days with a weekend gap: x positions are ranks, so a marker
+    // at a point's time must land on that point.
+    let day = 86_400.0;
+    let xs = vec![0.0, day, 2.0 * day, 5.0 * day, 6.0 * day];
+    let chart = Chart::new(480, 300)
+        .x_axis(Axis::timeseries())
+        .series(Series::line("p", vec![1.0, 2.0, 3.0, 2.0, 4.0]).with_x(xs))
+        .annotation(Annotation::new(5.0 * day, 2.0, "Mon"))
+        .reference_line(ReferenceLine::vertical(5.0 * day, "Open"));
+    let l = chart.layout().unwrap();
+    let p = l.series[0].points[3];
+    assert!((l.annotations[0].anchor.x - p.x).abs() < 0.5);
+    assert!((l.references[0].from.x - p.x).abs() < 0.5);
+}

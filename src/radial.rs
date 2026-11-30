@@ -325,19 +325,32 @@ pub(crate) fn layout_radial(
         rings.push(radius);
     }
 
-    // Spoke names outside the outer ring.
-    for (k, (s, tw)) in spoke_names.into_iter().enumerate() {
-        let a = angle(k);
-        let (sin, cos) = a.sin_cos();
-        let p = at(radius + POINT_LABEL_GAP, a);
-        let anchor = if cos > 0.3 {
-            Anchor::Start
-        } else if cos < -0.3 {
-            Anchor::End
-        } else {
-            Anchor::Middle
-        };
-        let y = p.y + theme.label_size * 0.35 + sin * theme.label_size * 0.45;
+    // Spoke names outside the outer ring, every `stride`-th one when
+    // their boxes would overlap (many spokes on a small chart).
+    let placed: Vec<(String, f32, Point, f32, Anchor, Rect)> = spoke_names
+        .into_iter()
+        .enumerate()
+        .map(|(k, (s, tw))| {
+            let a = angle(k);
+            let (sin, cos) = a.sin_cos();
+            let p = at(radius + POINT_LABEL_GAP, a);
+            let (anchor, x0) = if cos > 0.3 {
+                (Anchor::Start, p.x)
+            } else if cos < -0.3 {
+                (Anchor::End, p.x - tw)
+            } else {
+                (Anchor::Middle, p.x - tw / 2.0)
+            };
+            let y = p.y + theme.label_size * 0.35 + sin * theme.label_size * 0.45;
+            let bounds = Rect::from_xywh(x0, y - theme.label_size * ASCENT, tw, theme.label_size * LINE_HEIGHT);
+            (s, tw, p, y, anchor, bounds)
+        })
+        .collect();
+    let stride = spoke_stride(&placed.iter().map(|l| l.5).collect::<Vec<_>>());
+    for (k, (s, tw, p, y, anchor, _)) in placed.into_iter().enumerate() {
+        if k % stride != 0 {
+            continue;
+        }
         labels.push(label(
             s,
             p.x,
@@ -489,6 +502,7 @@ pub(crate) fn layout_radial(
         legend,
         series,
         annotations: Vec::new(),
+        references: Vec::new(),
         highlights: Vec::new(),
         bubble_order: Vec::new(),
         pie: None,
@@ -511,7 +525,39 @@ pub(crate) fn layout_radial(
         grid_dash: Vec::new(),
         decor: Vec::new(),
         y_formats: [axis.number_format(), crate::NumberFormat::Plain],
+        y_steps: [0.0; 2],
         crosshair: Some(false),
         data_labels: Vec::new(),
     })
+}
+
+/// Gap kept between two spoke names, in pixels.
+const SPOKE_LABEL_GAP: f32 = 2.0;
+
+/// The smallest stride at which every kept spoke name (indices `0`,
+/// `stride`, `2 * stride`, …) clears its neighbours, the last one wrapping
+/// around to the first. Pairwise checks of neighbours only: `n / stride`
+/// boxes per stride, `O(n log n)` in all.
+pub(crate) fn spoke_stride(boxes: &[Rect]) -> usize {
+    let n = boxes.len();
+    let clear = |a: &Rect, b: &Rect| {
+        a.x1 + SPOKE_LABEL_GAP <= b.x0
+            || b.x1 + SPOKE_LABEL_GAP <= a.x0
+            || a.y1 + SPOKE_LABEL_GAP <= b.y0
+            || b.y1 + SPOKE_LABEL_GAP <= a.y0
+    };
+    (1..n.max(1))
+        .find(|&stride| {
+            let kept: Vec<&Rect> = boxes.iter().step_by(stride).collect();
+            let pairs = kept.windows(2).all(|w| match w {
+                [a, b] => clear(a, b),
+                _ => true,
+            });
+            let wrap = match (kept.first(), kept.last()) {
+                (Some(a), Some(b)) if kept.len() > 2 => clear(a, b),
+                _ => true,
+            };
+            pairs && wrap
+        })
+        .unwrap_or(n.max(1))
 }

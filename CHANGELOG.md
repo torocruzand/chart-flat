@@ -206,6 +206,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its tip (negative values below the bar) and every stacked segment tall
   enough is labelled inside it; overlapping labels are left out.
   `ChartLayout::data_labels` is public.
+- Reference (threshold) lines: `Chart::reference_line` with
+  `ReferenceLine::horizontal` / `vertical`, `.secondary()`, `.color()`,
+  `.dash()` and `.width()` (`ReferenceAxis`: `Y`, `Y2`, `X`). Their values
+  join the axis domain; labels go to the first free spot inside the plot;
+  `ChartLayout::references` (`layout::ReferenceGeometry`). They count with
+  annotations against `ChartLimits::max_annotations`.
+- `NumberFormat::Fixed(n)` (exactly `n` decimals, at most
+  `scale::MAX_DECIMALS`).
+- Bar + line combo charts are documented and tested (golden
+  `combo_reference_lines`).
 
 ### Changed
 
@@ -277,6 +287,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every line and bar series instead of in series order.
 
 ### Fixed
+
+- Narrow axes no longer repeat tick labels: scientific labels get the
+  mantissa digits the step needs (`1.00010e-10` instead of seven
+  `1.00e-10`), each axis uses one notation (no more `900000000000000`
+  next to `1.00e15`), `Compact` / `Currency` print the full number when
+  three unit decimals are not enough (`1000.0012` instead of `1k`), and
+  plain decimals go up to 15 (`scale::MAX_DECIMALS`) instead of 12.
+- Zero on a scientific axis prints `0`, not `0.000000000000`.
+- Direct end labels and tooltips use the axis's tick step: a value on a
+  1e-7-wide axis prints `1.0000002`, not `1`; percent end labels drop
+  trailing zeros like plain ones.
+- A linear span is widened only below 1e-14 of its magnitude
+  (`scale::MIN_RELATIVE_SPAN`; was 1e-12), so `1e15 ..= 1e15 + 1000` is
+  drawn instead of flattened.
+- Log axes with fewer than three decades get 2× and 5× ticks, and log
+  axes with no power of ten inside get nice linear ticks instead of the
+  two ends only.
+- A radar with one spoke draws its vertex dot (it drew nothing), and
+  crowded spoke names are thinned instead of overlapping
+  (`radial::spoke_stride`).
+- Bars are at least 1 px wide (`layout::MIN_BAR_WIDTH`), so a thousand
+  categories no longer fade into sub-pixel stripes, and stay inside the
+  x range.
+- Annotations on a time-series x axis are placed at their time's rank.
 
 - A hovered point on the plot's edge (at the domain's maximum, or at
   either x end) no longer has its halo and grown marker cut by the plot

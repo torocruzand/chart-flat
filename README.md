@@ -51,7 +51,7 @@ type table for what is implemented.
 |---|---|
 | Lays out axes, ticks, titles, legends and annotations with automatic margins | Bundle fonts or shape text: labels go through the host's `svg_flat::GlyphOutliner` |
 | Rotates or thins x labels so they never overlap | Open windows or own an event loop |
-| Draws line and area (split at gaps), bar (grouped and stacked), scatter, bubble, pie / donut and sparklines | Fetch data, read files or use the network |
+| Draws line and area (split at gaps), bar (grouped and stacked), bar + line combos, scatter, bubble, pie / donut, radar, polar area and sparklines, with reference (threshold) lines | Fetch data, read files or use the network |
 | Emits a `VectorScene` for CPU, GPU and SVG output | Depend on a GPU API: the host renders the scene |
 | Exports PNG (`Pixmap::encode_png`) and SVG strings | Draw labels when no font is provided (they are still laid out) |
 | Animates every chart type: rise, left-to-right reveal, marker growth, pie sweep, and morphs between datasets of different lengths | Run timers: the host calls `AnimationState::advance` per frame |
@@ -170,6 +170,8 @@ default) and a damped spring.
 | Radar | `Series::radar` | radial linear scale, polygon rings, spokes and spoke names; grows from the center; vertex hover |
 | Polar area | `Series::polar_area` | equal-angle slices, radius by value from zero; slice growth on hover, slice toggles |
 | Sparklines | `Chart::sparkline(w, h)` | no chrome; min / max / last highlight dots (`Highlights`) |
+| Combo (bar + line) | `Series::bar` and `Series::line` in one chart | Chart.js mixed charts: lines through the band centers, over the bars; stacking stacks the bars only |
+| Reference lines | `Chart::reference_line(ReferenceLine::horizontal(y, "SLA"))`, `ReferenceLine::vertical(x, "Release")` | targets, budgets and events on y, y2 or x; always inside the domain; dashed by default, labelled without overlap |
 
 Axes follow Chart.js:
 - **Scale and bounds:** `Axis::reverse`, `begin_at_zero`,
@@ -179,13 +181,27 @@ Axes follow Chart.js:
 - **Styling:** `grid_dash`, `border`, `tick_marks`, `tick_padding` and
   `rotation(min, max)`.
 - **Labels:** multiline tick labels (`\n`) and `NumberFormat` (`Compact`
-  1.2k, `Percent`, `Currency('$')`).
+  1.2k, `Percent`, `Currency('$')`, `Fixed(n)`). Narrow axes never repeat
+  a label (`1.00000010`, `1.00000012`, … or `1.00010e-10`, …), and log
+  axes get 2× / 5× ticks when few decades show.
 - **Dual y axes:** `Series::y_axis(AxisId::Secondary)` with
   `Chart::y2_axis`.
 - **Time:** `Axis::time()` for calendar ticks from seconds or
   milliseconds, and `Axis::timeseries()`, which spaces points evenly.
 - **Titles and legends:** `Chart::subtitle` and `title_align`, and
   `legend_position` / `legend_align` to place the legend on any side.
+
+A combo chart with a threshold:
+
+```rust
+use chart_flat::{Chart, ReferenceLine, Series};
+
+let chart = Chart::new(480, 280)
+    .categories(["Mon", "Tue", "Wed", "Thu", "Fri"])
+    .series(Series::bar("Deploys", vec![3.0, 5.0, 2.0, 6.0, 4.0]))
+    .series(Series::line("Average", vec![3.0, 4.0, 3.3, 4.3, 4.0]))
+    .reference_line(ReferenceLine::horizontal(7.0, "Budget 7"));
+```
 
 More sparkline and pie examples:
 

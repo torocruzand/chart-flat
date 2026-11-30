@@ -689,3 +689,44 @@ fn bar_label_modes() {
         .series(Series::bar("Churn", vec![-3.0, -2.0, -4.0, -2.0]));
     check("bars_labels_stacked", &stacked);
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "rasterization is too slow under Miri")]
+fn combo_with_reference_lines() {
+    use chart_flat::ReferenceLine;
+    use chart_flat::svg_flat::Color;
+    let chart = Chart::new(480, 280)
+        .glyph_outliner(font())
+        .title("Deploys and their 3-day average")
+        .categories(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+        .series(Series::bar("Deploys", vec![3.0, 5.0, 2.0, 6.0, 4.0, 1.0, 2.0]))
+        .series(Series::line("3-day avg", vec![3.0, 4.0, 3.3, 4.3, 4.0, 3.7, 2.3]))
+        .reference_line(ReferenceLine::horizontal(7.0, "Budget 7"))
+        .reference_line(
+            ReferenceLine::vertical(2.5, "Release")
+                .color(Color::rgb(0xe2, 0x51, 0x2a))
+                .dash(&[]),
+        );
+    check("combo_reference_lines", &chart);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "rasterization is too slow under Miri")]
+fn extreme_scales() {
+    // A 1e-14-wide axis at 1e-10 (distinct mantissas), and a log axis
+    // with no power of ten inside.
+    let tiny = Chart::new(360, 220)
+        .glyph_outliner(font())
+        .title("Femtoscale drift")
+        .series(Series::line(
+            "drift",
+            vec![1.0001e-10, 1.000_15e-10, 1.0002e-10, 1.000_12e-10],
+        ));
+    check("extreme_tiny", &tiny);
+    let log = Chart::new(360, 220)
+        .glyph_outliner(font())
+        .title("Ratio (log)")
+        .y_axis(Axis::new().kind(chart_flat::ScaleKind::Log))
+        .series(Series::line("ratio", vec![1.011, 1.014, 1.012, 1.019]));
+    check("extreme_log_narrow", &log);
+}

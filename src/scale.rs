@@ -36,6 +36,10 @@ pub const MAX_DOMAIN: f64 = 1.0e300;
 /// Smallest lower bound of a log scale.
 pub const MIN_LOG: f64 = 1.0e-300;
 
+/// Smallest linear span relative to the domain's magnitude: narrower
+/// domains (`1e15 ..= 1e15 + 1`) are widened around their value.
+pub const MIN_RELATIVE_SPAN: f64 = 1.0e-14;
+
 /// The kind of scale an axis uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
@@ -67,7 +71,14 @@ pub enum NumberFormat {
     /// A currency symbol before a compact amount (`$1.2k`, `€30`); the
     /// minus sign goes before the symbol.
     Currency(char),
+    /// Exactly this many decimals (at most [`MAX_DECIMALS`]), whatever the
+    /// tick step: `Fixed(2)` prints `3.10`.
+    Fixed(u8),
 }
+
+/// Most decimals any label prints: enough to tell apart every tick a
+/// repaired domain can produce (f64 keeps about 16 significant digits).
+pub const MAX_DECIMALS: usize = 15;
 
 impl NumberFormat {
     /// `v` printed with this format, at the precision a tick `step` needs.
@@ -80,6 +91,9 @@ impl NumberFormat {
     /// assert_eq!(NumberFormat::Percent.format(0.25, 0.05), "25%");
     /// assert_eq!(NumberFormat::Currency('$').format(-1_500.0, 500.0), "-$1.5k");
     /// assert_eq!(NumberFormat::Plain.format(2.5, 0.5), "2.5");
+    /// assert_eq!(NumberFormat::Fixed(2).format(3.1, 1.0), "3.10");
+    /// // Narrow steps keep their precision instead of collapsing to "1k".
+    /// assert_eq!(NumberFormat::Compact.format(1_000.002, 0.001), "1000.002");
     /// ```
     #[must_use]
     pub fn format(self, v: f64, step: f64) -> String {
@@ -98,6 +112,7 @@ impl NumberFormat {
                 format!("{}%", format_number(v, step_decimals(step), step))
             }
             NumberFormat::Compact => compact(v, step),
+            NumberFormat::Fixed(d) => format_number(v, usize::from(d).min(MAX_DECIMALS), 0.0),
             NumberFormat::Currency(c) => {
                 let body = compact(v.abs(), step);
                 if v < 0.0 && body != "0" {
@@ -110,30 +125,45 @@ impl NumberFormat {
     }
 }
 
-/// Decimals that print every multiple of `step` exactly (at most 6): 1
-/// for 2.5, 2 for 0.25, 0 for 5.
+/// Decimals that print every multiple of `step` exactly (at most
+/// [`MAX_DECIMALS`]): 1 for 2.5, 2 for 0.25, 0 for 5.
 fn step_decimals(step: f64) -> usize {
     let base = decimals_for(step);
-    (base..=6)
+    (base..=MAX_DECIMALS)
         .find(|&d| {
             let scaled = step * pow10(i32::try_from(d).unwrap_or(0));
             (scaled - scaled.round()).abs() <= scaled.abs() * 1e-9 + 1e-9
         })
-        .unwrap_or(6)
+        .unwrap_or(MAX_DECIMALS)
 }
 
-/// `v` with a k / M / B / T suffix, trailing zeros dropped.
+/// `v` with a k / M / B / T suffix, trailing zeros dropped. A step finer
+/// than three decimals of the unit prints the full number instead, so
+/// ticks never collapse to the same text (`1k`, `1k`).
 fn compact(v: f64, step: f64) -> String {
     const UNITS: [(f64, &str); 4] = [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "k")];
     let (div, suffix) = UNITS.iter().copied().find(|&(d, _)| v.abs() >= d).unwrap_or((1.0, ""));
-    let (v, step) = (v / div, step / div);
-    let s = format_number(v, step_decimals(step).min(3), step);
-    let s = if s.contains('.') && !s.contains('e') {
-        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    let (v, step, suffix, cap) = if decimals_for(step / div) > 3 {
+        (v, step, "", MAX_DECIMALS)
     } else {
-        s
+        (v / div, step / div, suffix, 3)
     };
+    let s = trim_zeros(format_number(v, step_decimals(step).min(cap), step));
     format!("{s}{suffix}")
+}
+
+/// `s` without trailing fractional zeros (`1.50` → `1.5`, `2.0` → `2`,
+/// `1.20e5` → `1.2e5`).
+pub(crate) fn trim_zeros(s: String) -> String {
+    let (mantissa, exp) = s.split_once('e').map_or((s.as_str(), None), |(m, e)| (m, Some(e)));
+    if !mantissa.contains('.') {
+        return s;
+    }
+    let m = mantissa.trim_end_matches('0').trim_end_matches('.');
+    match exp {
+        Some(e) => format!("{m}e{e}"),
+        None => m.to_owned(),
+    }
 }
 
 /// Where an axis is drawn.
@@ -720,7 +750,7 @@ impl Scale {
         let hint = hint.clamp(2, max_ticks);
         match self.kind {
             ScaleKind::Linear => linear_ticks(self.d0, self.d1, hint, max_ticks),
-            ScaleKind::Log => log_ticks(self.d0, self.d1, max_ticks),
+            ScaleKind::Log => log_ticks(self.d0, self.d1, hint, max_ticks),
             ScaleKind::Time => time_ticks(self.d0, self.d1, hint, max_ticks, 1.0),
             ScaleKind::Categorical => category_ticks(self.d0, self.d1, max_ticks, categories),
         }
@@ -754,7 +784,9 @@ fn repair_domain(kind: ScaleKind, (a, b): (f64, f64)) -> (f64, f64) {
         }
         ScaleKind::Linear | ScaleKind::Time => {
             let span = hi - lo;
-            if span <= hi.abs().max(lo.abs()) * 1e-12 || span == 0.0 {
+            // Spans down to ~45 ulp of the magnitude stay as they are (the
+            // labels have the digits to tell them apart).
+            if span <= hi.abs().max(lo.abs()) * MIN_RELATIVE_SPAN || span == 0.0 {
                 let pad = if lo == 0.0 { 1.0 } else { lo.abs() * 0.1 };
                 lo -= pad;
                 hi += pad;
@@ -839,6 +871,19 @@ pub(crate) fn ticks_at_step(lo: f64, hi: f64, step: f64, max_ticks: usize) -> Ve
     let first = (lo / step).ceil();
     let mut out = Vec::with_capacity(max_ticks.min(64));
     let decimals = decimals_for(step);
+    // One notation for the whole axis: scientific when the largest end
+    // needs it, so `9e14` and `1e15` never mix plain and scientific.
+    // The mantissa digits come from the largest end too, so every label
+    // has the same precision (`8.0e14`, `1.0e15`).
+    let top = lo.abs().max(hi.abs());
+    let sci = needs_scientific(top);
+    let label = |v: f64, step: f64| {
+        if sci {
+            scientific_digits(v, mantissa_digits(top, step))
+        } else {
+            format_number(v, decimals, step)
+        }
+    };
     let mut prev = f64::NAN;
     for k in 0..max_ticks {
         let v = (first + k as f64) * step;
@@ -850,7 +895,7 @@ pub(crate) fn ticks_at_step(lo: f64, hi: f64, step: f64, max_ticks: usize) -> Ve
         prev = v;
         out.push(Tick {
             value: v,
-            label: format_number(v, decimals, step),
+            label: label(v, step),
         });
     }
     if out.len() < 2 {
@@ -858,28 +903,78 @@ pub(crate) fn ticks_at_step(lo: f64, hi: f64, step: f64, max_ticks: usize) -> Ve
         for v in [lo, hi] {
             out.push(Tick {
                 value: v,
-                label: format_number(v, decimals, (hi - lo).abs()),
+                label: label(v, (hi - lo).abs()),
             });
         }
     }
     out
 }
 
-/// Decimal places needed to tell ticks `step` apart (at most 12).
+/// `true` for magnitudes printed in scientific notation: at least `1e15`,
+/// or nonzero and below `1e-9`.
+fn needs_scientific(abs: f64) -> bool {
+    abs >= 1.0e15 || (abs > 0.0 && abs < 1.0e-9)
+}
+
+/// `v` in scientific notation with the mantissa digits that tell apart
+/// multiples of `step` (`1.00010e-10` next to `1.00012e-10`), at most
+/// [`MAX_DECIMALS`]; zero prints `0`.
+fn scientific(v: f64, step: f64) -> String {
+    if !v.is_finite() {
+        return String::new();
+    }
+    if v == 0.0 || (step.is_finite() && step > 0.0 && v.abs() < step * 1e-9) {
+        return "0".to_owned();
+    }
+    scientific_digits(v, mantissa_digits(v.abs(), step))
+}
+
+/// Mantissa digits that tell apart multiples of `step` near `abs` (2 for
+/// an unusable step, at most [`MAX_DECIMALS`]).
+fn mantissa_digits(abs: f64, step: f64) -> usize {
+    if !(step.is_finite() && step > 0.0 && abs.is_finite() && abs > 0.0) {
+        return 2;
+    }
+    let d = floor_log10(abs).saturating_sub(floor_log10(step)).clamp(0, 15);
+    usize::try_from(d).unwrap_or(2).min(MAX_DECIMALS)
+}
+
+/// `v` in scientific notation with `digits` mantissa decimals; zero (and
+/// anything printing as zero) is `0`.
+fn scientific_digits(v: f64, digits: usize) -> String {
+    if !v.is_finite() {
+        return String::new();
+    }
+    if v == 0.0 {
+        return "0".to_owned();
+    }
+    format!("{v:.digits$e}")
+}
+
+/// Decimal places needed to tell ticks `step` apart (at most
+/// [`MAX_DECIMALS`]).
 pub(crate) fn decimals_for(step: f64) -> usize {
     if !step.is_finite() || step <= 0.0 || step >= 1.0 {
         return 0;
     }
     // The decimal place of the step's leading digit.
     let d = -floor_log10(step);
-    usize::try_from(d).unwrap_or(0).min(12)
+    usize::try_from(d).unwrap_or(0).min(MAX_DECIMALS)
 }
 
-/// Formats a tick value: fixed decimals for ordinary magnitudes,
-/// scientific notation for very large or very small ones. Never prints
-/// `-0`.
+/// Formats a tick value: fixed decimals (at most [`MAX_DECIMALS`]) for
+/// ordinary magnitudes, scientific notation for very large or very small
+/// ones, with as many mantissa digits as `step` needs. Never prints `-0`.
+///
+/// ```
+/// use chart_flat::scale::format_number;
+///
+/// assert_eq!(format_number(1.5e-10, 0, 1e-11), "1.5e-10");
+/// assert_eq!(format_number(-0.0001, 2, 0.01), "0.00");
+/// ```
 #[must_use]
 pub fn format_number(v: f64, decimals: usize, step: f64) -> String {
+    let decimals = decimals.min(MAX_DECIMALS);
     if !v.is_finite() {
         return String::new();
     }
@@ -888,8 +983,8 @@ pub fn format_number(v: f64, decimals: usize, step: f64) -> String {
     } else {
         v
     };
-    if v != 0.0 && (v.abs() >= 1.0e15 || v.abs() < 1.0e-9) {
-        return format!("{v:.2e}");
+    if v != 0.0 && needs_scientific(v.abs()) {
+        return scientific(v, step);
     }
     let s = format!("{v:.decimals$}");
     if s.starts_with('-') && s.trim_start_matches(['-', '0', '.']).is_empty() {
@@ -899,15 +994,40 @@ pub fn format_number(v: f64, decimals: usize, step: f64) -> String {
     }
 }
 
-/// Powers-of-ten ticks, thinned to at most `max_ticks`.
-fn log_ticks(lo: f64, hi: f64, max_ticks: usize) -> Vec<Tick> {
+/// Log ticks: powers of ten thinned to at most `max_ticks`; with fewer
+/// than three powers in the domain, the 2× and 5× multiples too; with
+/// none (`1.01 ..= 1.02`), nice linear ticks (about `hint`).
+fn log_ticks(lo: f64, hi: f64, hint: usize, max_ticks: usize) -> Vec<Tick> {
     let e1 = floor_log10(hi);
     let e0 = {
         let f = floor_log10(lo);
         if pow10(f) < lo { f + 1 } else { f }
     };
     if e1 < e0 {
-        return linear_ticks(lo, hi, 2, max_ticks);
+        return linear_ticks(lo, hi, hint, max_ticks);
+    }
+    let log_label = |m: u8, e: i32, v: f64| {
+        if (-3..=6).contains(&e) {
+            format_number(v, usize::try_from(-e).unwrap_or(0), v)
+        } else {
+            format!("{m}e{e}")
+        }
+    };
+    if e1 - e0 < 2 {
+        let (lo_t, hi_t) = (lo * (1.0 - 1e-9), hi * (1.0 + 1e-9));
+        let mut out = Vec::with_capacity(9);
+        for e in (e0 - 1)..=e1 {
+            for m in [1u8, 2, 5] {
+                let v = f64::from(m) * pow10(e);
+                if v >= lo_t && v <= hi_t && out.len() < max_ticks {
+                    out.push(Tick {
+                        value: v,
+                        label: log_label(m, e, v),
+                    });
+                }
+            }
+        }
+        return out;
     }
     let decades = usize::try_from(e1 - e0).unwrap_or(0) + 1;
     let stride = decades.div_ceil(max_ticks).max(1);
@@ -916,12 +1036,10 @@ fn log_ticks(lo: f64, hi: f64, max_ticks: usize) -> Vec<Tick> {
         .take(max_ticks)
         .map(|e| {
             let v = pow10(e);
-            let label = if (-3..=6).contains(&e) {
-                format_number(v, usize::try_from(-e).unwrap_or(0), v)
-            } else {
-                format!("1e{e}")
-            };
-            Tick { value: v, label }
+            Tick {
+                value: v,
+                label: log_label(1, e, v),
+            }
         })
         .collect()
 }
