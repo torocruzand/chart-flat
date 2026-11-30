@@ -106,8 +106,10 @@ Layout is computed, never fixed:
 2. Margins: the widest y tick label plus 8 px on the left; the title row
    (22 px) and each legend row (20 px) on top, then 8 px before the plot;
    room for end-value labels on the right when a chart has them.
-3. X labels stay horizontal when the widest fits its band with 8 px to
-   spare; else they rotate 45° (taking at most
+3. X labels stay horizontal when the widest keeps 16 px of clear space
+   to its neighbours (`layout::MIN_X_LABEL_CLEARANCE`) and fills at most
+   72% of the tick spacing (`layout::MAX_X_LABEL_FILL`), so dense dates
+   tilt instead of crowding; else they rotate 45° (taking at most
    `layout::MAX_X_LABEL_SHARE` of the canvas height, shortened with an
    ellipsis past it); else every k-th label is kept, horizontal, k from
    `layout::THIN_STEPS` = 1, 2, 3, 4, 6, 8, 12, 24.
@@ -134,7 +136,8 @@ are labeled. The y axis has gridlines and the x axis does not, unless
 | Area | the line over a vertical gradient: series hue at 28% opacity at the highest point, 2% at the baseline |
 | Gaps | a missing value ends the line and the area; a point isolated between gaps is drawn as a dot; `.span_gaps(true)` bridges them |
 | Bar | at most 24 px wide, leftover band space left empty; 4 px rounded data end, square at the baseline; no border strokes |
-| Grouped bars | 2 px surface gap between adjacent bars; 20% of each band left around the group; the tallest bar's value at its tip |
+| Grouped bars | 2 px surface gap between adjacent bars; 20% of each band left around the group; the tallest bar's value at its tip (`BarLabelMode::PeakOnly`, the default) |
+| Bar labels | `Chart::bar_label_mode` / `Series::bar_label_mode`: `PeakOnly` (tallest grouped bar), `All` (every bar at its tip, negative values below the bar; inside each stacked segment tall enough, in white or near-black for contrast), `None`; overlapping labels are left out |
 | Stacked bars | positive and negative stacks kept apart on either side of zero; 2 px surface gap between segments; only the outer end of each stack rounded |
 | Scatter | circles of radius 4 (8 px across) with a 2 px surface ring; an icon marker fits a 10 px box with the same ring |
 | Bubble | `r = r_max · √(size / size_max)` clamped to 4..=28 px, so area is proportional to size; 70% fill opacity and a 1.5 px border in the series color (no surface ring), so overlapping bubbles blend and stay readable; drawn largest first, ties by series then point; auto domains leave the largest radius, the full border and 2 px on every side, so nothing is clipped; fixed axes are kept exactly (the zero line at the plot's edge) and edge bubbles are drawn whole into the margin, under the tick labels and below the header |

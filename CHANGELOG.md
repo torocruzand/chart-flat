@@ -191,7 +191,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Entry, toggle and data animations, hover (vertex halo, slice growth),
   tooltips, legend toggles and hit testing all work on them.
 
+- `BarLabelMode` (`PeakOnly`, the default; `All`; `None`) with
+  `Chart::bar_label_mode` and a per-series override,
+  `Series::bar_label_mode`. In `All` mode every grouped bar is labelled at
+  its tip (negative values below the bar) and every stacked segment tall
+  enough is labelled inside it; overlapping labels are left out.
+  `ChartLayout::data_labels` is public.
+
 ### Changed
+
+- Horizontal x tick labels need 16 px of clear space between neighbours
+  (`layout::MIN_X_LABEL_CLEARANCE`) and may fill at most 72% of the tick
+  spacing (`layout::MAX_X_LABEL_FILL`); denser labels, such as ISO dates,
+  rotate 45° or thin out instead of nearly touching.
 
 - `ChartState` has new public fields (`xs`, `marker_scale`, `reveal`,
   `visibility`, `y_domain`, `x_domain`, `plot`, `hover`) and a hand-written

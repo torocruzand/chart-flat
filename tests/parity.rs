@@ -1730,3 +1730,63 @@ fn radial_charts_animate_and_toggle() {
             .any(|(paint, _, _)| *paint == Paint::Solid(t.crosshair.unwrap()))
     );
 }
+
+#[test]
+fn bar_label_modes() {
+    use chart_flat::BarLabelMode;
+    let font = Arc::new(vector_font::VectorFont::new());
+    let chart = Chart::new(420, 260)
+        .glyph_outliner(font)
+        .categories(["Q1", "Q2", "Q3"])
+        .series(Series::bar("north", vec![12.0, 18.0, 15.0]))
+        .series(Series::bar("south", vec![9.0, -4.0, 17.0]));
+    let data = |c: &Chart| -> Vec<String> {
+        let l = c.layout().unwrap();
+        l.data_labels.iter().map(|&i| l.labels[i].text.clone()).collect()
+    };
+    // The default: only the tallest bar.
+    assert_eq!(data(&chart), ["18"]);
+    assert_eq!(
+        data(&chart.clone().bar_label_mode(BarLabelMode::None)),
+        Vec::<String>::new()
+    );
+    let all = chart.clone().bar_label_mode(BarLabelMode::All);
+    let mut got = data(&all);
+    got.sort();
+    assert_eq!(got, ["-4", "12", "15", "17", "18", "9"]);
+    // A negative bar's label hangs below it.
+    let l = all.layout().unwrap();
+    let neg = l.labels.iter().find(|t| t.text == "-4").unwrap();
+    assert!(neg.bounds.y0 >= l.series[1].bars[1].y1);
+    // Labels never overlap.
+    let bounds: Vec<_> = l.data_labels.iter().map(|&i| l.labels[i].bounds).collect();
+    for (k, a) in bounds.iter().enumerate() {
+        for b in &bounds[k + 1..] {
+            assert!(!(a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1));
+        }
+    }
+    // A series override wins over the chart's mode.
+    let mixed = Chart::new(420, 260)
+        .categories(["Q1", "Q2", "Q3"])
+        .bar_label_mode(BarLabelMode::None)
+        .series(Series::bar("north", vec![12.0, 18.0, 15.0]).bar_label_mode(BarLabelMode::All))
+        .series(Series::bar("south", vec![9.0, 4.0, 17.0]));
+    assert_eq!(data(&mixed).len(), 3);
+    // Stacked: inside segments tall enough, none from PeakOnly.
+    let stacked = chart.stacked(true);
+    assert!(data(&stacked).is_empty());
+    let inside = stacked.bar_label_mode(BarLabelMode::All);
+    let l = inside.layout().unwrap();
+    for &i in &l.data_labels {
+        let t = &l.labels[i];
+        assert!(
+            l.series
+                .iter()
+                .flat_map(|g| &g.bars)
+                .any(|r| t.y > r.y0 && t.y < r.y1 + 1.0),
+            "{t:?}"
+        );
+    }
+    // direct_labels(false) turns every bar label off.
+    assert!(data(&all.direct_labels(false)).is_empty());
+}

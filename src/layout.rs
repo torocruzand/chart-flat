@@ -18,7 +18,9 @@
 //!   legend. The layout is a single deterministic pass: y tick values
 //!   depend only on the domain, so they are known before the plot height.
 //! * **X labels never overlap.** Labels stay horizontal when the widest
-//!   one plus the 8 px label gap fits the tick spacing. Otherwise they
+//!   one keeps [`MIN_X_LABEL_CLEARANCE`] (16 px) to its neighbours and
+//!   fills at most [`MAX_X_LABEL_FILL`] (72%) of the tick spacing, so
+//!   dense dates tilt instead of crowding. Otherwise they
 //!   rotate 45° when that separates them (rotated labels are parallel, so
 //!   they are apart when `spacing × sin 45° ≥ line height + gap`).
 //!   Otherwise every k-th label is kept, horizontal, k from
@@ -72,7 +74,7 @@ use std::sync::{Arc, Mutex};
 use svg_flat::{Color, GlyphOutliner, Point, Rect, SvgDocument, TextAnchor, TextRequest};
 
 use crate::anim::{ChartState, MAX_MARKER_SCALE};
-use crate::data::{self, AxisId, CleanSeries, Mark, SanitizeReport};
+use crate::data::{self, AxisId, BarLabelMode, CleanSeries, Mark, SanitizeReport, Series};
 use crate::hit::{HitIndex, HitItem, HitResult, HitShape, HitTarget};
 use crate::num::{clamp_f32, clamp_f64};
 use crate::scale::{Axis, AxisPosition, NumberFormat, Scale, ScaleKind, Tick, nice_domain};
@@ -443,9 +445,9 @@ pub struct ChartLayout {
     pub(crate) y_formats: [NumberFormat; 2],
     /// The x axis's crosshair setting ([`Axis::crosshair`](crate::Axis::crosshair)).
     pub(crate) crosshair: Option<bool>,
-    /// Indices of direct data labels (end values, the peak bar's value) in
-    /// [`labels`](Self::labels), which a tooltip avoids covering.
-    pub(crate) data_labels: Vec<usize>,
+    /// Indices of direct data labels (end values and bar values) in
+    /// [`labels`](Self::labels); a tooltip avoids covering them.
+    pub data_labels: Vec<usize>,
 }
 
 impl ChartLayout {
@@ -1283,8 +1285,8 @@ pub(crate) fn compute(
     let mut highlights = highlight_dots(chart.highlights, &series, &shown, &theme);
     let first_data_label = labels.len();
     end_labels(&series, end_texts, plot, &theme, &mut labels, &mut highlights);
-    if chart.direct_labels && !chart.stacked && !spark {
-        peak_bar_label(&series, &y1_shown, y_step, formats[0], &theme, &mut text, &mut labels);
+    if chart.direct_labels && !spark {
+        bar_labels(chart, &series, &shown, y_step, formats, &theme, &mut text, &mut labels);
     }
     let data_labels: Vec<usize> = (first_data_label..labels.len()).collect();
     let bubble_order = bubble_order(&series);
@@ -1637,43 +1639,105 @@ fn end_labels(
     }
 }
 
-/// Labels the tallest positive bar measured on the primary y axis (the
-/// series `shown` marks) of a grouped bar chart at its tip, in the axis's
-/// number format.
-fn peak_bar_label(
+/// Direct bar labels in each series' [`BarLabelMode`]: the tallest
+/// positive bar among the shown primary-axis series in `PeakOnly` mode
+/// (grouped charts only), and every bar of series in `All` mode (at the tip
+/// of a grouped bar, centered in a stacked segment tall enough), in the
+/// series' axis format. A label overlapping one already placed is left out.
+#[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
+fn bar_labels(
+    chart: &Chart,
     series: &[SeriesGeometry],
     shown: &[bool],
     step: f64,
-    format: NumberFormat,
+    formats: [NumberFormat; 2],
     theme: &Theme,
     text: &mut TextEngine<'_>,
     labels: &mut Vec<PlacedLabel>,
 ) {
+    let mode_of = |i: usize| {
+        chart
+            .series
+            .get(i)
+            .and_then(Series::bar_label_mode_override)
+            .unwrap_or(chart.bar_labels)
+    };
+    let format_of = |i: usize| {
+        let [f1, f2] = formats;
+        if chart.series.get(i).is_some_and(|s| s.y_axis_id() == AxisId::Secondary) {
+            f2
+        } else {
+            f1
+        }
+    };
+    let size = theme.data_label_size;
+    let mut placed: Vec<Rect> = Vec::new();
+    let mut push = |labels: &mut Vec<PlacedLabel>, t: String, x: f32, y: f32, w: f32, ink: Color| {
+        let l = label(t, x, y, size, 600, w, Anchor::Middle, 0.0, ink);
+        let b = l.bounds;
+        let clash = placed
+            .iter()
+            .any(|p| b.x0 < p.x1 && p.x0 < b.x1 && b.y0 < p.y1 && p.y0 < b.y1);
+        if !clash {
+            placed.push(b);
+            labels.push(l);
+        }
+    };
+    let bars = || {
+        series
+            .iter()
+            .filter(|g| g.mark == Mark::Bar && shown.get(g.series).copied().unwrap_or(true) && g.opacity > 0.0)
+    };
+    // Every bar of the series in `All` mode.
+    for g in bars().filter(|g| mode_of(g.series) == BarLabelMode::All) {
+        let format = format_of(g.series);
+        for ((r, &v), &neg) in g.bars.iter().zip(&g.values).zip(&g.bar_negative) {
+            let t = value_label(format, v, step);
+            let w = text.width(&t, size, 600);
+            let cx = (r.x0 + r.x1) / 2.0;
+            if chart.stacked {
+                // Inside the segment, in a color that reads on the fill.
+                if r.height() >= size * LINE_HEIGHT && r.width() >= w + 4.0 {
+                    let y = (r.y0 + r.y1) / 2.0 + size * 0.35;
+                    let ink = crate::polar::on_color(g.color, theme).with_opacity(g.opacity);
+                    push(labels, t, cx, y, w, ink);
+                }
+            } else {
+                let y = if neg { r.y1 + size * ASCENT + 3.0 } else { r.y0 - 4.0 };
+                push(labels, t, cx, y, w, theme.text.with_opacity(g.opacity));
+            }
+        }
+    }
+    // The tallest bar among the primary-axis series in `PeakOnly` mode.
+    if chart.stacked {
+        return;
+    }
     let mut best: Option<(f64, Rect, f32)> = None;
-    for g in series
-        .iter()
-        .filter(|g| g.mark == Mark::Bar && shown.get(g.series).copied().unwrap_or(true))
-    {
+    for g in bars().filter(|g| {
+        mode_of(g.series) == BarLabelMode::PeakOnly
+            && chart
+                .series
+                .get(g.series)
+                .is_some_and(|s| s.y_axis_id() == AxisId::Primary)
+    }) {
         for ((r, &v), &neg) in g.bars.iter().zip(&g.values).zip(&g.bar_negative) {
             if !neg && v > 0.0 && best.is_none_or(|(b, _, _)| v > b) {
                 best = Some((v, *r, g.opacity));
             }
         }
     }
-    let Some((v, r, opacity)) = best else { return };
-    let t = value_label(format, v, step);
-    let w = text.width(&t, theme.data_label_size, 600);
-    labels.push(label(
-        t,
-        (r.x0 + r.x1) / 2.0,
-        r.y0 - 4.0,
-        theme.data_label_size,
-        600,
-        w,
-        Anchor::Middle,
-        0.0,
-        theme.text.with_opacity(opacity),
-    ));
+    if let Some((v, r, opacity)) = best {
+        let t = value_label(formats[0], v, step);
+        let w = text.width(&t, size, 600);
+        push(
+            labels,
+            t,
+            (r.x0 + r.x1) / 2.0,
+            r.y0 - 4.0,
+            w,
+            theme.text.with_opacity(opacity),
+        );
+    }
 }
 
 /// Bubbles in drawing order: largest first, ties by series then point.
@@ -1802,7 +1866,8 @@ fn min_spacing(positions: &[f32]) -> Option<f32> {
 }
 
 /// Chooses the x label rotation (0 or -45 degrees) and stride: horizontal
-/// when the widest label plus `gap` fits the tick `spacing`, else 45° when
+/// when the widest label keeps [`MIN_X_LABEL_CLEARANCE`] to its neighbours
+/// and fills at most [`MAX_X_LABEL_FILL`] of the tick `spacing`, else 45° when
 /// rotated labels are `line_h + gap` apart, else horizontal at the first
 /// stride of [`THIN_STEPS`] that fits, else at the smallest stride that
 /// fits.
@@ -1812,7 +1877,9 @@ fn min_spacing(positions: &[f32]) -> Option<f32> {
 ///
 /// assert_eq!(solve_rotation(62.0, 40.0, 13.2, 8.0, 8), (0.0, 1));
 /// assert_eq!(solve_rotation(62.0, 86.0, 13.2, 8.0, 8), (-45.0, 1));
-/// assert_eq!(solve_rotation(10.5, 31.0, 13.2, 8.0, 48), (0.0, 4));
+/// assert_eq!(solve_rotation(10.5, 31.0, 13.2, 8.0, 48), (0.0, 6));
+/// // Dates almost touching: tilted.
+/// assert_eq!(solve_rotation(70.0, 60.0, 13.2, 8.0, 12), (-45.0, 1));
 /// ```
 #[must_use]
 pub fn solve_rotation(spacing: f32, max_width: f32, line_h: f32, gap: f32, count: usize) -> (f32, usize) {
@@ -1820,7 +1887,7 @@ pub fn solve_rotation(spacing: f32, max_width: f32, line_h: f32, gap: f32, count
         return (0.0, 1);
     }
     let sin45 = std::f32::consts::FRAC_1_SQRT_2;
-    let flat = |k: usize| max_width + gap <= spacing * k as f32;
+    let flat = |k: usize| fits_flat(max_width, spacing * k as f32);
     let tilted = |k: usize| line_h + gap <= spacing * k as f32 * sin45;
     if flat(1) {
         return (0.0, 1);
@@ -1836,8 +1903,24 @@ pub fn solve_rotation(spacing: f32, max_width: f32, line_h: f32, gap: f32, count
     {
         return (0.0, k);
     }
-    let need = crate::num::to_count(((max_width + gap) / spacing).ceil(), count);
+    let need = crate::num::to_count(
+        ((max_width / MAX_X_LABEL_FILL).max(max_width + MIN_X_LABEL_CLEARANCE) / spacing).ceil(),
+        count,
+    );
     (0.0, need.clamp(1, count))
+}
+
+/// Clear space horizontal x labels keep between neighbours, in pixels.
+pub const MIN_X_LABEL_CLEARANCE: f32 = 16.0;
+
+/// Largest share of the tick spacing a horizontal x label may fill.
+pub const MAX_X_LABEL_FILL: f32 = 0.72;
+
+/// `true` when horizontal labels at most `width` wide, `spacing` apart,
+/// keep [`MIN_X_LABEL_CLEARANCE`] between them and fill at most
+/// [`MAX_X_LABEL_FILL`] of the spacing.
+fn fits_flat(width: f32, spacing: f32) -> bool {
+    width + MIN_X_LABEL_CLEARANCE <= spacing && width <= MAX_X_LABEL_FILL * spacing
 }
 
 /// X domain for the scale kind.
@@ -2173,7 +2256,7 @@ pub fn solve_rotation_within(
     if count <= 1 || !spacing.is_finite() || spacing <= 0.0 {
         return (-min, 1);
     }
-    let flat = |k: usize| max_width + gap <= spacing * k as f32;
+    let flat = |k: usize| fits_flat(max_width, spacing * k as f32);
     let angle = clamp_f32(45.0, min, max.max(min));
     let sin = angle.to_radians().sin();
     let tilted = |k: usize| line_h + gap <= spacing * k as f32 * sin;
@@ -2192,7 +2275,7 @@ pub fn solve_rotation_within(
     let need = if angle > 0.0 {
         (line_h + gap) / (spacing * sin)
     } else {
-        (max_width + gap) / spacing
+        (max_width / MAX_X_LABEL_FILL).max(max_width + MIN_X_LABEL_CLEARANCE) / spacing
     };
     (rot, crate::num::to_count(need.ceil(), count).clamp(1, count))
 }
@@ -2908,11 +2991,12 @@ mod tests {
         assert_eq!(solve_rotation(100.0, 40.0, 13.0, 8.0, 10), (0.0, 1));
         assert_eq!(solve_rotation(30.0, 80.0, 13.0, 8.0, 10), (-45.0, 1));
         // Too dense to rotate: thinned, horizontal where that fits.
-        assert_eq!(solve_rotation(20.0, 30.0, 13.0, 8.0, 10), (0.0, 2));
+        assert_eq!(solve_rotation(20.0, 30.0, 13.0, 8.0, 10), (0.0, 3));
         assert_eq!(solve_rotation(20.0, 80.0, 13.0, 8.0, 10), (0.0, 6));
         // Past the last step: the smallest stride that fits.
-        assert_eq!(solve_rotation(1.0, 80.0, 13.0, 8.0, 500), (0.0, 88));
-        assert_eq!(solve_rotation(0.5, 80.0, 13.0, 8.0, 5000), (0.0, 176));
+        // 80 / 0.72 = 111.1 px per label.
+        assert_eq!(solve_rotation(1.0, 80.0, 13.0, 8.0, 500), (0.0, 112));
+        assert_eq!(solve_rotation(0.5, 80.0, 13.0, 8.0, 5000), (0.0, 223));
         assert_eq!(solve_rotation(f32::NAN, 80.0, 13.0, 8.0, 10), (0.0, 1));
     }
 

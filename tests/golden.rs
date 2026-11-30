@@ -669,3 +669,23 @@ fn keyframes_radar() {
     let from = chart.entry_state().expect("entry");
     check_keyframes("radar", &chart, &from, Easing::CubicOut);
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn bar_label_modes() {
+    use chart_flat::BarLabelMode;
+    check(
+        "bars_labels_all",
+        &deploys(Theme::light()).bar_label_mode(BarLabelMode::All),
+    );
+    let stacked = Chart::new(360, 240)
+        .glyph_outliner(font())
+        .title("Net revenue (stacked)")
+        .stacked(true)
+        .bar_label_mode(BarLabelMode::All)
+        .categories(quarters())
+        .series(Series::bar("New", vec![8.0, 10.0, 12.0, 9.0]))
+        .series(Series::bar("Expansion", vec![4.0, 5.0, 3.0, 6.0]))
+        .series(Series::bar("Churn", vec![-3.0, -2.0, -4.0, -2.0]));
+    check("bars_labels_stacked", &stacked);
+}

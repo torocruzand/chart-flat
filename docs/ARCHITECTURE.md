@@ -94,8 +94,13 @@ stages that loop over points poll the chart's cancel flag.
   gridline stays.
 * **Direct labels.** With one to four line or area series, each line's
   last value is drawn beside an end dot (the right margin grows to fit
-  it); labels are spread vertically so they never overlap. A grouped bar
-  chart labels its tallest bar at the tip.
+  it); labels are spread vertically so they never overlap. Bar labels
+  follow each series' `BarLabelMode`: the tallest primary-axis bar of a
+  grouped chart (`PeakOnly`, the default), every bar (`All`: at the tip,
+  or centered in a stacked segment tall enough), or none. A bar label
+  that would overlap one already placed is left out, and
+  `ChartLayout::data_labels` lists every direct label for tooltips to
+  avoid.
 * **Legend.** Entries flow left to right under the title and wrap, up to
   `MAX_LEGEND_ROWS` rows. A series icon replaces its swatch. Each entry
   keeps a clickable box (`LegendEntry::bounds`: swatch and text, one row

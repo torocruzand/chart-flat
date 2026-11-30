@@ -85,7 +85,7 @@ pub use svg_flat;
 use svg_flat::{GlyphOutliner, Pixmap, RasterOptions, Rasterizer, RenderLimits, SvgDocument, SvgError, VectorScene};
 
 pub use anim::{AnimationState, ChartState, Easing, Hover};
-pub use data::{AxisId, Mark, Series};
+pub use data::{AxisId, BarLabelMode, Mark, Series};
 pub use hit::{HitResult, HitTarget};
 pub use layout::ChartLayout;
 pub use scale::{Axis, AxisPosition, NumberFormat, ScaleKind, TimeUnit};
@@ -371,6 +371,7 @@ pub struct Chart {
     pub(crate) sparkline: bool,
     pub(crate) highlights: Highlights,
     pub(crate) direct_labels: bool,
+    pub(crate) bar_labels: BarLabelMode,
     /// Hidden series indices, sorted and deduplicated.
     pub(crate) hidden: Vec<usize>,
     /// Hidden pie slice indices (in the caller's values), sorted and
@@ -439,6 +440,7 @@ impl Chart {
             sparkline: false,
             highlights: Highlights::NONE,
             direct_labels: true,
+            bar_labels: BarLabelMode::PeakOnly,
             hidden: Vec::new(),
             hidden_slices: Vec::new(),
             tooltip_at: None,
@@ -490,6 +492,34 @@ impl Chart {
     #[must_use]
     pub fn direct_labels(mut self, on: bool) -> Self {
         self.direct_labels = on;
+        self.touch()
+    }
+
+    /// Which bars get their value as a direct label: only the tallest bar of
+    /// a grouped chart ([`BarLabelMode::PeakOnly`], the default), every bar
+    /// ([`BarLabelMode::All`]), or none. [`Series::bar_label_mode`]
+    /// overrides it per series; [`direct_labels(false)`](Self::direct_labels)
+    /// turns every direct label off.
+    ///
+    /// ```
+    /// use chart_flat::{BarLabelMode, Chart, Series};
+    ///
+    /// let chart = Chart::new(360, 240)
+    ///     .categories(["a", "b", "c"])
+    ///     .series(Series::bar("s", vec![3.0, 5.0, 4.0]));
+    /// let count = |c: &Chart| {
+    ///     let l = c.layout().unwrap();
+    ///     l.labels.iter().filter(|t| ["3", "4", "5"].contains(&t.text.as_str())).count()
+    /// };
+    /// // The tick labels are 0, 1, 2, …, 6: count only direct labels.
+    /// let ticks = count(&chart.clone().bar_label_mode(BarLabelMode::None));
+    /// assert_eq!(count(&chart) - ticks, 1);
+    /// assert_eq!(count(&chart.bar_label_mode(BarLabelMode::All)) - ticks, 3);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn bar_label_mode(mut self, mode: BarLabelMode) -> Self {
+        self.bar_labels = mode;
         self.touch()
     }
 

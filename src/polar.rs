@@ -662,7 +662,7 @@ const MIN_WHITE_CONTRAST: f32 = 2.3;
 /// Text color for a label inside `fill`: white, or near-black `#191919`
 /// where white would fall under [`MIN_WHITE_CONTRAST`]. Contrast uses WCAG
 /// relative luminance.
-fn on_color(fill: Color, _theme: &Theme) -> Color {
+pub(crate) fn on_color(fill: Color, _theme: &Theme) -> Color {
     let lin = |c: u8| {
         let v = f32::from(c) / 255.0;
         if v <= 0.040_45 {

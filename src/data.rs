@@ -122,6 +122,24 @@ pub enum AxisId {
     Secondary,
 }
 
+/// Which bars get their value as a direct label (see
+/// [`Chart::bar_label_mode`](crate::Chart::bar_label_mode) and
+/// [`Series::bar_label_mode`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum BarLabelMode {
+    /// Only the tallest positive bar of a grouped chart, at its tip (the
+    /// design manual's default).
+    #[default]
+    PeakOnly,
+    /// Every bar: at the tip of a grouped bar (above positive values,
+    /// below negative ones), centered inside a stacked segment tall enough
+    /// for it. A label that would overlap one already placed is left out.
+    All,
+    /// No bar labels.
+    None,
+}
+
 /// Inner radius ratio of [`Series::donut`].
 pub const DONUT_INNER_RADIUS: f32 = 0.60;
 
@@ -146,6 +164,7 @@ pub struct Series {
     rotation: f64,
     circumference: f64,
     y_axis: AxisId,
+    bar_labels: Option<BarLabelMode>,
     center_title: Option<String>,
     center_subtitle: Option<String>,
 }
@@ -181,6 +200,7 @@ impl Series {
             rotation: DEFAULT_ROTATION,
             circumference: FULL_CIRCLE,
             y_axis: AxisId::Primary,
+            bar_labels: None,
             center_title: None,
             center_subtitle: None,
         }
@@ -345,6 +365,20 @@ impl Series {
     pub fn y_axis(mut self, axis: AxisId) -> Self {
         self.y_axis = axis;
         self
+    }
+
+    /// Overrides the chart's [`BarLabelMode`] for this
+    /// bar series (see [`Chart::bar_label_mode`](crate::Chart::bar_label_mode)).
+    #[must_use]
+    pub fn bar_label_mode(mut self, mode: BarLabelMode) -> Self {
+        self.bar_labels = Some(mode);
+        self
+    }
+
+    /// The series' bar label mode override, if any.
+    #[must_use]
+    pub fn bar_label_mode_override(&self) -> Option<BarLabelMode> {
+        self.bar_labels
     }
 
     /// The y axis the series is measured on.
