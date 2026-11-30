@@ -81,8 +81,9 @@ slint::slint! {
     component NavButton inherits Rectangle {
         in property <NavItem> item;
         in property <bool> rail;
+        in property <length> row-height: 32px;
         callback activate(int);
-        height: 32px;
+        height: row-height;
         border-radius: 7px;
         background: item.selected ? #e2512a : (touch.has-hover ? #31353c : transparent);
         Image {
@@ -155,6 +156,7 @@ slint::slint! {
         // Set from Rust from the window size (a binding on `width` would
         // loop through the layout).
         in property <bool> rail;
+        in property <length> row-height: 32px;
         in property <bool> compact;
         in property <bool> short;
         in property <bool> dark;
@@ -206,10 +208,10 @@ slint::slint! {
                     }
                     Rectangle { height: 8px; }
                     if !rail: Text { text: "CHARTS"; color: #8d939e; font-size: 11px; font-weight: 600; }
-                    for item in charts: NavButton { item: item; rail: rail; activate(i) => { root.select-example(i); } }
+                    for item in charts: NavButton { item: item; rail: rail; row-height: row-height; activate(i) => { root.select-example(i); } }
                     Rectangle { height: 12px; }
                     if !rail: Text { text: "FEATURES"; color: #8d939e; font-size: 11px; font-weight: 600; }
-                    for item in features: NavButton { item: item; rail: rail; activate(i) => { root.select-example(i); } }
+                    for item in features: NavButton { item: item; rail: rail; row-height: row-height; activate(i) => { root.select-example(i); } }
                     Rectangle { height: 12px; }
                     if !rail: Text { text: "Renderer: Slint (femtovg)"; color: #8d939e; font-size: 11px; }
                     if !rail: Text { text: "Window: winit"; color: #8d939e; font-size: 11px; }
@@ -529,6 +531,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         ticks += 1;
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         ui.set_rail(size.width < 900.0);
+        // Rows shrink so every example and the status label fit.
+        let count = {
+            let a = app.borrow();
+            a.visible(Section::Charts).len() + a.visible(Section::Features).len()
+        };
+        let reserve = 64.0 + 2.0 * 22.0 + 2.0 * 12.0 + if size.width < 900.0 { 16.0 } else { 56.0 };
+        ui.set_row_height(crate::between(
+            (size.height - reserve) / count.max(1) as f32 - 2.0,
+            20.0,
+            32.0,
+        ));
         ui.set_compact(size.height < 640.0);
         ui.set_short(size.height < 760.0);
         if size.width != width {

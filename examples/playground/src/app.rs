@@ -46,6 +46,8 @@ pub struct Tweaks {
     pub reverse: bool,
     /// Dash the y gridlines.
     pub grid_dash: bool,
+    /// Lay bar charts out horizontally.
+    pub horizontal: bool,
     /// Index into [`SCALES`].
     pub scale: usize,
     /// Shuffle seed (0 keeps the data).
@@ -67,6 +69,8 @@ pub enum Tweak {
     Reverse,
     /// Toggle dashed gridlines.
     Dash,
+    /// Toggle horizontal bars.
+    Horizontal,
     /// Cycle the data multiplier.
     Scale,
     /// Shuffle the data.
@@ -84,6 +88,7 @@ impl Tweaks {
                 || self.begin_at_zero
                 || self.reverse
                 || self.grid_dash
+                || self.horizontal
                 || self.scale != 0
                 || self.seed != 0)
     }
@@ -94,6 +99,9 @@ impl Tweaks {
             return chart;
         }
         let mut chart = chart;
+        if self.horizontal {
+            chart = chart.horizontal(true);
+        }
         if let Some(m) = self.bar_labels {
             chart = chart.bar_label_mode(m);
         }
@@ -143,6 +151,9 @@ impl Tweaks {
     /// The tweaks as builder calls, for the live code panel.
     fn code(&self) -> String {
         let mut out = String::from("\n\n// Live tweaks\nlet chart = chart");
+        if self.horizontal {
+            out += "\n    .horizontal(true)";
+        }
         if let Some(m) = self.bar_labels {
             out += &format!("\n    .bar_label_mode(BarLabelMode::{m:?})");
         }
@@ -234,6 +245,17 @@ impl App {
             dirty: true,
         };
         app.restart();
+        // `PLAYGROUND_EXAMPLE=<example>[:<variant>]` (sidebar and pill
+        // indices) opens another example, for screenshots.
+        if let Ok(v) = std::env::var("PLAYGROUND_EXAMPLE") {
+            let mut parts = v.split(':').map(|p| p.trim().parse::<usize>().ok());
+            if let Some(Some(e)) = parts.next() {
+                app.select(e);
+            }
+            if let Some(Some(k)) = parts.next() {
+                app.select_variant(k);
+            }
+        }
         app
     }
 
@@ -304,6 +326,7 @@ impl App {
             (Tweak::Zero, "Begin at zero".to_owned(), t.begin_at_zero),
             (Tweak::Reverse, "Reverse y".to_owned(), t.reverse),
             (Tweak::Dash, "Dashed grid".to_owned(), t.grid_dash),
+            (Tweak::Horizontal, "Horizontal bars".to_owned(), t.horizontal),
             (Tweak::Scale, format!("Data x{factor}"), t.scale != 0),
             (Tweak::Shuffle, "Shuffle data".to_owned(), t.seed != 0),
             (Tweak::Reset, "Reset".to_owned(), false),
@@ -334,6 +357,7 @@ impl App {
             Tweak::Zero => t.begin_at_zero = !t.begin_at_zero,
             Tweak::Reverse => t.reverse = !t.reverse,
             Tweak::Dash => t.grid_dash = !t.grid_dash,
+            Tweak::Horizontal => t.horizontal = !t.horizontal,
             Tweak::Scale => t.scale = (t.scale + 1) % SCALES.len(),
             Tweak::Shuffle => t.seed = t.seed.wrapping_add(1),
             Tweak::Reset => {

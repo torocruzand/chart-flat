@@ -5,10 +5,12 @@
 //! A variant builds its chart without size, theme or font: the app adds
 //! those (scaled for HiDPI), plus the hidden series and the pointer.
 
+use std::sync::Arc;
+
 use crate::icons::Icon;
 use chart_flat::{
-    Align, Axis, AxisId, AxisPosition, Chart, Easing, Highlights, LegendMode, LegendPosition, NumberFormat, ScaleKind,
-    Series, TimeUnit, TooltipMode,
+    Align, Axis, AxisId, AxisPosition, BarLabelMode, Chart, Easing, Highlights, LegendMode, LegendPosition,
+    NumberFormat, ScaleKind, Series, TimeUnit, TooltipMode,
 };
 
 /// Sidebar section of an example.
@@ -158,6 +160,45 @@ fn radar_models() -> Chart {
         .categories(["Speed", "Power", "Range", "Comfort", "Safety", "Price"])
         .series(Series::radar("Model A", vec![65.0, 59.0, 90.0, 81.0, 56.0, 55.0]))
         .series(Series::radar("Model B", vec![28.0, 48.0, 40.0, 19.0, 96.0, 27.0]))
+}
+
+fn stars() -> Chart {
+    Chart::new(1, 1)
+        .title("GitHub stars (k)")
+        .horizontal(true)
+        .categories(["Rust", "Go", "TypeScript", "Python", "Zig"])
+        .series(Series::bar("2024", [98.0, 120.0, 100.0, 60.0, 34.0]))
+        .series(Series::bar("2025", [110.0, 125.0, 104.0, 66.0, 41.0]))
+}
+
+fn net_revenue() -> Chart {
+    Chart::new(1, 1)
+        .title("Net revenue by quarter")
+        .stacked(true)
+        .categories(QUARTERS)
+        .series(Series::horizontal_bar("New", [8.0, 10.0, 12.0, 9.0]))
+        .series(Series::horizontal_bar("Expansion", [4.0, 5.0, 3.0, 6.0]))
+        .series(Series::horizontal_bar("Churn", [-3.0, -2.0, -4.0, -2.0]))
+}
+
+fn latency_band() -> Chart {
+    Chart::new(1, 1)
+        .title("Request latency, p50 with p10-p90")
+        .y_axis(Axis::new().format(NumberFormat::Custom(Arc::new(|v| format!("{v:.0} ms")))))
+        .series(
+            Series::line("p50", [120.0, 132.0, 125.0, 150.0, 142.0, 170.0, 160.0, 175.0]).confidence_band(
+                [95.0, 105.0, 98.0, 118.0, 110.0, 130.0, 124.0, 138.0],
+                [150.0, 168.0, 160.0, 198.0, 182.0, 226.0, 210.0, 232.0],
+            ),
+        )
+}
+
+fn build_times() -> Chart {
+    Chart::new(1, 1)
+        .title("Build time by runner (mean, 1 sd)")
+        .categories(["linux", "macos", "windows"])
+        .series(Series::bar("debug", [4.2, 6.1, 7.4]).error_margins([0.4, 0.9, 1.3]))
+        .series(Series::bar("release", [7.9, 10.2, 12.8]).error_margins([0.6, 1.1, 2.0]))
 }
 
 fn wind_rose() -> Chart {
@@ -348,6 +389,56 @@ pub fn catalog() -> Vec<Example> {
                     },
                     entry: RISE,
                     code: "// Dense labels thin to a regular stride.\nChart::new(720, 360).categories(hours).series(Series::bar(\"load\", load))",
+                },
+            ],
+        },
+        Example {
+            section: Section::Charts,
+            nav: "Horizontal Bars",
+            icon: Icon::HBar,
+            title: "Horizontal Bars",
+            subtitle: "One row per category, values along x.",
+            about: "Chart::horizontal(true), or Series::horizontal_bar, lays bars out in rows: names on the left, the value axis below, bars from zero to the right and negatives to the left. Grouping, stacking, labels, hover, tooltips, legend toggles and the entry animation all work as on vertical bars.",
+            features: &[
+                "Grouped and stacked rows",
+                "Negative stacks to the left",
+                "End and inside labels",
+                "Horizontal error bars",
+            ],
+            variants: vec![
+                Variant {
+                    name: "Grouped",
+                    build: stars,
+                    entry: Entry::Rise(Easing::CubicOut),
+                    code: "Chart::horizontal_bar_chart(480, 280, langs, [\n    (\"2024\", [98.0, 120.0, 100.0, 60.0, 34.0]),\n    (\"2025\", [110.0, 125.0, 104.0, 66.0, 41.0]),\n])",
+                },
+                Variant {
+                    name: "Stacked",
+                    build: || net_revenue().bar_label_mode(BarLabelMode::All),
+                    entry: Entry::Rise(Easing::CubicOut),
+                    code: "Chart::new(480, 280)\n    .stacked(true)\n    .bar_label_mode(BarLabelMode::All)\n    .series(Series::horizontal_bar(\"New\", new))\n    .series(Series::horizontal_bar(\"Churn\", churn))",
+                },
+                Variant {
+                    name: "All Labels",
+                    build: || stars().bar_label_mode(BarLabelMode::All),
+                    entry: Entry::Rise(Easing::QuartOut),
+                    code: "stars().bar_label_mode(BarLabelMode::All)",
+                },
+                Variant {
+                    name: "Error Bars",
+                    build: || {
+                        Chart::new(1, 1)
+                            .title("Throughput (req/s, min-max)")
+                            .horizontal(true)
+                            .categories(["axum", "actix", "rocket", "warp"])
+                            .series(
+                                Series::bar("median", [1250.0, 1320.0, 860.0, 1180.0])
+                                    .error_bars([1100.0, 1190.0, 700.0, 1000.0], [1380.0, 1460.0, 980.0, 1300.0]),
+                            )
+                            .y_axis(Axis::new().format(NumberFormat::Compact))
+                    },
+                    entry: Entry::Rise(Easing::CubicOut),
+                    code: "Series::bar(\"median\", medians)\n    .error_bars(mins, maxs)",
                 },
             ],
         },
@@ -983,6 +1074,64 @@ pub fn catalog() -> Vec<Example> {
                     build: || multi_lines().direct_labels(false),
                     entry: RISE,
                     code: "chart.direct_labels(false)",
+                },
+            ],
+        },
+        Example {
+            section: Section::Features,
+            nav: "Intervals & Formats",
+            icon: Icon::Band,
+            title: "Intervals and Custom Formats",
+            subtitle: "Confidence bands, error bars and your own number format.",
+            about: "Series::confidence_band shades p10-p90 under a median line; Series::error_bars and error_margins draw whiskers on bars and points. Intervals widen the axis, ride the entry animation and show in tooltips. NumberFormat::Custom prints ticks, end labels and tooltips with your closure, cut and sanitized so it cannot break the layout.",
+            features: &[
+                "Confidence bands",
+                "Asymmetric and symmetric error bars",
+                "Intervals in tooltips",
+                "NumberFormat::Custom",
+            ],
+            variants: vec![
+                Variant {
+                    name: "Confidence Band",
+                    build: latency_band,
+                    entry: Entry::Reveal(Easing::CubicInOut),
+                    code: "Series::line(\"p50\", p50).confidence_band(p10, p90)\n// ticks: NumberFormat::Custom(Arc::new(|v| format!(\"{v:.0} ms\")))",
+                },
+                Variant {
+                    name: "Error Bars",
+                    build: build_times,
+                    entry: Entry::Rise(Easing::CubicOut),
+                    code: "Series::bar(\"debug\", means).error_margins(sds)",
+                },
+                Variant {
+                    name: "Scatter Errors",
+                    build: || {
+                        Chart::new(1, 1).title("Measured vs. dose").series(
+                            Series::scatter("trial", [2.1, 3.9, 6.2, 7.8, 10.1])
+                                .with_x([1.0, 2.0, 3.0, 4.0, 5.0])
+                                .error_margins([0.4, 0.6, 0.5, 0.9, 0.7]),
+                        )
+                    },
+                    entry: Entry::Rise(Easing::CubicOut),
+                    code: "Series::scatter(\"trial\", ys).with_x(xs).error_margins(errs)",
+                },
+                Variant {
+                    name: "Custom Format",
+                    build: || {
+                        Chart::new(1, 1)
+                            .title("Memory per worker")
+                            .categories(QUARTERS)
+                            .y_axis(Axis::new().format(NumberFormat::Custom(Arc::new(|v| {
+                                if v >= 1024.0 {
+                                    format!("{:.1} GiB", v / 1024.0)
+                                } else {
+                                    format!("{v:.0} MiB")
+                                }
+                            }))))
+                            .series(Series::bar("rss", [512.0, 768.0, 1100.0, 1536.0]))
+                    },
+                    entry: Entry::Rise(Easing::CubicOut),
+                    code: "Axis::new().format(NumberFormat::Custom(Arc::new(|v| {\n    if v >= 1024.0 { format!(\"{:.1} GiB\", v / 1024.0) } else { format!(\"{v:.0} MiB\") }\n})))",
                 },
             ],
         },

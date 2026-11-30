@@ -65,11 +65,13 @@ The layout is responsive down to 640 × 420 (the minimum window size):
 ## What to try
 
 * **Sidebar:**
-  - **Chart types:** Line, Bar, Pie & Doughnut, Radar, Polar Area,
-    Scatter, Bubble, Area and Sparklines.
+  - **Chart types:** Line, Bar, Horizontal Bars (grouped, stacked, all
+    labels, error bars), Pie & Doughnut, Radar, Polar Area, Scatter,
+    Bubble, Area and Sparklines.
   - **Features:** Axes & Scales, Multi-Axis, Time Series, Axis Styling,
-    Interactive Legends, Tooltips & Hover, Direct Data Labels,
-    Animations and Stress Test 50k LTTB.
+    Interactive Legends, Tooltips & Hover, Direct Data Labels, Intervals
+    & Formats (confidence band, error bars, scatter errors, a custom
+    MiB / GiB format), Animations and Stress Test 50k LTTB.
 * **Search:** filters the sidebar by title, variant, description or
   feature.
 * **Light or dark:** the toggle in the top bar switches chart-flat's theme
@@ -87,7 +89,7 @@ The layout is responsive down to 640 × 420 (the minimum window size):
 * **Live tweak (sandbox):** the outlined *Live tweak* pill opens a row of
   controls applied on top of the variant: bar label mode (`PeakOnly`,
   `All`, `None`), tooltip mode (`Index`, `Nearest`), begin at zero,
-  reverse y, dashed grid, the data scaled (×1.5, ×2, ×0.5) or shuffled
+  reverse y, dashed grid, horizontal bars, the data scaled (×1.5, ×2, ×0.5) or shuffled
   (±35%), and reset. Every click rebuilds the chart (`Chart::map_series`,
   `Series::with_values`, the axis settings getters) and animates to it
   with `Chart::transition_from`; the code panel lists the calls.
@@ -108,7 +110,12 @@ and `x y` is an optional pointer position in logical pixels. The egui and
 Slint backends save a screenshot about 1.5 s after start, then quit, when
 `PLAYGROUND_SCREENSHOT=<png>` is set. `PLAYGROUND_SIZE=<w>x<h>` sets the
 window size (logical pixels) for every backend and for `--snapshot`, and
-`PLAYGROUND_SANDBOX=1` opens with the sandbox on.
+`PLAYGROUND_SANDBOX=1` opens with the sandbox on, and
+`PLAYGROUND_EXAMPLE=<example>[:<variant>]` opens another example (sidebar
+and pill indices) on every backend.
+
+Sidebar rows shrink to fit every example above the renderer label on all
+three backends.
 
 Text in all three charts uses the deterministic monoline font from
 chart-flat's test suite (`tests/support/vector_font.rs`). A real

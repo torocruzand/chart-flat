@@ -211,6 +211,15 @@ impl EguiApp {
             ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::new(size.0, size.1)));
         }
         ui.add_space(10.0);
+        // Rows shrink so every example and the status label fit.
+        let count = self.app.visible(Section::Charts).len() + self.app.visible(Section::Features).len();
+        let gap = ui.spacing().item_spacing.y;
+        let reserve = 2.0 * 22.0 + 2.0 * 12.0 + if rail { 0.0 } else { 40.0 };
+        let row_h = crate::between(
+            (ui.available_height() - reserve) / count.max(1) as f32 - gap,
+            20.0,
+            30.0,
+        );
         for (title, section) in [("CHARTS", Section::Charts), ("FEATURES", Section::Features)] {
             if rail {
                 ui.separator();
@@ -238,7 +247,7 @@ impl EguiApp {
                     .fill(if selected { ACCENT } else { Color32::TRANSPARENT })
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(6))
-                    .min_size(Vec2::new(ui.available_width(), 30.0));
+                    .min_size(Vec2::new(ui.available_width(), row_h));
                 let response = ui.add(button);
                 let response = if rail { response.on_hover_text(nav) } else { response };
                 if response.clicked() {
