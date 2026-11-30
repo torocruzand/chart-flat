@@ -114,6 +114,24 @@ impl eframe::App for EguiApp {
                     .fill(ui.visuals().panel_fill),
             )
             .show(ui, |ui| self.top_bar(ui));
+        // Copyright footer, bottom-right, under everything else.
+        egui::Panel::bottom("footer")
+            .resizable(false)
+            .exact_size(22.0)
+            .frame(
+                Frame::new()
+                    .inner_margin(Margin::symmetric(20, 3))
+                    .fill(ui.visuals().panel_fill),
+            )
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("\u{a9} 2026 @torocruzand \u{b7} torocruzand.com")
+                            .size(11.0)
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                });
+            });
         if size.y >= 640.0 {
             egui::Panel::bottom("bottom")
                 .resizable(false)
@@ -231,7 +249,9 @@ impl EguiApp {
         }
         if !rail {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.label(RichText::new("backend: egui").size(11.0).color(Color32::from_gray(150)));
+                let ink = Color32::from_gray(150);
+                ui.label(RichText::new("Window: eframe (winit)").size(11.0).color(ink));
+                ui.label(RichText::new("Renderer: egui (glow)").size(11.0).color(ink));
             });
         }
     }
@@ -321,6 +341,27 @@ impl EguiApp {
                 self.app.replay();
             }
         });
+        // The sandbox: live tweaks on top of the variant.
+        let tweaks = self.app.tweak_controls();
+        ui.horizontal_wrapped(|ui| {
+            for (tweak, label, on) in tweaks {
+                let ink = if on { ACCENT } else { ui.visuals().weak_text_color() };
+                let pill = egui::Button::new(RichText::new(label).size(12.5).color(ink))
+                    .fill(ui.visuals().panel_fill)
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if on {
+                            ACCENT
+                        } else {
+                            ui.visuals().widgets.noninteractive.bg_stroke.color
+                        },
+                    ))
+                    .corner_radius(CornerRadius::same(8));
+                if ui.add(pill).clicked() {
+                    self.app.tweak(tweak);
+                }
+            }
+        });
         ui.add_space(8.0);
 
         // The chart: the viewport in physical pixels, events in chart pixels.
@@ -351,7 +392,7 @@ impl EguiApp {
         let ctx = ui.ctx().clone();
         let example = self.app.current();
         let (about, features) = (example.about, example.features);
-        let code = self.app.code().to_owned();
+        let code = self.app.code();
         let code_icon = self.icon(&ctx, Icon::Code, 16.0, Color32::WHITE);
         let info_icon = self.icon(&ctx, Icon::Info, 16.0, ui.visuals().text_color());
         let check = self.icon(&ctx, Icon::Check, 14.0, Color32::from_rgb(0x00, 0x8a, 0x17));
@@ -407,16 +448,11 @@ fn highlight(code: &str) -> LayoutJob {
     let mut job = LayoutJob::default();
     let font = FontId::monospace(13.0);
     for token in crate::code::tokens(code) {
-        let color = match token.kind {
-            crate::code::Kind::Keyword => Color32::from_rgb(0xc6, 0x78, 0xdd),
-            crate::code::Kind::String => Color32::from_rgb(0xe5, 0xc0, 0x7b),
-            crate::code::Kind::Number => Color32::from_rgb(0xd1, 0x9a, 0x66),
-            crate::code::Kind::Method => Color32::from_rgb(0x61, 0xaf, 0xef),
-            crate::code::Kind::Type => Color32::from_rgb(0x56, 0xb6, 0xc2),
-            crate::code::Kind::Comment => Color32::from_gray(120),
-            crate::code::Kind::Plain => Color32::from_gray(220),
-        };
-        job.append(token.text, 0.0, TextFormat::simple(font.clone(), color));
+        job.append(
+            token.text,
+            0.0,
+            TextFormat::simple(font.clone(), rgb(token.kind.color())),
+        );
     }
     job
 }

@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-# chart-flat
+# Renderer-agnostic, zero-unsafe charts for Rust
 
 Renderer-agnostic charts for Rust, built on
 [svg-flat](https://github.com/torocruzand/svg-flat). chart-flat sanitizes
@@ -219,7 +219,9 @@ The two animation examples also write frame strips (progress 0, 0.25,
 [`examples/playground`](examples/playground/README.md) is a desktop app,
 *chart-flat — Chart Playground*. It has every chart type and feature
 with switchable variants, a search box, a light/dark switch, live hover
-and tooltips, clickable legends, a replay button, and a code snippet and
+and tooltips, clickable legends, a replay button, a *Live tweak* sandbox
+(bar label mode, tooltip mode, begin at zero, reverse, dashed grid and
+the data itself, re-rendered at once), and a code snippet and
 description for each example. It runs on three GUI backends:
 
 ```sh

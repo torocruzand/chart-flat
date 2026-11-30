@@ -20,10 +20,10 @@ use chart_flat::svg_flat::{
     TextRequest, Transform, VectorScene,
 };
 
-use crate::app::App;
+use crate::app::{App, Tweak};
 use crate::between;
 use crate::catalog::Section;
-use crate::code::{Kind, tokens};
+use crate::code::tokens;
 use crate::icons::{self, BRAND_ACCENT, BRAND_INK, Icon};
 
 /// Font family passed to the vector font (which ignores it).
@@ -45,6 +45,8 @@ pub enum Action {
     Replay,
     /// Focus the search box.
     Search,
+    /// Change a live tweak (the sandbox row).
+    Tweak(Tweak),
 }
 
 /// Chrome colors for one theme.
@@ -95,6 +97,9 @@ const PILL_H: f32 = 34.0;
 const PILL_GAP: f32 = 8.0;
 /// Width of the replay button and its gap.
 const REPLAY_W: f32 = 56.0;
+/// The copyright footer after its \u{a9} sign, which the vector font
+/// lacks and is drawn as [`Icon::Copyright`].
+const FOOTER: &str = "2026 @torocruzand \u{b7} torocruzand.com";
 
 /// Logical layout of the window (before scaling).
 struct Layout {
@@ -112,9 +117,10 @@ struct Layout {
     about: Option<Rect>,
 }
 
-/// The layout for a `w × h` logical window whose variant pills have the
-/// widths `pill_w` (logical pixels).
-fn layout(w: f32, h: f32, pill_w: &[f32]) -> Layout {
+/// The layout for a `w × h` logical window whose pills have the widths
+/// `pill_w` (logical pixels): the first `variants` are variant pills, the
+/// rest the sandbox's tweak pills, which start on a row of their own.
+fn layout(w: f32, h: f32, pill_w: &[f32], variants: usize) -> Layout {
     let (sidebar, rail) = if w >= 1100.0 {
         (240.0, false)
     } else if w >= 900.0 {
@@ -135,7 +141,7 @@ fn layout(w: f32, h: f32, pill_w: &[f32]) -> Layout {
     let mut placed = Vec::with_capacity(pill_w.len());
     for (k, &pw) in pill_w.iter().enumerate() {
         let pw = pw.min(inner);
-        if x > 0.0 && x + pw > inner {
+        if x > 0.0 && (x + pw > inner || k == variants) {
             row += 1;
             x = 0.0;
         }
@@ -241,19 +247,27 @@ impl Ui {
         }
     }
 
-    /// Widths of the current example's variant pills, in logical pixels.
-    fn pill_widths(&self, app: &App) -> Vec<f32> {
-        app.current()
-            .variants
+    /// Widths of the current example's variant pills, then of the tweak
+    /// pills, in logical pixels, and the number of variant pills.
+    fn pill_widths(&self, app: &App) -> (Vec<f32>, usize) {
+        let variants = &app.current().variants;
+        let mut widths: Vec<f32> = variants
             .iter()
             .map(|v| measure(&*self.font, v.name, 13.0, 500, 1.0) + 28.0)
-            .collect()
+            .collect();
+        widths.extend(
+            app.tweak_controls()
+                .iter()
+                .map(|(_, label, _)| measure(&*self.font, label, 12.5, 500, 1.0) + 24.0),
+        );
+        (widths, variants.len())
     }
 
     /// The chart viewport in physical pixels for `app` in a `w × h` window
     /// at `scale`.
     pub fn chart_rect(&self, app: &App, w: u32, h: u32, scale: f32) -> Rect {
-        let l = layout(w as f32 / scale, h as f32 / scale, &self.pill_widths(app));
+        let (widths, variants) = self.pill_widths(app);
+        let l = layout(w as f32 / scale, h as f32 / scale, &widths, variants);
         let c = l.chart;
         Rect::from_xywh(
             (c.x0 * scale).round(),
@@ -276,7 +290,8 @@ impl Ui {
     #[expect(clippy::too_many_lines, reason = "the whole window, top to bottom")]
     pub fn draw(&mut self, app: &App, w: u32, h: u32, scale: f32) -> &Pixmap {
         let (lw, lh) = (w as f32 / scale, h as f32 / scale);
-        let l = layout(lw, lh, &self.pill_widths(app));
+        let (widths, variants) = self.pill_widths(app);
+        let l = layout(lw, lh, &widths, variants);
         let p = palette(app.dark);
         self.hits.clear();
         self.scene.clear();
@@ -356,15 +371,17 @@ impl Ui {
             y += 14.0;
         }
         if !l.rail {
-            d.text(
-                "backend: CPU · svg-flat",
-                22.0,
-                lh - 18.0,
-                11.0,
-                400,
-                SIDEBAR_MUTED,
-                TextAnchor::Start,
-            );
+            for (k, line) in ["Renderer: CPU (svg-flat)", "Window: winit"].iter().enumerate() {
+                d.text(
+                    line,
+                    22.0,
+                    lh - 32.0 + k as f32 * 15.0,
+                    11.0,
+                    400,
+                    SIDEBAR_MUTED,
+                    TextAnchor::Start,
+                );
+            }
         }
 
         // Top bar: search and the theme switch.
@@ -468,7 +485,25 @@ impl Ui {
         // frame (copied by the backend into `chart_rect`).
         d.rect(l.card, 12.0, p.card);
         d.outline(l.card, 12.0, p.border);
+        let tweaks = app.tweak_controls();
         for &(k, r) in &l.pills {
+            if let Some((tweak, label, on)) = k.checked_sub(example.variants.len()).and_then(|t| tweaks.get(t)) {
+                d.rect(r, 8.0, p.card);
+                d.outline(r, 8.0, if *on { ACCENT } else { p.border });
+                d.clip(r);
+                d.text(
+                    label,
+                    r.x0 + 12.0,
+                    r.y0 + 21.5,
+                    12.5,
+                    500,
+                    if *on { ACCENT } else { p.muted },
+                    TextAnchor::Start,
+                );
+                d.unclip();
+                self.hits.push((d.px(r), Action::Tweak(*tweak)));
+                continue;
+            }
             let Some(v) = example.variants.get(k) else { continue };
             let on = k == app.variant;
             d.rect(r, 8.0, if on { ACCENT } else { p.pill });
@@ -529,7 +564,7 @@ impl Ui {
                 code.width() - 2.0,
                 code.height() - 48.0,
             ));
-            d.code(app.code(), code.x0 + 18.0, code.y0 + 72.0, 12.5);
+            d.code(&app.code(), code.x0 + 18.0, code.y0 + 72.0, 12.5);
             d.unclip();
         }
 
@@ -579,6 +614,14 @@ impl Ui {
                 y += 18.0;
             }
             d.unclip();
+        }
+
+        // Copyright footer: bottom-right, in the margin under the panels.
+        let right = l.content_x + l.content_w;
+        let fw = d.measure(FOOTER, 11.0, 400);
+        d.text(FOOTER, right, lh - 8.0, 11.0, 400, p.muted, TextAnchor::End);
+        if let Some(c) = Icon::Copyright.document() {
+            d.doc(&c, Rect::from_xywh(right - fw - 14.0, lh - 17.0, 10.0, 10.0), p.muted);
         }
 
         let opts = RasterOptions::default().limits(self.scene.limits());
@@ -705,16 +748,7 @@ impl Draw<'_> {
                 x += t.text.chars().count() as f32 * size * SPACE_EM;
                 continue;
             }
-            let color = match t.kind {
-                Kind::Keyword => Color::rgb(0xc6, 0x78, 0xdd),
-                Kind::String => Color::rgb(0xe5, 0xc0, 0x7b),
-                Kind::Number => Color::rgb(0xf2, 0x9a, 0x6b),
-                Kind::Method => Color::rgb(0x61, 0xaf, 0xef),
-                Kind::Type => Color::rgb(0x56, 0xb6, 0xc2),
-                Kind::Comment => Color::rgb(0x7f, 0x84, 0x8e),
-                Kind::Plain => Color::rgb(0xdc, 0xdf, 0xe4),
-            };
-            x = self.text(t.text, x, y, size, 400, color, TextAnchor::Start);
+            x = self.text(t.text, x, y, size, 400, t.kind.color(), TextAnchor::Start);
         }
     }
 

@@ -1,5 +1,7 @@
 //! A tiny Rust tokenizer for the code panels' syntax colors.
 
+use chart_flat::svg_flat::Color;
+
 /// What a token is, for coloring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -17,6 +19,22 @@ pub enum Kind {
     Comment,
     /// Anything else, including whitespace and newlines.
     Plain,
+}
+
+impl Kind {
+    /// The token color shared by every backend's code panel (on the dark
+    /// panel background).
+    pub const fn color(self) -> Color {
+        match self {
+            Kind::Keyword => Color::rgb(0xc6, 0x78, 0xdd),
+            Kind::String => Color::rgb(0xe5, 0xc0, 0x7b),
+            Kind::Number => Color::rgb(0xf2, 0x9a, 0x6b),
+            Kind::Method => Color::rgb(0x61, 0xaf, 0xef),
+            Kind::Type => Color::rgb(0x56, 0xb6, 0xc2),
+            Kind::Comment => Color::rgb(0x7f, 0x84, 0x8e),
+            Kind::Plain => Color::rgb(0xdc, 0xdf, 0xe4),
+        }
+    }
 }
 
 /// One token of a snippet.

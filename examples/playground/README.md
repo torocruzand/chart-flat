@@ -35,8 +35,14 @@ cargo run --release --features backend-egui,backend-slint -- --backend slint
 | `backend-egui` | `eframe` / `egui` 0.37 | egui widgets; the chart frame is uploaded as a texture each time it changes |
 | `backend-slint` | `slint` 1.19 | a `slint!` window; the chart frame is shown as an `Image` |
 
-All three share `src/app.rs` (the state machine) and `src/catalog.rs` (the
-examples), so they behave the same way.
+All three share `src/app.rs` (the state machine, sandbox included),
+`src/catalog.rs` (the examples) and `src/code.rs` (the code panel's
+tokenizer and syntax colors, used by all three), so they behave and look
+the same way. The sidebar names the renderer and the window layer
+(`Renderer: CPU (svg-flat) · Window: winit`, `Renderer: egui (glow) ·
+Window: eframe (winit)`, `Renderer: Slint (femtovg) · Window: winit`),
+and a footer with the copyright sits in the bottom-right corner, under
+the about panel.
 
 ## Branding, icons and layout
 
@@ -52,7 +58,8 @@ The layout is responsive down to 640 × 420 (the minimum window size):
 * under 900 px of width the sidebar becomes an icon rail;
 * under 760 px of height the code and about panels shrink;
 * under 640 px of height they give way to the chart;
-* variant pills wrap onto more rows (CPU and egui);
+* variant pills wrap onto more rows (CPU and egui), sandbox pills on all
+  three backends;
 * the chart viewport follows every resize.
 
 ## What to try
@@ -77,6 +84,13 @@ The layout is responsive down to 640 × 420 (the minimum window size):
   a series or slice, animated with `Chart::transition_from`.
 * **Replay:** reruns the variant's entry animation (rise, left-to-right
   reveal, dataset morph or spring).
+* **Live tweak (sandbox):** the outlined *Live tweak* pill opens a row of
+  controls applied on top of the variant: bar label mode (`PeakOnly`,
+  `All`, `None`), tooltip mode (`Index`, `Nearest`), begin at zero,
+  reverse y, dashed grid, the data scaled (×1.5, ×2, ×0.5) or shuffled
+  (±35%), and reset. Every click rebuilds the chart (`Chart::map_series`,
+  `Series::with_values`, the axis settings getters) and animates to it
+  with `Chart::transition_from`; the code panel lists the calls.
 * **Resize and HiDPI:** the chart is rebuilt at the viewport's physical
   size, with every theme size multiplied by the scale factor.
 
@@ -93,7 +107,8 @@ Here `<example>` and `<variant>` are indices in sidebar and pill order,
 and `x y` is an optional pointer position in logical pixels. The egui and
 Slint backends save a screenshot about 1.5 s after start, then quit, when
 `PLAYGROUND_SCREENSHOT=<png>` is set. `PLAYGROUND_SIZE=<w>x<h>` sets the
-window size (logical pixels) for every backend and for `--snapshot`.
+window size (logical pixels) for every backend and for `--snapshot`, and
+`PLAYGROUND_SANDBOX=1` opens with the sandbox on.
 
 Text in all three charts uses the deterministic monoline font from
 chart-flat's test suite (`tests/support/vector_font.rs`). A real

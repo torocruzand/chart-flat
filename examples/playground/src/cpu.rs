@@ -219,6 +219,7 @@ impl Host {
             Some(Action::Variant(k)) => self.app.select_variant(k),
             Some(Action::Theme) => self.app.toggle_theme(),
             Some(Action::Replay) => self.app.replay(),
+            Some(Action::Tweak(t)) => self.app.tweak(t),
             Some(Action::Search) | None => {}
         }
         self.chrome_dirty = true;

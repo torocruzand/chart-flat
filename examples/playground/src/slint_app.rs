@@ -13,6 +13,7 @@ use chart_flat::svg_flat::{Color, SvgDocument};
 
 use crate::app::App;
 use crate::catalog::Section;
+use crate::code::tokens;
 use crate::icons::{self, BRAND_ACCENT, BRAND_LIGHT, Icon};
 
 /// `doc` rendered by svg-flat into a Slint image of `w × h` points at
@@ -42,6 +43,25 @@ slint::slint! {
         selected: bool,
         icon: image,
         icon-on: image,
+    }
+
+    export struct TweakItem {
+        label: string,
+        index: int,
+        on: bool,
+    }
+
+    export struct TweakRow {
+        items: [TweakItem],
+    }
+
+    export struct CodeSpan {
+        text: string,
+        color: color,
+    }
+
+    export struct CodeLine {
+        spans: [CodeSpan],
     }
 
     export struct Icons {
@@ -103,6 +123,28 @@ slint::slint! {
         touch := TouchArea { clicked => { root.activate(); } }
     }
 
+    component TweakPill inherits Rectangle {
+        in property <TweakItem> item;
+        in property <color> idle;
+        in property <color> line;
+        callback activate(int);
+        height: 28px;
+        min-width: text.preferred-width + 24px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: item.on ? #e2512a : line;
+        background: touch.has-hover ? idle.darker(0.04) : idle;
+        text := Text {
+            text: item.label;
+            color: item.on ? #e2512a : #8a8f99;
+            font-size: 12.5px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        touch := TouchArea { clicked => { root.activate(item.index); } }
+    }
+
     export component PlaygroundWindow inherits Window {
         title: "chart-flat — Chart Playground (Slint)";
         min-width: 640px;
@@ -123,7 +165,8 @@ slint::slint! {
         in property <[string]> crumbs;
         in property <string> heading;
         in property <string> subtitle;
-        in property <string> code;
+        in property <[CodeLine]> code-lines;
+        in property <[TweakRow]> tweak-rows;
         in property <string> about;
         in property <[string]> checklist;
         in property <image> chart-image;
@@ -134,6 +177,7 @@ slint::slint! {
         callback search-edited(string);
         callback toggle-theme();
         callback replay();
+        callback tweak(int);
         callback pointer(length, length);
         callback pointer-left();
         callback chart-clicked(length, length);
@@ -167,7 +211,8 @@ slint::slint! {
                     if !rail: Text { text: "FEATURES"; color: #8d939e; font-size: 11px; font-weight: 600; }
                     for item in features: NavButton { item: item; rail: rail; activate(i) => { root.select-example(i); } }
                     Rectangle { height: 12px; }
-                    if !rail: Text { text: "backend: Slint"; color: #8d939e; font-size: 11px; }
+                    if !rail: Text { text: "Renderer: Slint (femtovg)"; color: #8d939e; font-size: 11px; }
+                    if !rail: Text { text: "Window: winit"; color: #8d939e; font-size: 11px; }
                 }
             }
             VerticalLayout {
@@ -230,6 +275,7 @@ slint::slint! {
                 VerticalLayout {
                     padding: 28px;
                     padding-top: 14px;
+                    padding-bottom: 4px;
                     spacing: 12px;
                     HorizontalLayout {
                         spacing: 6px;
@@ -275,6 +321,17 @@ slint::slint! {
                                     TouchArea { clicked => { root.replay(); } }
                                 }
                             }
+                            // The sandbox, wrapped into rows from Rust.
+                            for row in tweak-rows: HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                for t in row.items: TweakPill {
+                                    item: t;
+                                    idle: card;
+                                    line: line;
+                                    activate(i) => { root.tweak(i); }
+                                }
+                            }
                             chart-area := Rectangle {
                                 min-height: 160px;
                                 vertical-stretch: 1;
@@ -315,11 +372,23 @@ slint::slint! {
                                     Image { width: 18px; height: 18px; source: icons.code; }
                                     Text { text: "Code Example"; color: white; font-size: 15px; font-weight: 600; }
                                 }
-                                Text {
-                                    text: code;
-                                    color: #dcdfe4;
-                                    font-family: "monospace";
-                                    font-size: 12.5px;
+                                // Syntax colors from the shared tokenizer.
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                    clip: true;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        for line in code-lines: HorizontalLayout {
+                                            alignment: start;
+                                            height: 17px;
+                                            for span in line.spans: Text {
+                                                text: span.text;
+                                                color: span.color;
+                                                font-family: "monospace";
+                                                font-size: 12.5px;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -350,6 +419,12 @@ slint::slint! {
                             }
                         }
                     }
+                    Text {
+                        text: "\u{a9} 2026 @torocruzand \u{b7} torocruzand.com";
+                        color: muted;
+                        font-size: 11px;
+                        horizontal-alignment: right;
+                    }
                 }
             }
         }
@@ -377,6 +452,22 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     };
     ui.on_toggle_theme(on(App::toggle_theme));
     ui.on_replay(on(App::replay));
+    {
+        let (weak, app) = (weak.clone(), app.clone());
+        ui.on_tweak(move |i| {
+            let control = app
+                .borrow()
+                .tweak_controls()
+                .get(usize::try_from(i).unwrap_or(usize::MAX))
+                .map(|c| c.0);
+            if let Some(control) = control {
+                app.borrow_mut().tweak(control);
+            }
+            if let Some(ui) = weak.upgrade() {
+                sync(&ui, &app.borrow());
+            }
+        });
+    }
     {
         let (weak, app) = (weak.clone(), app.clone());
         ui.on_select_example(move |i| {
@@ -432,6 +523,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // animation is over, then quit (for docs and checks).
     let screenshot = std::env::var_os("PLAYGROUND_SCREENSHOT");
     let mut ticks = 0u32;
+    let mut width = 0.0f32;
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         let Some(ui) = weak.upgrade() else { return };
         ticks += 1;
@@ -439,6 +531,15 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         ui.set_rail(size.width < 900.0);
         ui.set_compact(size.height < 640.0);
         ui.set_short(size.height < 760.0);
+        if size.width != width {
+            // Re-wrap the sandbox pills for the new width.
+            width = size.width;
+            ui.set_tweak_rows(tweak_rows(&app.borrow(), width));
+        }
+        if screenshot.is_some() && ticks == 80 {
+            // Make sure the snapshot shows the latest frame.
+            ui.window().request_redraw();
+        }
         if let (Some(path), 90) = (&screenshot, ticks)
             && let Ok(shot) = ui.window().take_snapshot()
         {
@@ -523,8 +624,66 @@ fn sync(ui: &PlaygroundWindow, app: &App) {
     ui.set_crumbs(ModelRc::new(VecModel::from(crumbs)));
     ui.set_heading(e.title.into());
     ui.set_subtitle(e.subtitle.into());
-    ui.set_code(app.code().into());
+    ui.set_code_lines(code_lines(&app.code()));
+    ui.set_tweak_rows(tweak_rows(app, ui.window().size().to_logical(scale).width));
     ui.set_about(e.about.into());
     let checks: Vec<SharedString> = e.features.iter().map(|f| (*f).into()).collect();
     ui.set_checklist(ModelRc::new(VecModel::from(checks)));
+}
+
+/// `code` as lines of colored spans (the shared tokenizer's colors).
+fn code_lines(code: &str) -> ModelRc<CodeLine> {
+    let mut lines = vec![Vec::new()];
+    for t in tokens(code) {
+        for (k, part) in t.text.split('\n').enumerate() {
+            if k > 0 {
+                lines.push(Vec::new());
+            }
+            if let (false, Some(line)) = (part.is_empty(), lines.last_mut()) {
+                let c = t.kind.color();
+                line.push(CodeSpan {
+                    text: part.into(),
+                    color: slint::Color::from_rgb_u8(c.r, c.g, c.b),
+                });
+            }
+        }
+    }
+    let lines: Vec<CodeLine> = lines
+        .into_iter()
+        .map(|spans| CodeLine {
+            spans: ModelRc::new(VecModel::from(spans)),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(lines))
+}
+
+/// The sandbox pills wrapped into rows for a `width`-point window (Slint
+/// layouts do not wrap), with widths estimated from the label lengths.
+fn tweak_rows(app: &App, width: f32) -> ModelRc<TweakRow> {
+    let sidebar = if width < 900.0 { 64.0 } else { 240.0 };
+    let inner = (width - sidebar - 2.0 * 28.0 - 2.0 * 14.0).max(120.0);
+    let mut rows: Vec<Vec<TweakItem>> = vec![Vec::new()];
+    let mut x = 0.0f32;
+    for (k, (_, label, on)) in app.tweak_controls().into_iter().enumerate() {
+        let w = label.chars().count() as f32 * 6.4 + 24.0;
+        if x > 0.0 && x + w > inner && rows.last().is_some_and(|row| !row.is_empty()) {
+            rows.push(Vec::new());
+            x = 0.0;
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push(TweakItem {
+                label: label.into(),
+                index: i32::try_from(k).unwrap_or(0),
+                on,
+            });
+        }
+        x += w + 8.0;
+    }
+    let rows: Vec<TweakRow> = rows
+        .into_iter()
+        .map(|items| TweakRow {
+            items: ModelRc::new(VecModel::from(items)),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
 }

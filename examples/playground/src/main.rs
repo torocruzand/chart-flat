@@ -15,7 +15,6 @@ compile_error!("enable at least one of the features backend-cpu, backend-egui, b
 
 mod app;
 mod catalog;
-#[cfg(any(feature = "backend-cpu", feature = "backend-egui"))]
 mod code;
 mod icons;
 #[path = "../../../tests/support/vector_font.rs"]

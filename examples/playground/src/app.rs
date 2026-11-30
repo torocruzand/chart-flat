@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chart_flat::svg_flat::{Pixmap, RasterOptions, Rasterizer, VectorScene};
-use chart_flat::{AnimationState, Chart, ChartState, Easing, HitTarget, SharedOutliner, Theme};
+use chart_flat::{
+    AnimationState, BarLabelMode, Chart, ChartState, Easing, HitTarget, SharedOutliner, Theme, TooltipMode,
+};
 
 use crate::catalog::{Entry, Example, Section, catalog};
 use crate::vector_font::VectorFont;
@@ -22,6 +24,151 @@ const ENTRY: f32 = 0.7;
 const TOGGLE: f32 = 0.45;
 /// Duration of a hover change.
 const HOVER: f32 = 0.15;
+
+/// Duration of a live tweak's transition.
+const TWEAK: f32 = 0.4;
+
+/// Data multipliers the sandbox cycles through.
+const SCALES: [f64; 4] = [1.0, 1.5, 2.0, 0.5];
+
+/// Live tweaks applied on top of the selected variant (the sandbox).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Tweaks {
+    /// Whether the sandbox controls are shown and applied.
+    pub on: bool,
+    /// Bar label mode (`None` keeps the variant's).
+    pub bar_labels: Option<BarLabelMode>,
+    /// Tooltip mode (`None` keeps the variant's).
+    pub tooltip: Option<TooltipMode>,
+    /// Force zero into the y domain.
+    pub begin_at_zero: bool,
+    /// Reverse the y axis.
+    pub reverse: bool,
+    /// Dash the y gridlines.
+    pub grid_dash: bool,
+    /// Index into [`SCALES`].
+    pub scale: usize,
+    /// Shuffle seed (0 keeps the data).
+    pub seed: u64,
+}
+
+/// A sandbox control, shown by every backend as a pill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tweak {
+    /// Show or hide the sandbox.
+    Toggle,
+    /// Cycle the bar label mode.
+    BarLabels,
+    /// Cycle the tooltip mode.
+    Tooltip,
+    /// Toggle begin at zero.
+    Zero,
+    /// Toggle the reversed y axis.
+    Reverse,
+    /// Toggle dashed gridlines.
+    Dash,
+    /// Cycle the data multiplier.
+    Scale,
+    /// Shuffle the data.
+    Shuffle,
+    /// Back to the variant as written.
+    Reset,
+}
+
+impl Tweaks {
+    /// `true` when any tweak changes the chart.
+    fn active(&self) -> bool {
+        self.on
+            && (self.bar_labels.is_some()
+                || self.tooltip.is_some()
+                || self.begin_at_zero
+                || self.reverse
+                || self.grid_dash
+                || self.scale != 0
+                || self.seed != 0)
+    }
+
+    /// `chart` with the tweaks applied.
+    fn apply(&self, chart: Chart) -> Chart {
+        if !self.on {
+            return chart;
+        }
+        let mut chart = chart;
+        if let Some(m) = self.bar_labels {
+            chart = chart.bar_label_mode(m);
+        }
+        if let Some(m) = self.tooltip {
+            chart = chart.tooltip_mode(m);
+        }
+        if self.begin_at_zero || self.reverse || self.grid_dash {
+            let mut axis = chart.y_axis_settings().clone();
+            if self.begin_at_zero {
+                axis = axis.begin_at_zero(true);
+            }
+            if self.reverse {
+                axis = axis.reverse(true);
+            }
+            if self.grid_dash {
+                axis = axis.grid_dash(&[4.0, 4.0]);
+            }
+            chart = chart.y_axis(axis);
+        }
+        let factor = SCALES.get(self.scale).copied().unwrap_or(1.0);
+        if factor != 1.0 || self.seed != 0 {
+            let seed = self.seed;
+            chart = chart.map_series(|i, s| {
+                let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(i as u64 + 1) | 1;
+                let ys: Vec<f64> = s
+                    .ys()
+                    .iter()
+                    .map(|v| {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        // ±35% per value when shuffled.
+                        let jitter = if seed == 0 {
+                            1.0
+                        } else {
+                            0.65 + (x % 1000) as f64 / 1000.0 * 0.7
+                        };
+                        v * factor * jitter
+                    })
+                    .collect();
+                s.with_values(ys)
+            });
+        }
+        chart
+    }
+
+    /// The tweaks as builder calls, for the live code panel.
+    fn code(&self) -> String {
+        let mut out = String::from("\n\n// Live tweaks\nlet chart = chart");
+        if let Some(m) = self.bar_labels {
+            out += &format!("\n    .bar_label_mode(BarLabelMode::{m:?})");
+        }
+        if let Some(m) = self.tooltip {
+            out += &format!("\n    .tooltip_mode(TooltipMode::{m:?})");
+        }
+        let mut axis = Vec::new();
+        if self.begin_at_zero {
+            axis.push(".begin_at_zero(true)");
+        }
+        if self.reverse {
+            axis.push(".reverse(true)");
+        }
+        if self.grid_dash {
+            axis.push(".grid_dash(&[4.0, 4.0])");
+        }
+        if !axis.is_empty() {
+            out += &format!("\n    .y_axis(y_axis{})", axis.concat());
+        }
+        let factor = SCALES.get(self.scale).copied().unwrap_or(1.0);
+        if factor != 1.0 || self.seed != 0 {
+            out += &format!("\n    .map_series(|_, s| s.with_values(scaled(s.ys(), {factor})))");
+        }
+        out + ";"
+    }
+}
 
 /// The playground state.
 pub struct App {
@@ -42,6 +189,8 @@ pub struct App {
     hidden: Vec<usize>,
     hidden_slices: Vec<usize>,
     pointer: Option<(f32, f32)>,
+    /// The sandbox's live tweaks.
+    pub tweaks: Tweaks,
     chart: Option<Chart>,
     anim: Option<AnimationState>,
     scene: VectorScene,
@@ -71,6 +220,12 @@ impl App {
             hidden: Vec::new(),
             hidden_slices: Vec::new(),
             pointer: None,
+            // `PLAYGROUND_SANDBOX=1` opens with the sandbox on (for
+            // screenshots).
+            tweaks: Tweaks {
+                on: std::env::var_os("PLAYGROUND_SANDBOX").is_some_and(|v| v == "1"),
+                ..Tweaks::default()
+            },
             chart: None,
             anim: None,
             scene: VectorScene::default(),
@@ -112,9 +267,90 @@ impl App {
         [section, e.nav, e.variants.get(self.variant).map_or("", |v| v.name)]
     }
 
-    /// The code snippet of the selected variant.
-    pub fn code(&self) -> &str {
-        self.current().variants.get(self.variant).map_or("", |v| v.code)
+    /// The code snippet of the selected variant, with the live tweaks.
+    pub fn code(&self) -> String {
+        let base = self.current().variants.get(self.variant).map_or("", |v| v.code);
+        if self.tweaks.active() {
+            format!("{base}{}", self.tweaks.code())
+        } else {
+            base.to_owned()
+        }
+    }
+
+    /// The sandbox controls: each with its label and whether it is on.
+    /// Only the toggle while the sandbox is closed.
+    pub fn tweak_controls(&self) -> Vec<(Tweak, String, bool)> {
+        let t = &self.tweaks;
+        let mut out = vec![(Tweak::Toggle, "Live tweak".to_owned(), t.on)];
+        if !t.on {
+            return out;
+        }
+        let bar = match t.bar_labels {
+            None => "variant",
+            Some(BarLabelMode::PeakOnly) => "peak",
+            Some(BarLabelMode::All) => "all",
+            Some(_) => "none",
+        };
+        let tip = match t.tooltip {
+            None => "variant",
+            Some(TooltipMode::Index) => "index",
+            Some(TooltipMode::Nearest) => "nearest",
+            Some(_) => "auto",
+        };
+        let factor = SCALES.get(t.scale).copied().unwrap_or(1.0);
+        out.extend([
+            (Tweak::BarLabels, format!("Bar labels: {bar}"), t.bar_labels.is_some()),
+            (Tweak::Tooltip, format!("Tooltip: {tip}"), t.tooltip.is_some()),
+            (Tweak::Zero, "Begin at zero".to_owned(), t.begin_at_zero),
+            (Tweak::Reverse, "Reverse y".to_owned(), t.reverse),
+            (Tweak::Dash, "Dashed grid".to_owned(), t.grid_dash),
+            (Tweak::Scale, format!("Data x{factor}"), t.scale != 0),
+            (Tweak::Shuffle, "Shuffle data".to_owned(), t.seed != 0),
+            (Tweak::Reset, "Reset".to_owned(), false),
+        ]);
+        out
+    }
+
+    /// Applies a sandbox control; the chart morphs to the result.
+    pub fn tweak(&mut self, control: Tweak) {
+        let t = &mut self.tweaks;
+        match control {
+            Tweak::Toggle => t.on = !t.on,
+            Tweak::BarLabels => {
+                t.bar_labels = match t.bar_labels {
+                    None => Some(BarLabelMode::All),
+                    Some(BarLabelMode::All) => Some(BarLabelMode::None),
+                    Some(BarLabelMode::None) => Some(BarLabelMode::PeakOnly),
+                    Some(_) => None,
+                }
+            }
+            Tweak::Tooltip => {
+                t.tooltip = match t.tooltip {
+                    None => Some(TooltipMode::Index),
+                    Some(TooltipMode::Index) => Some(TooltipMode::Nearest),
+                    Some(_) => None,
+                }
+            }
+            Tweak::Zero => t.begin_at_zero = !t.begin_at_zero,
+            Tweak::Reverse => t.reverse = !t.reverse,
+            Tweak::Dash => t.grid_dash = !t.grid_dash,
+            Tweak::Scale => t.scale = (t.scale + 1) % SCALES.len(),
+            Tweak::Shuffle => t.seed = t.seed.wrapping_add(1),
+            Tweak::Reset => {
+                *t = Tweaks {
+                    on: true,
+                    ..Tweaks::default()
+                }
+            }
+        }
+        let old = self.chart.take();
+        let new = self.build();
+        if let (Some(old), Ok(to)) = (old.as_ref(), new.state()) {
+            let start = new.transition_from(old).unwrap_or_else(|_| to.clone());
+            self.anim = Some(AnimationState::new(start, to, TWEAK, Easing::CubicInOut));
+        }
+        self.chart = Some(new);
+        self.dirty = true;
     }
 
     /// Selects example `i` (its first variant) and plays its entry.
@@ -318,7 +554,7 @@ impl App {
     /// The selected variant's chart at the viewport size, theme and font,
     /// with the hidden series and the pointer.
     fn build(&self) -> Chart {
-        self.decorate(self.base())
+        self.decorate(self.tweaks.apply(self.base()))
             .hidden_series(&self.hidden)
             .hidden_slices(&self.hidden_slices)
             .pointer_at(self.pointer)
@@ -383,4 +619,42 @@ pub fn scaled(mut t: Theme, s: f32) -> Theme {
         *v *= s;
     }
     t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tweaks_rebuild_the_chart_and_its_code() {
+        let mut app = App::new();
+        app.select(1);
+        let setting = |app: &App| app.chart.as_ref().map(Chart::bar_label_mode_setting);
+        assert_eq!(setting(&app), Some(BarLabelMode::PeakOnly));
+        assert_eq!(app.tweak_controls().len(), 1, "only the toggle while off");
+        app.tweak(Tweak::Toggle);
+        assert!(app.tweak_controls().len() > 1);
+        app.tweak(Tweak::BarLabels);
+        assert_eq!(setting(&app), Some(BarLabelMode::All));
+        app.tweak(Tweak::Tooltip);
+        assert_eq!(
+            app.chart.as_ref().map(Chart::tooltip_mode_setting),
+            Some(TooltipMode::Index)
+        );
+        app.tweak(Tweak::Scale);
+        app.tweak(Tweak::Shuffle);
+        let code = app.code();
+        assert!(
+            code.contains("BarLabelMode::All") && code.contains("map_series"),
+            "{code}"
+        );
+        // Hiding the sandbox keeps the values but stops applying them.
+        app.tweak(Tweak::Toggle);
+        assert_eq!(setting(&app), Some(BarLabelMode::PeakOnly));
+        assert!(!app.code().contains("Live tweaks"));
+        app.tweak(Tweak::Toggle);
+        app.tweak(Tweak::Reset);
+        assert_eq!(setting(&app), Some(BarLabelMode::PeakOnly));
+        assert!(app.tweaks.on);
+    }
 }

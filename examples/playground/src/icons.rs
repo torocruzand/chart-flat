@@ -61,6 +61,9 @@ pub enum Icon {
     Clock,
     DualAxis,
     Style,
+    /// The \u{a9} sign, which the CPU chrome's vector font lacks.
+    #[cfg(feature = "backend-cpu")]
+    Copyright,
 }
 
 /// Parsed icons, shared by every frame.
@@ -109,6 +112,8 @@ impl Icon {
             ),
             Icon::Clock => icon!(r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>"#),
             Icon::DualAxis => icon!(r#"<path d="M3 3v18M21 3v18M3 21h18"/><path d="M6 16l4-5 3 3 5-6"/>"#),
+            #[cfg(feature = "backend-cpu")]
+            Icon::Copyright => icon!(r#"<circle cx="12" cy="12" r="9.5"/><path d="M15 9.2a4 4 0 1 0 0 5.6"/>"#),
             Icon::Style => icon!(
                 r#"<path d="M4 20h16"/><path d="M4 15h2M8 15h2M12 15h2M16 15h2M20 15h0"/><path d="M4 10h16" stroke-dasharray="1 3"/><path d="M4 4v16"/>"#
             ),
