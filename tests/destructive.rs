@@ -875,3 +875,38 @@ fn hostile_axis_options() {
         }
     }
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
+fn hostile_radial_charts() {
+    for &v in &HOSTILE {
+        let vals = vec![v, 1.0, -v, 0.0, f64::MAX, f64::MIN];
+        for s in [
+            Series::radar("r", vals.clone()),
+            Series::polar_area("p", vals.clone()),
+            Series::radar("r", vals.clone()).rotation_deg(v),
+            Series::polar_area("p", vals).rotation_deg(f64::NAN),
+        ] {
+            for (w, h) in [(1, 1), (40, 30), (240, 160)] {
+                let c = Chart::new(w, h)
+                    .categories(vec!["x".repeat(5000); 6])
+                    .y_axis(Axis::new().min(v).max(-v).grace(v))
+                    .series(s.clone())
+                    .series(Series::radar("r2", vec![v; 3]));
+                attack(&c);
+                attack(&c.clone().hidden_series(&[0, 1]));
+                attack(&c.hidden_slices(&[0, 1, 2, 3, 4, 5]));
+            }
+        }
+    }
+    // Many categories: spokes capped by max_categories.
+    let many: Vec<f64> = (0..100_000).map(f64::from).collect();
+    let c = Chart::new(300, 300)
+        .limits(ChartLimits::default().max_categories(500))
+        .series(Series::radar("r", many.clone()));
+    let l = c.layout().unwrap();
+    assert!(l.radial.as_ref().unwrap().spokes.len() <= 500);
+    assert_sane(&c.to_scene().unwrap());
+    let c = Chart::new(300, 300).series(Series::polar_area("p", many));
+    assert!(c.layout().unwrap().radial.clone().unwrap().slices.len() <= ChartLimits::default().max_categories);
+}

@@ -188,7 +188,8 @@ impl SwatchShape {
         match mark {
             Mark::Line | Mark::Area => SwatchShape::Line,
             Mark::Scatter | Mark::Bubble => SwatchShape::Dot,
-            Mark::Bar | Mark::Pie => SwatchShape::Square,
+            Mark::Bar | Mark::Pie | Mark::PolarArea => SwatchShape::Square,
+            Mark::Radar => SwatchShape::Line,
         }
     }
 }
@@ -418,6 +419,9 @@ pub struct ChartLayout {
     /// The pie or donut, for a chart with a pie series (axes, grid and the
     /// other series are then empty).
     pub pie: Option<PieGeometry>,
+    /// The radial grid and polar area slices, for a radar or polar area
+    /// chart (cartesian axes and grid are then empty).
+    pub radial: Option<crate::radial::RadialGeometry>,
     /// `true` for a [`Chart::sparkline`] layout.
     pub sparkline: bool,
     /// What sanitization removed from each series.
@@ -613,6 +617,13 @@ pub(crate) fn compute(
     if let Some(pie) = chart.series.iter().position(|s| s.mark() == Mark::Pie) {
         let frame = base.and_then(|b| b.pie_frame);
         return crate::polar::layout_pie(chart, pie, clean, reports, state, frame, theme, &mut text);
+    }
+    if chart
+        .series
+        .iter()
+        .any(|s| matches!(s.mark(), Mark::Radar | Mark::PolarArea))
+    {
+        return crate::radial::layout_radial(chart, clean, reports, state, theme, &mut text);
     }
     let spark = chart.sparkline;
     let colors = series_colors(chart, &theme);
@@ -1325,6 +1336,7 @@ pub(crate) fn compute(
         highlights,
         bubble_order,
         pie: None,
+        radial: None,
         sparkline: spark,
         reports,
         theme,
@@ -1947,6 +1959,31 @@ fn axis_ticks(
             (t.value, s, tw)
         })
         .collect()
+}
+
+/// The ticks of a radial scale over `domain` (see [`axis_ticks`]).
+#[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
+pub(crate) fn radial_ticks(
+    axis: &Axis,
+    domain: (f64, f64),
+    nice_step: Option<f64>,
+    hint: usize,
+    max_ticks: usize,
+    max_chars: usize,
+    size: f32,
+    text: &mut TextEngine<'_>,
+) -> Vec<(f64, String, f32)> {
+    axis_ticks(
+        axis,
+        ScaleKind::Linear,
+        domain,
+        nice_step,
+        hint,
+        max_ticks,
+        max_chars,
+        size,
+        text,
+    )
 }
 
 /// Rewrites linear and log tick labels in `format` (plain labels are kept

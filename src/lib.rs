@@ -71,6 +71,7 @@ pub mod hover;
 pub mod layout;
 mod num;
 pub mod polar;
+pub mod radial;
 pub mod scale;
 pub mod scene;
 pub mod theme;
@@ -952,7 +953,7 @@ impl Chart {
         let layout = self.layout()?;
         let mut state = ChartState::default();
         for (i, (s, c)) in self.series.iter().zip(clean.iter()).enumerate() {
-            let pie = s.mark() == Mark::Pie;
+            let pie = matches!(s.mark(), Mark::Pie | Mark::PolarArea);
             state.values.push(
                 c.points
                     .iter()
@@ -1009,7 +1010,9 @@ impl Chart {
         for ((s, values), scales) in self.series.iter().zip(&mut state.values).zip(&mut state.marker_scale) {
             match s.mark() {
                 Mark::Scatter | Mark::Bubble => scales.iter_mut().for_each(|m| *m = 0.0),
-                Mark::Pie => values.iter_mut().for_each(|v| *v = 0.0),
+                Mark::Pie | Mark::PolarArea => values.iter_mut().for_each(|v| *v = 0.0),
+                // A radar grows out of the center (the scale's minimum).
+                Mark::Radar => values.iter_mut().for_each(|v| *v = lo),
                 _ => values.iter_mut().for_each(|v| *v = base),
             }
         }
@@ -1239,7 +1242,9 @@ fn series_view<'a>(
         .iter()
         .zip(clean)
         .map(|(s, c)| {
-            let points = if s.mark() == Mark::Pie && c.points.iter().any(|p| chart.is_slice_hidden(p.index)) {
+            let points = if matches!(s.mark(), Mark::Pie | Mark::PolarArea)
+                && c.points.iter().any(|p| chart.is_slice_hidden(p.index))
+            {
                 std::borrow::Cow::Owned(
                     c.points
                         .iter()

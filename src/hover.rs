@@ -173,6 +173,7 @@ pub(crate) fn emphasis(layout: &ChartLayout, hover: &[Hover]) -> (Vec<Emphasis>,
     if layout.pie.is_some() {
         return (out, None);
     }
+    let polar = layout.radial.as_ref().and_then(|r| r.polar_series);
     let style = layout.theme.hover;
     let (mut wx, mut wsum, mut strongest) = (0.0f32, 0.0f32, 0.0f32);
     for h in hover.iter().take(MAX_HOVER_MARKS) {
@@ -184,6 +185,10 @@ pub(crate) fn emphasis(layout: &ChartLayout, hover: &[Hover]) -> (Vec<Emphasis>,
             continue;
         };
         let Some(g) = layout.series.get(h.series) else { continue };
+        // Polar area slices grow outward instead (drawn by the scene).
+        if Some(h.series) == polar {
+            continue;
+        }
         let a = a * g.opacity;
         let color = g.color;
         match (g.mark, item.shape) {

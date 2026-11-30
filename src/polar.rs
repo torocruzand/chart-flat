@@ -559,6 +559,7 @@ fn pie_pass(
         highlights: Vec::new(),
         bubble_order: Vec::new(),
         pie: Some(pie_geometry),
+        radial: None,
         sparkline: false,
         reports,
         theme,

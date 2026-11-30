@@ -11,7 +11,7 @@ mod vector_font;
 use std::sync::Arc;
 
 use chart_flat::layout::{Anchor, HIDDEN_LEGEND_OPACITY};
-use chart_flat::svg_flat::{Color, FillRule, Paint, Rect, SceneCommand, Transform, VectorScene};
+use chart_flat::svg_flat::{Color, FillRule, Paint, Point, Rect, SceneCommand, Transform, VectorScene};
 use chart_flat::{
     AnimationState, Axis, Chart, ChartState, Easing, HitTarget, LegendMode, ScaleKind, Series, Theme, TooltipMode,
 };
@@ -1615,4 +1615,113 @@ fn time_and_timeseries_axes() {
     // The tooltip shows the point's time, hits keep the data x.
     let hit = chart.hit_test(p[2].x, p[2].y).unwrap();
     assert_eq!(hit.x, 3.0 * 86_400.0);
+}
+
+// ------------------------------------------------ radar and polar area
+
+#[test]
+fn radar_vertices_sit_on_their_spokes() {
+    let chart = Chart::new(360, 300)
+        .categories(["a", "b", "c", "d"])
+        .y_axis(Axis::new().min(0.0).max(100.0))
+        .series(Series::radar("s", vec![100.0, 50.0, 0.0, 25.0]));
+    let l = chart.layout().unwrap();
+    let r = l.radial.clone().unwrap();
+    assert_eq!(r.spokes.len(), 4);
+    assert!(r.polygon_rings);
+    // 12 o'clock first, clockwise; distance proportional to the value.
+    let p = &l.series[0].points;
+    let d = |q: &Point| (q.x - r.center.x).hypot(q.y - r.center.y);
+    assert!((d(&p[0]) - r.radius).abs() < 1e-3 && (p[0].x - r.center.x).abs() < 1e-3 && p[0].y < r.center.y);
+    assert!((d(&p[1]) - r.radius / 2.0).abs() < 1e-3 && p[1].x > r.center.x);
+    assert!(d(&p[2]) < 1e-3);
+    // Spoke names outside the outer ring; hits name the category.
+    let speed = l.labels.iter().find(|t| t.text == "a").unwrap();
+    assert!(speed.bounds.y1 <= r.center.y - r.radius);
+    let hit = chart.hit_test(p[1].x, p[1].y).unwrap();
+    assert_eq!((hit.series, hit.index, hit.x), (0, 1, 1.0));
+    // The tooltip's title is the category.
+    let font = Arc::new(vector_font::VectorFont::new());
+    let tip = chart
+        .glyph_outliner(font)
+        .tooltip_at(Some((p[1].x, p[1].y)))
+        .tooltip()
+        .unwrap()
+        .unwrap();
+    assert_eq!(tip.labels[0].text, "b");
+}
+
+#[test]
+fn polar_area_slices_share_the_circle() {
+    let chart = Chart::new(360, 300)
+        .categories(["n", "e", "s", "w"])
+        .series(Series::polar_area("wind", vec![10.0, 20.0, 5.0, f64::NAN]));
+    let l = chart.layout().unwrap();
+    let r = l.radial.clone().unwrap();
+    // The NaN is dropped: three slices of a third of the circle each.
+    assert_eq!(r.slices.len(), 3);
+    for s in &r.slices {
+        assert!((s.end - s.start - TAU / 3.0).abs() < 1e-4);
+    }
+    assert!((r.slices[0].start + FRAC_PI_2).abs() < 1e-5);
+    // Radius proportional to the value from zero.
+    let scale = l.y_scale;
+    assert_eq!(scale.domain().0, 0.0);
+    assert!((r.slices[1].outer - scale.map(20.0).unwrap()).abs() < 1e-3);
+    assert!(r.slices[1].outer > r.slices[0].outer && r.slices[0].outer > r.slices[2].outer);
+    // A legend entry per slice toggles it: the slice shrinks to nothing.
+    let hidden = chart.clone().hidden_slices(&[1]);
+    let hr = hidden.layout().unwrap().radial.clone().unwrap();
+    assert_eq!(hr.slices[1].outer, 0.0);
+    assert!(hidden.layout().unwrap().legend[1].hidden);
+    // Hit testing inside a slice.
+    let s = &r.slices[1];
+    let mid = (s.start + s.end) / 2.0;
+    let hit = chart
+        .hit_test(
+            r.center.x + s.outer * 0.5 * mid.cos(),
+            r.center.y + s.outer * 0.5 * mid.sin(),
+        )
+        .unwrap();
+    assert_eq!(hit.index, 1);
+}
+
+#[test]
+fn radial_charts_animate_and_toggle() {
+    let chart = Chart::new(360, 300)
+        .categories(["a", "b", "c"])
+        .series(Series::radar("one", vec![3.0, 6.0, 9.0]))
+        .series(Series::radar("two", vec![9.0, 2.0, 4.0]));
+    let to = chart.state().unwrap();
+    let from = chart.entry_state().unwrap();
+    let start = chart.layout_with_state(&from).unwrap();
+    let r = start.radial.clone().unwrap();
+    // Everything starts in the center.
+    assert!(
+        start.series[0]
+            .points
+            .iter()
+            .all(|p| (p.x - r.center.x).hypot(p.y - r.center.y) < 1e-3)
+    );
+    let mut a = AnimationState::new(from, to, 1.0, Easing::Linear);
+    a.advance(1.0);
+    assert_eq!(
+        chart.layout_with_state(a.state()).unwrap().series[0].points,
+        chart.layout().unwrap().series[0].points
+    );
+    // Hiding a series fades it out and rescales the rings smoothly.
+    let hidden = chart.clone().hidden_series(&[1]);
+    let from = hidden.transition_from(&chart).unwrap();
+    let first = hidden.layout_with_state(&from).unwrap();
+    assert_eq!(first.y_scale.domain(), chart.layout().unwrap().y_scale.domain());
+    assert!(hidden.layout().unwrap().series[1].points.is_empty());
+    // Hover: the vertex grows with no crosshair.
+    let p = chart.layout().unwrap().series[0].points[1];
+    let cmds = fill_cmds(&chart.hover_at(Some((p.x, p.y))));
+    let t = Theme::light();
+    assert!(
+        !cmds
+            .iter()
+            .any(|(paint, _, _)| *paint == Paint::Solid(t.crosshair.unwrap()))
+    );
 }

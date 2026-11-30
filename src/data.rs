@@ -66,6 +66,14 @@ pub enum Mark {
     /// [`Series::donut`]). A chart with a pie series draws only that
     /// series, without axes.
     Pie,
+    /// One closed polygon per series over a radial value scale, one spoke
+    /// per category ([`Series::radar`]). A chart with a radar series draws
+    /// its radar series on a radial grid, without cartesian axes.
+    Radar,
+    /// One slice per value with equal angles and a radius proportional to
+    /// the value on a radial scale ([`Series::polar_area`]). A chart with a
+    /// polar area series draws only that series, on a radial grid.
+    PolarArea,
 }
 
 impl Mark {
@@ -79,7 +87,7 @@ impl Mark {
     /// [`ChartLimits::max_categories`] and never downsampled.
     #[must_use]
     pub fn is_categorical(self) -> bool {
-        matches!(self, Mark::Bar | Mark::Pie)
+        matches!(self, Mark::Bar | Mark::Pie | Mark::Radar | Mark::PolarArea)
     }
 }
 
@@ -222,6 +230,52 @@ impl Series {
     #[must_use]
     pub fn pie(name: impl Into<String>, values: impl Into<Vec<f64>>) -> Self {
         Self::new(name, Mark::Pie, values)
+    }
+
+    /// A radar series: one value per category (named by
+    /// [`Chart::categories`](crate::Chart::categories)), drawn as a closed,
+    /// translucently filled polygon over a radial value scale with one
+    /// spoke per category. Several radar series share the scale; the
+    /// scale's options come from [`Chart::y_axis`](crate::Chart::y_axis)
+    /// (bounds, suggested bounds, grace, format, ticks, grid). Non-finite
+    /// values are dropped (their spoke gets no vertex).
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(360, 300)
+    ///     .categories(["Speed", "Power", "Range", "Comfort", "Price"])
+    ///     .series(Series::radar("model a", vec![65.0, 59.0, 90.0, 81.0, 56.0]))
+    ///     .series(Series::radar("model b", vec![28.0, 48.0, 40.0, 19.0, 96.0]));
+    /// let radial = chart.layout()?.radial.clone().unwrap();
+    /// assert_eq!(radial.spokes.len(), 5);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn radar(name: impl Into<String>, values: impl Into<Vec<f64>>) -> Self {
+        Self::new(name, Mark::Radar, values)
+    }
+
+    /// A polar area series: one slice per value, all slices with the same
+    /// angle, each slice's radius proportional to its value on a radial
+    /// scale starting at zero (Chart.js `polarArea`). Slice names come from
+    /// [`Chart::categories`](crate::Chart::categories); values that are
+    /// zero, negative or non-finite are dropped.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(360, 300)
+    ///     .categories(["North", "East", "South", "West"])
+    ///     .series(Series::polar_area("wind", vec![11.0, 16.0, 7.0, 3.0]));
+    /// let radial = chart.layout()?.radial.clone().unwrap();
+    /// let r: Vec<f32> = radial.slices.iter().map(|s| s.outer).collect();
+    /// assert!(r[1] > r[0] && r[0] > r[2] && r[2] > r[3]);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn polar_area(name: impl Into<String>, values: impl Into<Vec<f64>>) -> Self {
+        Self::new(name, Mark::PolarArea, values)
     }
 
     /// A donut series: a pie with an inner radius of
@@ -595,7 +649,7 @@ pub(crate) fn sanitize_with_cancel(
             pending_gap = !points.is_empty();
             continue;
         }
-        if series.mark == Mark::Pie && y <= 0.0 {
+        if matches!(series.mark, Mark::Pie | Mark::PolarArea) && y <= 0.0 {
             report.non_positive += 1;
             continue;
         }

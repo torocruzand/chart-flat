@@ -520,6 +520,12 @@ pub(crate) fn morph_source(prev: &[SeriesData<'_>], next: &[SeriesData<'_>], ent
                 }
             }
             Mark::Pie => rescale_pie(p.points, n.points, values),
+            // Matched by index; new vertices and slices grow from 0.
+            Mark::Radar | Mark::PolarArea => {
+                for (v, q) in values.iter_mut().zip(p.points) {
+                    *v = q.y;
+                }
+            }
         }
     }
     out

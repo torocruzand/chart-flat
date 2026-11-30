@@ -612,3 +612,60 @@ fn time_axes() {
         .series(Series::line("close", prices).with_x(days));
     check("timeseries_trading_days", &series);
 }
+
+/// The design manual's radar example.
+fn radar(theme: Theme) -> Chart {
+    Chart::new(380, 300)
+        .glyph_outliner(font())
+        .theme(theme)
+        .title("Car comparison")
+        .categories(["Speed", "Power", "Range", "Comfort", "Safety", "Price"])
+        .series(Series::radar("Model A", vec![65.0, 59.0, 90.0, 81.0, 56.0, 55.0]))
+        .series(Series::radar("Model B", vec![28.0, 48.0, 40.0, 19.0, 96.0, 27.0]))
+}
+
+/// The design manual's polar area example.
+fn wind(theme: Theme) -> Chart {
+    Chart::new(380, 300)
+        .glyph_outliner(font())
+        .theme(theme)
+        .title("Wind by direction")
+        .categories(["N", "NE", "E", "SE", "S", "SW", "W", "NW"])
+        .series(Series::polar_area(
+            "hours",
+            vec![11.0, 16.0, 7.0, 3.0, 14.0, 9.0, 12.0, 5.0],
+        ))
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn radial_charts() {
+    check("radar", &radar(Theme::light()));
+    check("radar_dark", &radar(Theme::dark()));
+    check("polar_area", &wind(Theme::light()));
+    check("polar_area_dark", &wind(Theme::dark()));
+    // Hover: a radar vertex grows in its halo with the nearest tooltip; a
+    // polar slice grows outward.
+    let r = radar(Theme::light());
+    let p = r.layout().unwrap().series[0].points[2];
+    check("radar_hover", &r.pointer_at(Some((p.x, p.y))));
+    let pa = wind(Theme::light());
+    let l = pa.layout().unwrap();
+    let rg = l.radial.clone().unwrap();
+    let s = &rg.slices[1];
+    let mid = (s.start + s.end) / 2.0;
+    let at = (
+        rg.center.x + s.outer * 0.6 * mid.cos(),
+        rg.center.y + s.outer * 0.6 * mid.sin(),
+    );
+    check("polar_area_hover", &pa.pointer_at(Some(at)));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn keyframes_radar() {
+    // Radar polygons grow out of the center.
+    let chart = radar(Theme::light());
+    let from = chart.entry_state().expect("entry");
+    check_keyframes("radar", &chart, &from, Easing::CubicOut);
+}

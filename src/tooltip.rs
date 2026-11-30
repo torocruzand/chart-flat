@@ -512,6 +512,22 @@ fn row_of(chart: &Chart, layout: &ChartLayout, t: &HitResult) -> Option<(String,
         let value = format!("{} ({})", number(t.y), crate::polar::percent(slice.fraction));
         return Some((line(value), slice.color));
     }
+    // A polar area slice: its own color.
+    if let Some(slice) = layout
+        .radial
+        .as_ref()
+        .filter(|r| r.polar_series == Some(t.series))
+        .and_then(|r| r.slices.iter().find(|s| s.index == t.index))
+    {
+        let value = layout.y_formats[..1].first().map_or_else(
+            || number(t.y),
+            |f| match f {
+                crate::NumberFormat::Plain => number(t.y),
+                f => f.format(t.y, (t.y.abs() * 1e-3).max(f64::MIN_POSITIVE)),
+            },
+        );
+        return Some((line(value), slice.color));
+    }
     // In the series' y axis format.
     let secondary = chart.series.get(t.series)?.y_axis_id() == crate::AxisId::Secondary && layout.y2_scale.is_some();
     let [f1, f2] = layout.y_formats;

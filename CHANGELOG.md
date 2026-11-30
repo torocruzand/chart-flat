@@ -182,6 +182,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   through calendar months (1, 2, 3, 6) and years instead of 30- and
   365-day approximations.
 
+- Radar and polar area charts: `Series::radar` (`Mark::Radar`) and
+  `Series::polar_area` (`Mark::PolarArea`) on a radial linear scale (the
+  `radial` module, `ChartLayout::radial`, `RadialGeometry`,
+  `RadialSlice`). The scale takes its options from `Chart::y_axis`.
+  Rings are polygons on a radar and circles on a polar area, with spokes
+  and spoke names, and the start angle comes from `Series::rotation_deg`.
+  Entry, toggle and data animations, hover (vertex halo, slice growth),
+  tooltips, legend toggles and hit testing all work on them.
+
 ### Changed
 
 - `ChartState` has new public fields (`xs`, `marker_scale`, `reveal`,

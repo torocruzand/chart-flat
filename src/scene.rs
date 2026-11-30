@@ -102,7 +102,7 @@ pub(crate) fn emit(
         .limits(scene.limits())
         .cancel(cancel);
     let (w, h) = (layout.width as f32, layout.height as f32);
-    let cartesian = layout.pie.is_none() && !layout.sparkline;
+    let cartesian = layout.pie.is_none() && layout.radial.is_none() && !layout.sparkline;
     let (emphasis, crosshair) = crate::hover::emphasis(layout, overlay.hover);
 
     // 1. The surface.
@@ -140,6 +140,9 @@ pub(crate) fn emit(
         axis.move_to(a);
         axis.line_to(b);
         stroke(scene, axis, theme.axis, StrokeStyle::new(theme.grid_width))?;
+    }
+    if let Some(r) = &layout.radial {
+        radial_grid(scene, r, theme)?;
     }
     // Axis borders and tick marks.
     for d in &layout.decor {
@@ -194,6 +197,9 @@ pub(crate) fn emit(
     scene.pop_layer()?;
     if let Some(pie) = &layout.pie {
         pie_chart(scene, pie, layout, overlay.hover)?;
+    }
+    if let Some(r) = &layout.radial {
+        radial_marks(scene, r, layout, overlay.hover)?;
     }
 
     // 6. Dots, annotation markers and the plot's labels (ticks, axis
@@ -466,7 +472,7 @@ fn series(
                 fill(scene, dots, color.into())?;
             }
         }
-        Mark::Bubble | Mark::Pie => {}
+        Mark::Bubble | Mark::Pie | Mark::Radar | Mark::PolarArea => {}
         Mark::Scatter => {
             let ring =
                 (theme.background.a > 0 && theme.marker_ring > 0.0).then(|| theme.background.with_opacity(g.opacity));
@@ -642,6 +648,97 @@ fn pie_chart(
     if !leaders.is_empty() {
         let style = StrokeStyle::new(1.0).join(LineJoin::Round);
         stroke(scene, leaders, theme.axis.with_opacity(pie.opacity), style)?;
+    }
+    Ok(())
+}
+
+/// The radial grid: rings (polygons through the spokes on a radar,
+/// circles on a polar area) and spokes, in one stroke.
+fn radial_grid(
+    scene: &mut VectorScene,
+    r: &crate::radial::RadialGeometry,
+    theme: &crate::Theme,
+) -> Result<(), ChartError> {
+    let mut path = Path::new();
+    let c = r.center;
+    let at = |rad: f32, a: f32| Point::new(c.x + rad * a.cos(), c.y + rad * a.sin());
+    for &ring in &r.rings {
+        if r.polygon_rings && r.spokes.len() >= 3 {
+            for (k, &a) in r.spokes.iter().enumerate() {
+                if k == 0 {
+                    path.move_to(at(ring, a));
+                } else {
+                    path.line_to(at(ring, a));
+                }
+            }
+            path.close();
+        } else {
+            path.extend(&Path::circle(c.x, c.y, ring));
+        }
+    }
+    for &a in &r.spokes {
+        path.move_to(c);
+        path.line_to(at(r.radius, a));
+    }
+    if !path.is_empty() {
+        stroke(scene, path, theme.grid, StrokeStyle::new(theme.grid_width))?;
+    }
+    Ok(())
+}
+
+/// Polar area slices (a hovered slice grows outward), then radar series:
+/// a translucent fill, the outline and a dot at every vertex.
+fn radial_marks(
+    scene: &mut VectorScene,
+    r: &crate::radial::RadialGeometry,
+    layout: &ChartLayout,
+    hover: &[Hover],
+) -> Result<(), ChartError> {
+    let theme = &layout.theme;
+    if let Some(series) = r.polar_series {
+        let group = r.opacity < 1.0;
+        if group {
+            scene.push_layer(LayerCommand::new(r.opacity))?;
+        }
+        let pad = theme.slice_gap / 2.0;
+        for s in &r.slices {
+            let pop = crate::hover::amount(hover, series, s.index) * theme.hover.slice_offset;
+            let outer = s.outer + pop;
+            if outer <= 0.5 {
+                continue;
+            }
+            if let Some(path) =
+                polar::slice_outline(r.center, 0.0, outer, s.start, s.end, pad, theme.slice_corner_radius)
+            {
+                fill(scene, path, s.color.with_opacity(theme.bubble_opacity).into())?;
+            }
+        }
+        if group {
+            scene.pop_layer()?;
+        }
+    }
+    for g in layout
+        .series
+        .iter()
+        .filter(|g| g.mark == Mark::Radar && g.opacity > 0.0)
+    {
+        if g.points.len() < 2 {
+            continue;
+        }
+        let mut poly = polyline(&g.points);
+        poly.close();
+        fill(
+            scene,
+            poly.clone(),
+            g.color.with_opacity(theme.area_opacity * g.opacity).into(),
+        )?;
+        let style = StrokeStyle::new(theme.line_width).join(LineJoin::Round);
+        stroke(scene, poly, g.color.with_opacity(g.opacity), style)?;
+        let mut dots = Path::new();
+        for p in &g.points {
+            dots.extend(&Path::circle(p.x, p.y, theme.point_radius * 0.75));
+        }
+        fill(scene, dots, g.color.with_opacity(g.opacity).into())?;
     }
     Ok(())
 }
