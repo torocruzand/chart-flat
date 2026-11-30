@@ -1411,3 +1411,208 @@ fn edge_points_keep_their_hover_halo() {
         .unwrap();
     assert!((clip.y0 - a.y0).abs() < 1e-3 && (clip.x0 - a.x0).abs() < 1e-3);
 }
+
+// --------------------------------------------- axes, scales, labelling
+
+#[test]
+fn number_formats_label_ticks_and_tooltips() {
+    use chart_flat::NumberFormat;
+    let font = Arc::new(vector_font::VectorFont::new());
+    let chart = Chart::new(360, 240)
+        .glyph_outliner(font)
+        .y_axis(Axis::new().format(NumberFormat::Compact))
+        .series(Series::line("users", vec![1.0e6, 2.5e6, 4.0e6]));
+    let l = chart.layout().unwrap();
+    let texts: Vec<&str> = l.labels.iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.contains(&"2M") && texts.contains(&"4M"), "{texts:?}");
+    assert!(texts.contains(&"4M"), "end label in the axis format");
+    let p = l.series[0].points[1];
+    let tip = chart.tooltip_at(Some((p.x, p.y))).tooltip().unwrap().unwrap();
+    assert_eq!(tip.labels.last().unwrap().text, "users: 2.5M");
+    assert_eq!(NumberFormat::Percent.format(0.125, 0.025), "12.5%");
+    assert_eq!(NumberFormat::Currency('€').format(0.0, 1.0), "€0");
+    assert_eq!(NumberFormat::Compact.format(999.0, 1.0), "999");
+    assert_eq!(NumberFormat::Compact.format(-2.5e9, 5e8), "-2.5B");
+    assert_eq!(NumberFormat::Compact.format(f64::NAN, 1.0), "");
+}
+
+#[test]
+fn suggested_bounds_grace_and_begin_at_zero() {
+    let base = || Chart::new(360, 240).series(Series::line("a", vec![40.0, 60.0]));
+    let d = |c: Chart| c.layout().unwrap().y_scale.domain();
+    let (lo, hi) = d(base());
+    assert!(lo > 0.0 && hi <= 70.0);
+    // Suggested bounds widen, data past them still counts.
+    let (lo, hi) = d(base().y_axis(Axis::new().suggested_min(0.0).suggested_max(100.0)));
+    assert!(lo <= 0.0 && hi >= 100.0);
+    let (_, hi) = d(base().y_axis(Axis::new().suggested_max(10.0)));
+    assert!(hi >= 60.0);
+    // Grace: 50% of the 20-unit span above the top.
+    let (lo, hi) = d(base().y_axis(Axis::new().grace(0.5)));
+    assert!(hi >= 70.0 && lo >= 30.0, "{lo}..{hi}");
+    assert_eq!(d(base().y_axis(Axis::new().begin_at_zero(true))).0, 0.0);
+    // Hostile values are ignored.
+    let (lo, hi) = d(base().y_axis(Axis::new().grace(f64::NAN).suggested_min(f64::NEG_INFINITY)));
+    assert!(lo.is_finite() && hi.is_finite() && lo > 0.0);
+}
+
+#[test]
+fn reversed_and_repositioned_axes() {
+    use chart_flat::AxisPosition;
+    let chart = Chart::new(360, 240)
+        .x_axis(Axis::new().reverse(true).position(AxisPosition::Top))
+        .y_axis(Axis::new().reverse(true).position(AxisPosition::Right))
+        .series(Series::line("a", vec![1.0, 5.0]));
+    let l = chart.layout().unwrap();
+    let pts = &l.series[0].points;
+    // x runs right to left, y top to bottom.
+    assert!(pts[0].x > pts[1].x && pts[0].y < pts[1].y);
+    // Tick labels sit right of the plot and the x labels above it.
+    assert!(l.labels.iter().any(|t| t.text == "4" && t.x > l.plot.x1));
+    assert!(l.labels.iter().any(|t| t.bounds.y1 <= l.plot.y0));
+    // Reversed bars keep their rounded tip at the far end (the bottom).
+    let bars = Chart::new(300, 200)
+        .y_axis(Axis::new().reverse(true))
+        .series(Series::bar("b", vec![3.0, 5.0]));
+    let bl = bars.layout().unwrap();
+    assert!(bl.series[0].bar_negative.iter().all(|&n| n));
+    assert!(bl.series[0].bars.iter().all(|r| (r.y0 - bl.plot.y0).abs() < 1.0));
+}
+
+#[test]
+fn dual_axes_measure_series_separately() {
+    use chart_flat::AxisId;
+    let chart = Chart::new(420, 280)
+        .categories(["a", "b", "c"])
+        .series(Series::bar("revenue", vec![100.0, 200.0, 300.0]))
+        .series(Series::line("margin", vec![0.1, 0.2, 0.3]).y_axis(AxisId::Secondary));
+    let l = chart.layout().unwrap();
+    let y2 = l.y2_scale.unwrap();
+    assert!(l.y_scale.domain().1 >= 300.0 && y2.domain().1 < 1.0);
+    // The line's top point is at the top of its own axis, not squashed.
+    let top = l.series[1].points[2].y;
+    assert!((top - y2.map(0.3).unwrap()).abs() < 1e-3 && top < l.plot.y0 + l.plot.height() * 0.2);
+    // Secondary tick labels are right of the plot.
+    assert!(l.labels.iter().any(|t| t.x > l.plot.x1 && t.text.starts_with("0.")));
+    // Without secondary series there is no secondary axis.
+    assert!(
+        Chart::new(300, 200)
+            .series(Series::line("a", vec![1.0]))
+            .layout()
+            .unwrap()
+            .y2_scale
+            .is_none()
+    );
+    // Hiding the secondary series keeps the axis (no layout jump).
+    assert!(chart.hidden_series(&[1]).layout().unwrap().y2_scale.is_some());
+}
+
+#[test]
+fn styling_dashes_borders_ticks_and_rotation() {
+    let chart = Chart::new(360, 240)
+        .categories(["alpha", "beta", "gamma", "delta"])
+        .x_axis(
+            Axis::new()
+                .border(2.0, None, &[3.0, 2.0])
+                .tick_marks(6.0, 1.0)
+                .rotation(60.0, 90.0),
+        )
+        .y_axis(Axis::new().grid_dash(&[4.0, 4.0]).tick_padding(14.0))
+        .series(Series::bar("b", vec![1.0, 2.0, 3.0, 4.0]));
+    let l = chart.layout().unwrap();
+    assert_eq!(l.x_label_rotation, -60.0);
+    let scene = chart.to_scene().unwrap();
+    let dashed = scene
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, SceneCommand::Stroke(k) if !k.style.dash_array.is_empty()))
+        .count();
+    assert_eq!(dashed, 2, "the y grid and the x border");
+    // Tick padding moves the y labels 14 px from the plot.
+    let y_label = l.labels.iter().find(|t| t.text == "4").unwrap();
+    assert!((l.plot.x0 - y_label.x - 14.0).abs() < 1e-3);
+    // Never rotated: thinned instead.
+    let flat = Chart::new(200, 160)
+        .categories(["a long label", "another long one", "and a third", "fourth"])
+        .x_axis(Axis::new().rotation(0.0, 0.0))
+        .series(Series::bar("b", vec![1.0, 2.0, 3.0, 4.0]));
+    let fl = flat.layout().unwrap();
+    assert_eq!(fl.x_label_rotation, 0.0);
+    assert!(fl.x_label_stride > 1);
+    // A tiny dash period is solid; hostile widths are clamped.
+    let solid = Axis::new()
+        .grid_dash(&[0.1, 0.1])
+        .border(f32::NAN, None, &[f32::INFINITY]);
+    assert!(solid.grid_dash_pattern().is_empty());
+    assert_eq!(solid.border_style().unwrap().width, 0.0);
+}
+
+#[test]
+fn titles_subtitles_and_legend_positions() {
+    use chart_flat::{Align, LegendPosition};
+    let font = Arc::new(vector_font::VectorFont::new());
+    let base = || {
+        Chart::new(400, 260)
+            .glyph_outliner(font.clone())
+            .title("Title")
+            .subtitle("Subtitle")
+            .series(Series::line("one", vec![1.0, 2.0]))
+            .series(Series::line("two", vec![2.0, 1.0]))
+    };
+    let l = base().title_align(Align::End).layout().unwrap();
+    let title = l.labels.iter().find(|t| t.text == "Title").unwrap();
+    let sub = l.labels.iter().find(|t| t.text == "Subtitle").unwrap();
+    assert_eq!(title.anchor, Anchor::End);
+    assert!(sub.y > title.y && sub.bounds.y1 <= l.legend[0].bounds.y0 + 1.0);
+    for (pos, check) in [
+        (LegendPosition::Bottom, 0usize),
+        (LegendPosition::Left, 1),
+        (LegendPosition::Right, 2),
+    ] {
+        let l = base().legend_position(pos).layout().unwrap();
+        for e in &l.legend {
+            let ok = match check {
+                0 => e.bounds.y0 >= l.plot.y1,
+                1 => e.bounds.x1 <= l.plot.x0,
+                _ => e.bounds.x0 >= l.plot.x1,
+            };
+            assert!(ok, "{pos:?}: {:?} vs plot {:?}", e.bounds, l.plot);
+            // Still clickable.
+            let (x, y) = ((e.bounds.x0 + e.bounds.x1) / 2.0, (e.bounds.y0 + e.bounds.y1) / 2.0);
+            assert!(matches!(l.hit_target(x, y), Some(HitTarget::LegendItem { .. })));
+        }
+    }
+    // Centered rows.
+    let c = base().legend_align(Align::Center).layout().unwrap();
+    let mid = (c.legend[0].bounds.x0 + c.legend.last().unwrap().bounds.x1) / 2.0;
+    assert!((mid - 200.0).abs() < 2.0, "{mid}");
+}
+
+#[test]
+fn time_and_timeseries_axes() {
+    use chart_flat::TimeUnit;
+    // Milliseconds: calendar month ticks.
+    let jan = 1_704_067_200_000.0;
+    let xs: Vec<f64> = (0..6).map(|i| jan + f64::from(i) * 30.0 * 86_400_000.0).collect();
+    let chart = Chart::new(420, 260)
+        .x_axis(Axis::time().time_unit(TimeUnit::Milliseconds))
+        .series(Series::line("a", vec![1.0, 2.0, 3.0, 2.0, 4.0, 3.0]).with_x(xs));
+    let l = chart.layout().unwrap();
+    assert!(
+        l.labels.iter().any(|t| t.text == "2024-03"),
+        "{:?}",
+        l.labels.iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+    // A time series spaces points evenly whatever their gaps.
+    let ts = [0.0, 86_400.0, 3.0 * 86_400.0, 10.0 * 86_400.0];
+    let chart = Chart::new(420, 260)
+        .x_axis(Axis::timeseries())
+        .series(Series::line("a", vec![1.0, 2.0, 3.0, 4.0]).with_x(ts.to_vec()));
+    let l = chart.layout().unwrap();
+    let p = &l.series[0].points;
+    let gaps: Vec<f32> = p.windows(2).map(|w| w[1].x - w[0].x).collect();
+    assert!(gaps.iter().all(|g| (g - gaps[0]).abs() < 1e-3), "{gaps:?}");
+    // The tooltip shows the point's time, hits keep the data x.
+    let hit = chart.hit_test(p[2].x, p[2].y).unwrap();
+    assert_eq!(hit.x, 3.0 * 86_400.0);
+}

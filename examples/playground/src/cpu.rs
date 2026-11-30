@@ -98,7 +98,7 @@ impl ApplicationHandler for Host {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("Rust Charts — Chart Playground (CPU · svg-flat)")
+            .with_title("chart-flat — Chart Playground (CPU · svg-flat)")
             .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0))
             .with_min_inner_size(winit::dpi::LogicalSize::new(640.0, 420.0));
         let Ok(window) = event_loop.create_window(attrs) else {

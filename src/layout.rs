@@ -72,10 +72,10 @@ use std::sync::{Arc, Mutex};
 use svg_flat::{Color, GlyphOutliner, Point, Rect, SvgDocument, TextAnchor, TextRequest};
 
 use crate::anim::{ChartState, MAX_MARKER_SCALE};
-use crate::data::{self, CleanSeries, Mark, SanitizeReport};
+use crate::data::{self, AxisId, CleanSeries, Mark, SanitizeReport};
 use crate::hit::{HitIndex, HitItem, HitResult, HitShape, HitTarget};
 use crate::num::{clamp_f32, clamp_f64};
-use crate::scale::{Scale, ScaleKind, Tick, nice_domain};
+use crate::scale::{Axis, AxisPosition, NumberFormat, Scale, ScaleKind, Tick, nice_domain};
 use crate::theme::Theme;
 use crate::{Chart, ChartError, Highlights, LegendMode};
 
@@ -389,8 +389,10 @@ pub struct ChartLayout {
     pub mark_area: Rect,
     /// X scale.
     pub x_scale: Scale,
-    /// Y scale.
+    /// Y scale (the primary y axis).
     pub y_scale: Scale,
+    /// The secondary y axis's scale, when a series is measured on it.
+    pub y2_scale: Option<Scale>,
     /// Gridline segments, snapped to the pixel grid.
     pub grid: Vec<(Point, Point)>,
     /// The axis line: at zero when the y domain spans it, else along the
@@ -429,6 +431,12 @@ pub struct ChartLayout {
     /// Number of header labels (title and legend) at the start of
     /// [`labels`](Self::labels): drawn above the plot's labels.
     pub(crate) header_labels: usize,
+    /// Dash patterns of runs of [`grid`](Self::grid) (one run per axis).
+    pub(crate) grid_dash: Vec<(std::ops::Range<usize>, Vec<f32>)>,
+    /// Tick marks and axis borders.
+    pub(crate) decor: Vec<DecorStroke>,
+    /// The primary and secondary y axes' number formats (for tooltips).
+    pub(crate) y_formats: [NumberFormat; 2],
     /// The x axis's crosshair setting ([`Axis::crosshair`](crate::Axis::crosshair)).
     pub(crate) crosshair: Option<bool>,
     /// Indices of direct data labels (end values, the peak bar's value) in
@@ -624,21 +632,20 @@ pub(crate) fn compute(
         .map(|c| truncate_chars(c, max_chars))
         .collect();
     let x_domain = x_domain(chart, clean, &shown, x_kind, categories.len());
-    let stacks = if chart.stacked && has_bars {
-        Some(stack_extents(chart, clean, &shown, limits.max_categories))
-    } else {
-        None
-    };
     let y_kind = chart.y_axis.scale_kind();
 
-    // Title and legend (top margin).
+    // Title, subtitle and legend.
     let mut labels = Vec::new();
     let mut legend = Vec::new();
-    let mut header_labels = 0;
-    let top = if spark {
-        theme.padding
+    let insets = if spark {
+        Insets {
+            top: theme.padding,
+            bottom: theme.padding,
+            left: theme.padding,
+            right: theme.padding,
+            legend_top: false,
+        }
     } else {
-        let top = title_label(chart, &theme, &mut text, &mut labels);
         let items = chart
             .series
             .iter()
@@ -654,56 +661,163 @@ pub(crate) fn compute(
                 hidden: !shown.get(i).copied().unwrap_or(true),
             })
             .collect();
-        let below = legend_block(chart, &theme, &mut text, &mut labels, &mut legend, items, top, w);
-        header_labels = labels.len();
-        // Room for the top tick label when no legend separates it from
-        // the title.
-        if legend.is_empty() && chart.title.is_some() {
-            below + theme.label_gap
+        chrome(chart, &theme, &mut text, &mut labels, &mut legend, items, w, h)
+    };
+    let header_labels = labels.len();
+    // Room for the top tick label when no legend separates it from the
+    // title.
+    let mut top = if !spark && !insets.legend_top && (chart.title.is_some() || chart.subtitle.is_some()) {
+        insets.top + theme.label_gap
+    } else {
+        insets.top
+    };
+
+    // The y axes: the primary always, the secondary when a series is
+    // measured on it. Each has its own series, domain, ticks and side.
+    let on_axis = |i: usize, a: AxisId| chart.series.get(i).is_some_and(|s| s.y_axis_id() == a);
+    let shown_on = |a: AxisId| -> Vec<bool> {
+        (0..chart.series.len())
+            .map(|i| shown.get(i).copied().unwrap_or(true) && on_axis(i, a))
+            .collect()
+    };
+    let has_y2 = !spark && (0..chart.series.len()).any(|i| on_axis(i, AxisId::Secondary));
+    let y1_right = chart.y_axis.axis_position() == AxisPosition::Right;
+    let y2_right = !y1_right;
+    let y2_kind = chart.y2_axis.scale_kind();
+    let x_top = !spark && chart.x_axis.axis_position() == AxisPosition::Top;
+    let gap_of = |a: &Axis| a.tick_padding_setting().unwrap_or(theme.label_gap);
+    let marks_of = |a: &Axis| {
+        if spark {
+            0.0
         } else {
-            below
+            a.tick_mark_style().map_or(0.0, |m| m.0)
         }
     };
 
     // Y ticks: values depend only on the domain.
-    let est_plot_h = (h - top - theme.padding - 3.0 * theme.tick_size * LINE_HEIGHT).max(1.0);
+    let est_plot_h = (h - top - insets.bottom - 3.0 * theme.tick_size * LINE_HEIGHT).max(1.0);
     let y_hint = clamp_f32(est_plot_h / 26.0, 2.0, chart.y_axis.tick_hint().max(2) as f32) as usize;
-    let (y_domain, y_step_nice) = y_domain(chart, clean, &shown, stacks.as_ref(), y_kind, y_hint);
-    let y_probe = Scale::new(y_kind, y_domain, (0.0, 1.0));
-    let y_ticks = match y_step_nice {
-        _ if spark => Vec::new(),
-        // The nice domain's own step, so the top and bottom get ticks.
-        Some(step) => crate::scale::ticks_at_step(y_probe.domain().0, y_probe.domain().1, step, max_ticks),
-        None => y_probe.ticks(y_hint, max_ticks, &[]),
+    let stacks = |a: AxisId| {
+        (chart.stacked && has_bars).then(|| stack_extents(chart, clean, &shown_on(a), limits.max_categories))
     };
-    let y_tick_labels: Vec<(f64, String, f32)> = y_ticks
-        .into_iter()
-        .map(|t| {
-            let s = truncate_chars(&t.label, max_chars);
-            let tw = text.width(&s, theme.tick_size, 400);
-            (t.value, s, tw)
-        })
-        .collect();
-    let y_label_w = y_tick_labels.iter().map(|t| t.2).fold(0.0, f32::max);
-    let y_title_w = if chart.y_axis.title_text().is_some() && !spark {
-        theme.label_size * LINE_HEIGHT + theme.label_gap
+    let y1_shown = shown_on(AxisId::Primary);
+    let (y_domain, y_step_nice) = axis_domain(
+        chart,
+        &chart.y_axis,
+        clean,
+        &y1_shown,
+        stacks(AxisId::Primary).as_ref(),
+        y_kind,
+        y_hint,
+    );
+    let y_tick_labels = if spark {
+        Vec::new()
+    } else {
+        axis_ticks(
+            &chart.y_axis,
+            y_kind,
+            y_domain,
+            y_step_nice,
+            y_hint,
+            max_ticks,
+            max_chars,
+            theme.tick_size,
+            &mut text,
+        )
+    };
+    let (y2_domain, y2_step_nice, y2_tick_labels) = if has_y2 {
+        let hint = clamp_f32(est_plot_h / 26.0, 2.0, chart.y2_axis.tick_hint().max(2) as f32) as usize;
+        let shown2 = shown_on(AxisId::Secondary);
+        let (d, step) = axis_domain(
+            chart,
+            &chart.y2_axis,
+            clean,
+            &shown2,
+            stacks(AxisId::Secondary).as_ref(),
+            y2_kind,
+            hint,
+        );
+        let t = axis_ticks(
+            &chart.y2_axis,
+            y2_kind,
+            d,
+            step,
+            hint,
+            max_ticks,
+            max_chars,
+            theme.tick_size,
+            &mut text,
+        );
+        (d, step, t)
+    } else {
+        ((0.0, 1.0), None, Vec::new())
+    };
+    let label_w = |t: &[(f64, String, f32)]| t.iter().map(|t| t.2).fold(0.0, f32::max);
+    let (y_label_w, y2_label_w) = (label_w(&y_tick_labels), label_w(&y2_tick_labels));
+    let title_room = |a: &Axis| {
+        if a.title_text().is_some() && !spark {
+            theme.label_size * LINE_HEIGHT + theme.label_gap
+        } else {
+            0.0
+        }
+    };
+    let axis_room = |a: &Axis, lw: f32| title_room(a) + lw + gap_of(a) + marks_of(a);
+    let y1_room = if spark {
+        0.0
+    } else {
+        axis_room(&chart.y_axis, y_label_w)
+    };
+    let y2_room = if has_y2 {
+        axis_room(&chart.y2_axis, y2_label_w)
     } else {
         0.0
     };
-    let mut left = theme.padding + y_title_w + y_label_w + theme.label_gap;
-    let x_title_h = if chart.x_axis.title_text().is_some() && !spark {
-        theme.label_size * LINE_HEIGHT + theme.label_gap
-    } else {
-        0.0
+    let (left_axes, right_axes) = match (y1_right, has_y2) {
+        (false, true) => (y1_room, y2_room),
+        (true, true) => (y2_room, y1_room),
+        (false, false) => (y1_room, 0.0),
+        (true, false) => (0.0, y1_room),
+    };
+    let mut left = insets.left + left_axes;
+    let x_title_h = title_room(&chart.x_axis);
+    let x_gap = gap_of(&chart.x_axis);
+    let x_marks = marks_of(&chart.x_axis);
+
+    // Time series: points spaced evenly in time order (ranks), labelled
+    // with their times.
+    let ps = chart.x_axis.time_unit_setting().per_second();
+    let ranks: Option<Vec<f64>> = (chart.x_axis.is_timeseries() && x_kind == ScaleKind::Time).then(|| {
+        let mut t: Vec<f64> = clean
+            .iter()
+            .zip(&shown)
+            .filter(|(_, on)| **on)
+            .flat_map(|(c, _)| c.points.iter().map(|p| p.x))
+            .collect();
+        t.sort_by(f64::total_cmp);
+        t.dedup();
+        t
+    });
+    let (x_kind, x_domain) = match &ranks {
+        Some(r) => (ScaleKind::Linear, (0.0, (r.len().max(2) - 1) as f64)),
+        None => (x_kind, x_domain),
     };
 
     // X ticks and the rotation solver.
-    let x_probe_range = (f64::from(left), f64::from((w - theme.padding).max(left + 1.0)));
+    let x_probe_range = (
+        f64::from(left),
+        f64::from((w - insets.right - right_axes).max(left + 1.0)),
+    );
     let x_scale_probe = Scale::new(x_kind, x_domain, x_probe_range);
     let x_ticks = if spark {
         Vec::new()
+    } else if let Some(r) = &ranks {
+        timeseries_ticks(r, chart.x_axis.tick_hint(), max_ticks, ps)
+    } else if x_kind == ScaleKind::Time {
+        crate::scale::time_ticks(x_domain.0, x_domain.1, chart.x_axis.tick_hint(), max_ticks, ps)
     } else {
-        x_scale_probe.ticks(chart.x_axis.tick_hint(), max_ticks, &categories)
+        let mut t = x_scale_probe.ticks(chart.x_axis.tick_hint(), max_ticks, &categories);
+        relabel(&mut t, chart.x_axis.number_format(), x_kind);
+        t
     };
     let tick_h = theme.tick_size * LINE_HEIGHT;
     let max_extent = (h * MAX_X_LABEL_SHARE).max(tick_h);
@@ -711,19 +825,32 @@ pub(crate) fn compute(
         .into_iter()
         .map(|Tick { value, label }| {
             let s = truncate_chars(&label, max_chars);
-            let tw = text.width(&s, theme.tick_size, 400);
+            let tw = multiline_width(&mut text, &s, theme.tick_size);
             (value, s, tw)
         })
         .collect();
+    let x_lines = x_labels.iter().map(|t| line_count(&t.1)).max().unwrap_or(1);
     let positions: Vec<f32> = x_labels.iter().filter_map(|t| x_scale_probe.map(t.0)).collect();
     let spacing = min_spacing(&positions).unwrap_or(w);
     let max_w = x_labels.iter().map(|t| t.2).fold(0.0, f32::max);
-    let (rotation, stride) = solve_rotation(spacing, max_w, tick_h, theme.label_gap, x_labels.len());
-    // Shorten labels that would exceed the margin cap when rotated.
+    let (rotation, stride) = solve_rotation_within(
+        spacing,
+        max_w,
+        tick_h * x_lines as f32,
+        x_gap,
+        x_labels.len(),
+        chart.x_axis.rotation_limits(),
+    );
+    // Rotated labels are one line; shorten those that would exceed the
+    // margin cap.
     let sin = (rotation.abs().to_radians()).sin();
     if sin > 0.0 {
         let allowed = (max_extent / sin - tick_h).max(theme.tick_size);
         for (_, s, tw) in &mut x_labels {
+            if s.contains('\n') {
+                *s = s.replace('\n', " ");
+                *tw = text.width(s, theme.tick_size, 400);
+            }
             if *tw > allowed {
                 let keep = to_chars(s, allowed / *tw);
                 *s = format!("{}…", truncate_chars(s, keep));
@@ -737,12 +864,12 @@ pub(crate) fn compute(
         && let (Some(first), Some(&pos)) = (x_labels.first(), positions.first())
     {
         let hang = first.2 * rotation.to_radians().cos().abs() + tick_h * sin / 2.0;
-        left = left.max(theme.padding + hang - (pos - x_probe_range.0 as f32));
+        left = left.max(insets.left + hang - (pos - x_probe_range.0 as f32));
     }
     let x_extent = if sin > 0.0 {
         (max_w * sin + tick_h * rotation.to_radians().cos().abs()).min(max_extent)
     } else {
-        tick_h
+        tick_h * x_lines as f32
     };
     let overhang = if rotation == 0.0 {
         x_labels.last().map_or(0.0, |t| t.2 / 2.0)
@@ -757,19 +884,20 @@ pub(crate) fn compute(
             _ => None,
         })
         .unwrap_or_else(|| (y_domain.1 - y_domain.0).abs() / 5.0);
-    let end_texts = end_label_texts(chart, clean, &shown, state, spark, y_step, &theme, &mut text);
+    let formats = [chart.y_axis.number_format(), chart.y2_axis.number_format()];
+    let end_texts = end_label_texts(chart, clean, &shown, state, spark, y_step, formats, &theme, &mut text);
     // The room comes from the data and the domain's ends, never from an
     // animation frame's values, so the plot (and every x position) stays
     // put while the labels count up.
     let end_w = if end_texts.iter().any(Option::is_some) {
-        let data_w = end_label_texts(chart, clean, &shown, None, spark, y_step, &theme, &mut text)
+        let data_w = end_label_texts(chart, clean, &shown, None, spark, y_step, formats, &theme, &mut text)
             .iter()
             .flatten()
             .map(|e| e.2)
             .fold(0.0, f32::max);
         [y_domain.0, y_domain.1]
             .iter()
-            .map(|&v| text.width(&value_text(v, y_step), theme.data_label_size, 600))
+            .map(|&v| text.width(&value_label(formats[0], v, y_step), theme.data_label_size, 600))
             .fold(data_w, f32::max)
     } else {
         0.0
@@ -779,8 +907,19 @@ pub(crate) fn compute(
     } else {
         0.0
     };
-    let right = theme.padding.max(overhang).max(end_room);
-    let bottom = theme.padding + x_extent + theme.label_gap + x_title_h;
+    // With an axis on the right, it sits past the end labels and keeps the
+    // outer padding; without one, the end labels and the last x label's
+    // overhang may use the padding.
+    let right = if right_axes > 0.0 {
+        insets.right + right_axes + if end_w > 0.0 { end_room } else { 0.0 }
+    } else {
+        insets.right - theme.padding + theme.padding.max(overhang).max(end_room)
+    };
+    let x_room = x_extent + x_gap + x_marks + x_title_h;
+    if x_top {
+        top += x_room;
+    }
+    let bottom = insets.bottom + if x_top { 0.0 } else { x_room };
     let plot = if spark {
         // Room for the highlight dots and the line's round caps.
         let inset = (theme.highlight_radius + theme.highlight_ring)
@@ -894,39 +1033,131 @@ pub(crate) fn compute(
         _ => y_tick_labels,
     };
 
-    // Gridlines and tick labels.
+    // A reversed axis runs its range backwards.
+    let x_scale = if chart.x_axis.is_reversed() {
+        Scale::new(x_kind, x_scale.domain(), (f64::from(plot.x1), f64::from(plot.x0)))
+    } else {
+        x_scale
+    };
+    let y_range = if chart.y_axis.is_reversed() {
+        (f64::from(plot.y0), f64::from(plot.y1))
+    } else {
+        (f64::from(plot.y1), f64::from(plot.y0))
+    };
+    let y_scale = Scale::new(y_kind, y_scale.domain(), y_range);
+    let y2_scale = has_y2.then(|| {
+        let d = state
+            .and_then(|st| animated(st.y2_domain, y2_kind))
+            .unwrap_or(y2_domain);
+        let r = if chart.y2_axis.is_reversed() {
+            (f64::from(plot.y0), f64::from(plot.y1))
+        } else {
+            (f64::from(plot.y1), f64::from(plot.y0))
+        };
+        Scale::new(y2_kind, d, r)
+    });
+    let _ = y2_step_nice;
+
+    // Gridlines, tick labels, tick marks and axis borders.
     let mut grid = Vec::new();
+    let mut grid_dash = Vec::new();
+    let mut decor = Vec::new();
     let snap = |v: f32| (v - 0.5).round() + 0.5;
-    // On a plot too short for every tick label, labels closer than a line
-    // height to the last one kept are left out (their gridlines stay).
-    let mut last_y_label: Option<f32> = None;
     // Ticks an animated domain moves off the plot are left out.
     let on_plot_y = |py: f32| py >= plot.y0 - 0.5 && py <= plot.y1 + 0.5;
     let on_plot_x = |px: f32| px >= plot.x0 - 0.5 && px <= plot.x1 + 0.5;
-    for (value, s, tw) in y_tick_labels {
-        let Some(py) = y_scale.map(value).filter(|&py| on_plot_y(py)) else {
-            continue;
+    for (axis, scale, ticks, right_side, grid_default) in [
+        (&chart.y_axis, Some(&y_scale), y_tick_labels, y1_right, true),
+        (&chart.y2_axis, y2_scale.as_ref(), y2_tick_labels, y2_right, false),
+    ] {
+        let Some(scale) = scale else { continue };
+        let (gap, marks) = (gap_of(axis), marks_of(axis));
+        let edge = if right_side { plot.x1 } else { plot.x0 };
+        // A right-side axis sits past the direct end labels.
+        let label_edge = if right_side && end_w > 0.0 {
+            edge + end_room
+        } else {
+            edge
         };
-        if chart.y_axis.grid_setting().unwrap_or(true) {
-            let y = snap(py);
-            grid.push((Point::new(plot.x0, y), Point::new(plot.x1, y)));
+        let dir = if right_side { 1.0 } else { -1.0 };
+        let grid_from = grid.len();
+        let mut tick_segs = Vec::new();
+        // On a plot too short for every tick label, labels closer than
+        // their height to the last one kept are left out (their gridlines
+        // stay).
+        let mut last_y_label: Option<(f32, f32)> = None;
+        for (value, s, tw) in ticks {
+            let Some(py) = scale.map(value).filter(|&py| on_plot_y(py)) else {
+                continue;
+            };
+            if axis.grid_setting().unwrap_or(grid_default) {
+                let y = snap(py);
+                grid.push((Point::new(plot.x0, y), Point::new(plot.x1, y)));
+            }
+            if marks > 0.0 {
+                let y = snap(py);
+                tick_segs.push((Point::new(edge, y), Point::new(edge + dir * marks, y)));
+            }
+            let lines = line_count(&s) as f32;
+            let half = tick_h * lines / 2.0;
+            if s.is_empty() || last_y_label.is_some_and(|(last, lh)| (last - py).abs() < lh.max(half)) {
+                continue;
+            }
+            last_y_label = Some((py, half));
+            let x = label_edge + dir * (marks + gap);
+            let anchor = if right_side { Anchor::Start } else { Anchor::End };
+            let first = py + theme.tick_size * 0.35 - (lines - 1.0) * tick_h / 2.0;
+            push_lines(
+                &mut labels,
+                &mut text,
+                &s,
+                x,
+                first,
+                tick_h,
+                theme.tick_size,
+                tw,
+                anchor,
+                theme.text_muted,
+            );
         }
-        if s.is_empty() || last_y_label.is_some_and(|last| (last - py).abs() < tick_h) {
-            continue;
+        if grid.len() > grid_from {
+            grid_dash.push((grid_from..grid.len(), axis.grid_dash_pattern().to_vec()));
         }
-        last_y_label = Some(py);
-        labels.push(label(
-            s,
-            plot.x0 - theme.label_gap,
-            py + theme.tick_size * 0.35,
-            theme.tick_size,
-            400,
-            tw,
-            Anchor::End,
-            0.0,
-            theme.text_muted,
-        ));
+        axis_decor(&mut decor, axis, tick_segs, &theme);
+        if let Some(b) = axis.border_style().filter(|b| b.width > 0.0) {
+            let x = snap(edge);
+            decor.push(DecorStroke {
+                segments: vec![(Point::new(x, plot.y0), Point::new(x, plot.y1))],
+                color: b.color.unwrap_or(theme.axis),
+                width: b.width,
+                dash: b.dash.clone(),
+            });
+        }
+        if let Some(t) = axis.title_text().filter(|_| !spark) {
+            let t = truncate_chars(t, max_chars);
+            let tw = text.width(&t, theme.label_size, 500);
+            let (x, rot) = if right_side {
+                (w - insets.right - theme.label_size * ASCENT, 90.0)
+            } else {
+                (insets.left + theme.label_size * ASCENT, -90.0)
+            };
+            labels.push(label(
+                t,
+                x,
+                (plot.y0 + plot.y1) / 2.0,
+                theme.label_size,
+                500,
+                tw,
+                Anchor::Middle,
+                rot,
+                theme.text_muted,
+            ));
+        }
     }
+    let x_grid_from = grid.len();
+    let mut x_tick_segs = Vec::new();
+    let x_edge = if x_top { plot.y0 } else { plot.y1 };
+    let x_dir = if x_top { -1.0 } else { 1.0 };
     for (k, (value, s, tw)) in x_labels.into_iter().enumerate() {
         let Some(px) = x_scale.map(value).filter(|&px| on_plot_x(px)) else {
             continue;
@@ -938,38 +1169,75 @@ pub(crate) fn compute(
         if k % stride != 0 {
             continue;
         }
-        let y0 = plot.y1 + theme.label_gap;
-        let l = if rotation == 0.0 {
-            label(
-                s,
+        if x_marks > 0.0 {
+            let x = snap(px);
+            x_tick_segs.push((Point::new(x, x_edge), Point::new(x, x_edge + x_dir * x_marks)));
+        }
+        let y0 = x_edge + x_dir * (x_marks + x_gap);
+        if rotation == 0.0 {
+            let lines = line_count(&s) as f32;
+            let first = if x_top {
+                y0 - theme.tick_size * (LINE_HEIGHT - ASCENT) - (lines - 1.0) * tick_h
+            } else {
+                y0 + theme.tick_size * ASCENT
+            };
+            push_lines(
+                &mut labels,
+                &mut text,
+                &s,
                 px,
-                y0 + theme.tick_size * ASCENT,
+                first,
+                tick_h,
                 theme.tick_size,
-                400,
                 tw,
                 Anchor::Middle,
-                0.0,
                 theme.text_muted,
-            )
+            );
         } else {
-            label(
+            // Rotated labels hang away from the plot from their tick.
+            let (anchor, rot) = if x_top {
+                (Anchor::Start, rotation)
+            } else {
+                (Anchor::End, rotation)
+            };
+            labels.push(label(
                 s,
                 px,
-                y0 + theme.tick_size * 0.35,
+                y0 + if x_top {
+                    -theme.tick_size * 0.35
+                } else {
+                    theme.tick_size * 0.35
+                },
                 theme.tick_size,
                 400,
                 tw,
-                Anchor::End,
-                rotation,
+                anchor,
+                rot,
                 theme.text_muted,
-            )
-        };
-        labels.push(l);
+            ));
+        }
+    }
+    if grid.len() > x_grid_from {
+        grid_dash.push((x_grid_from..grid.len(), chart.x_axis.grid_dash_pattern().to_vec()));
+    }
+    axis_decor(&mut decor, &chart.x_axis, x_tick_segs, &theme);
+    if let Some(b) = chart.x_axis.border_style().filter(|b| b.width > 0.0 && !spark) {
+        let y = snap(x_edge);
+        decor.push(DecorStroke {
+            segments: vec![(Point::new(plot.x0, y), Point::new(plot.x1, y))],
+            color: b.color.unwrap_or(theme.axis),
+            width: b.width,
+            dash: b.dash.clone(),
+        });
     }
     if let Some(t) = chart.x_axis.title_text().filter(|_| !spark) {
         let t = truncate_chars(t, max_chars);
         let tw = text.width(&t, theme.label_size, 500);
-        let y = plot.y1 + theme.label_gap + x_extent + theme.label_gap + theme.label_size * ASCENT;
+        let y = if x_top {
+            plot.y0 - x_marks - x_gap - x_extent - theme.label_gap - theme.label_size * (LINE_HEIGHT - ASCENT)
+        } else {
+            plot.y1 + x_marks + x_gap + x_extent + theme.label_gap + theme.label_size * ASCENT
+        };
         labels.push(label(
             t,
             (plot.x0 + plot.x1) / 2.0,
@@ -982,40 +1250,30 @@ pub(crate) fn compute(
             theme.text_muted,
         ));
     }
-    if let Some(t) = chart.y_axis.title_text().filter(|_| !spark) {
-        let t = truncate_chars(t, max_chars);
-        let tw = text.width(&t, theme.label_size, 500);
-        let x = theme.padding + theme.label_size * ASCENT;
-        labels.push(label(
-            t,
-            x,
-            (plot.y0 + plot.y1) / 2.0,
-            theme.label_size,
-            500,
-            tw,
-            Anchor::Middle,
-            -90.0,
-            theme.text_muted,
-        ));
-    }
     let (dlo, dhi) = y_scale.domain();
     let zero_y = if y_kind == ScaleKind::Log || dlo > 0.0 || dhi < 0.0 {
         None
     } else {
         y_scale.map(0.0)
     };
-    let base_y = snap(zero_y.unwrap_or(plot.y1));
+    let floor_y = if chart.y_axis.is_reversed() { plot.y0 } else { plot.y1 };
+    let base_y = snap(zero_y.unwrap_or(floor_y));
     let baseline = (Point::new(plot.x0, base_y), Point::new(plot.x1, base_y));
 
     // Marks.
-    let scales = (&x_scale, &y_scale);
+    let scales = Scales {
+        x: &x_scale,
+        y: &y_scale,
+        y2: y2_scale.as_ref(),
+        ranks: ranks.as_deref(),
+    };
     let (series, items) = mark_geometry(chart, clean, &shown, state, &theme, &colors, scales, plot)?;
     let hit = HitIndex::build(area, items);
     let mut highlights = highlight_dots(chart.highlights, &series, &shown, &theme);
     let first_data_label = labels.len();
     end_labels(&series, end_texts, plot, &theme, &mut labels, &mut highlights);
     if chart.direct_labels && !chart.stacked && !spark {
-        peak_bar_label(&series, &shown, y_step, &theme, &mut text, &mut labels);
+        peak_bar_label(&series, &y1_shown, y_step, formats[0], &theme, &mut text, &mut labels);
     }
     let data_labels: Vec<usize> = (first_data_label..labels.len()).collect();
     let bubble_order = bubble_order(&series);
@@ -1073,34 +1331,162 @@ pub(crate) fn compute(
         hit,
         pie_frame: None,
         header_labels,
+        y2_scale,
+        grid_dash,
+        decor,
+        y_formats: formats,
         crosshair: chart.x_axis.crosshair_setting(),
         data_labels,
     })
 }
 
-/// Places the title, if any; returns the top of the space below it.
-pub(crate) fn title_label(
+/// Insets from the canvas edges left by the title and the legend (each
+/// including the theme's padding): the plot area starts inside them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Insets {
+    pub(crate) top: f32,
+    pub(crate) bottom: f32,
+    pub(crate) left: f32,
+    pub(crate) right: f32,
+    /// A legend sits under the title.
+    pub(crate) legend_top: bool,
+}
+
+/// Places the title, the subtitle and (when the chart's legend mode shows
+/// it for `items`) the legend; returns the insets they leave.
+#[expect(clippy::too_many_arguments, reason = "a private helper of the layouts")]
+pub(crate) fn chrome(
     chart: &Chart,
     theme: &Theme,
     text: &mut TextEngine<'_>,
     labels: &mut Vec<PlacedLabel>,
-) -> f32 {
+    legend: &mut Vec<LegendEntry>,
+    items: Vec<LegendItem<'_>>,
+    w: f32,
+    h: f32,
+) -> Insets {
+    let top = title_label(chart, theme, text, labels, w);
+    let p = theme.padding;
+    let mut insets = Insets {
+        top,
+        bottom: p,
+        left: p,
+        right: p,
+        legend_top: false,
+    };
+    let Some(block) = legend_flow(chart, theme, text, items, w, h - top - p) else {
+        return insets;
+    };
+    let gap = theme.label_gap;
+    let offset = |align: crate::Align, room: f32, size: f32| match align {
+        crate::Align::Start => 0.0,
+        crate::Align::Center => ((room - size) / 2.0).max(0.0),
+        crate::Align::End => (room - size).max(0.0),
+    };
+    let (x0, y0, rows) = match chart.legend_position {
+        crate::LegendPosition::Top => {
+            insets.top += block.height + gap;
+            insets.legend_top = true;
+            (p, top, true)
+        }
+        crate::LegendPosition::Bottom => {
+            insets.bottom += block.height + gap;
+            (p, h - p - block.height, true)
+        }
+        crate::LegendPosition::Left => {
+            insets.left += block.width + gap;
+            let dy = offset(chart.legend_align, h - top - p, block.height);
+            (p, top + dy, false)
+        }
+        crate::LegendPosition::Right => {
+            insets.right += block.width + gap;
+            let dy = offset(chart.legend_align, h - top - p, block.height);
+            (w - p - block.width, top + dy, false)
+        }
+    };
+    for e in block.entries {
+        // Rows are aligned as a whole (top and bottom legends).
+        let dx = if rows {
+            let row_w = block.row_widths.get(e.row).copied().unwrap_or(0.0);
+            offset(chart.legend_align, w - 2.0 * p, row_w)
+        } else {
+            0.0
+        };
+        let (x, y) = (x0 + dx + e.x, y0 + e.y);
+        let cy = y + block.row_h / 2.0;
+        labels.push(label(
+            e.name,
+            x + e.swatch_w + LEGEND_SWATCH_GAP,
+            cy + theme.label_size * 0.35,
+            theme.label_size,
+            400,
+            e.text_w,
+            Anchor::Start,
+            0.0,
+            e.ink,
+        ));
+        legend.push(LegendEntry {
+            series: e.item.series,
+            slice: e.item.slice,
+            swatch: Rect::from_xywh(x, cy - SWATCH / 2.0, e.swatch_w, SWATCH),
+            shape: e.item.shape,
+            color: e.item.color,
+            icon: e.item.icon,
+            label: labels.len() - 1,
+            hidden: e.item.hidden,
+            bounds: Rect {
+                x0: x,
+                y0: y,
+                x1: x + e.swatch_w + LEGEND_SWATCH_GAP + e.text_w,
+                y1: y + block.row_h,
+            },
+        });
+    }
+    insets
+}
+
+/// Places the title (and subtitle) at the chart's title alignment, if
+/// any; returns the top of the space below them.
+fn title_label(chart: &Chart, theme: &Theme, text: &mut TextEngine<'_>, labels: &mut Vec<PlacedLabel>, w: f32) -> f32 {
     let mut top = theme.padding;
+    let (x, anchor) = match chart.title_align {
+        crate::Align::Start => (theme.padding, Anchor::Start),
+        crate::Align::Center => (w / 2.0, Anchor::Middle),
+        crate::Align::End => (w - theme.padding, Anchor::End),
+    };
+    let max = chart.limits.max_label_chars;
     if let Some(title) = &chart.title {
-        let t = truncate_chars(title, chart.limits.max_label_chars);
+        let t = truncate_chars(title, max);
         let tw = text.width(&t, theme.title_size, 600);
         labels.push(label(
             t,
-            theme.padding,
+            x,
             top + theme.title_row / 2.0 + theme.title_size * 0.35,
             theme.title_size,
             600,
             tw,
-            Anchor::Start,
+            anchor,
             0.0,
             theme.text,
         ));
         top += theme.title_row.max(theme.title_size * LINE_HEIGHT);
+    }
+    if let Some(sub) = &chart.subtitle {
+        let t = truncate_chars(sub, max);
+        let tw = text.width(&t, theme.label_size, 400);
+        let lh = theme.label_size * LINE_HEIGHT;
+        labels.push(label(
+            t,
+            x,
+            top + lh * 0.5 + theme.label_size * 0.35,
+            theme.label_size,
+            400,
+            tw,
+            anchor,
+            0.0,
+            theme.text_muted,
+        ));
+        top += lh + 2.0;
     }
     top
 }
@@ -1148,6 +1534,7 @@ fn end_label_texts(
     state: Option<&ChartState>,
     spark: bool,
     step: f64,
+    formats: [NumberFormat; 2],
     theme: &Theme,
     text: &mut TextEngine<'_>,
 ) -> Vec<Option<(f64, String, f32)>> {
@@ -1174,7 +1561,13 @@ fn end_label_texts(
                 .copied()
                 .filter(|v| v.is_finite())
                 .unwrap_or(data);
-            let t = value_text(v, step);
+            let [primary, secondary] = formats;
+            let format = if s.y_axis_id() == AxisId::Secondary {
+                secondary
+            } else {
+                primary
+            };
+            let t = value_label(format, v, step);
             let w = text.width(&t, theme.data_label_size, 600);
             Some((v, t, w))
         })
@@ -1232,11 +1625,14 @@ fn end_labels(
     }
 }
 
-/// Labels the tallest positive bar of a grouped bar chart at its tip.
+/// Labels the tallest positive bar measured on the primary y axis (the
+/// series `shown` marks) of a grouped bar chart at its tip, in the axis's
+/// number format.
 fn peak_bar_label(
     series: &[SeriesGeometry],
     shown: &[bool],
     step: f64,
+    format: NumberFormat,
     theme: &Theme,
     text: &mut TextEngine<'_>,
     labels: &mut Vec<PlacedLabel>,
@@ -1253,7 +1649,7 @@ fn peak_bar_label(
         }
     }
     let Some((v, r, opacity)) = best else { return };
-    let t = value_text(v, step);
+    let t = value_label(format, v, step);
     let w = text.width(&t, theme.data_label_size, 600);
     labels.push(label(
         t,
@@ -1454,15 +1850,16 @@ fn x_domain(chart: &Chart, clean: &[CleanSeries], shown: &[bool], kind: ScaleKin
 /// Y domain of the shown series: data extents (or stacked sums), zero for
 /// bars and areas, fixed bounds, and nice rounding for linear scales (with
 /// the step it rounded to).
-fn y_domain(
+fn axis_domain(
     chart: &Chart,
+    axis: &Axis,
     clean: &[CleanSeries],
     shown: &[bool],
     stacks: Option<&(f64, f64)>,
     kind: ScaleKind,
     hint: usize,
 ) -> ((f64, f64), Option<f64>) {
-    let visible = |i: usize| shown.get(i).copied().unwrap_or(true);
+    let visible = |i: usize| shown.get(i).copied().unwrap_or(false);
     let mut ext = union(
         clean
             .iter()
@@ -1474,18 +1871,37 @@ fn y_domain(
         ext = union(ext.into_iter().chain([(lo, hi)]));
     }
     let (mut lo, mut hi) = ext.unwrap_or((0.0, 1.0));
+    // Suggested bounds widen the domain; data past them still counts.
+    let (smin, smax) = axis.suggested_bounds();
+    if let Some(v) = smin {
+        lo = lo.min(v);
+    }
+    if let Some(v) = smax {
+        hi = hi.max(v);
+    }
     let zero_marks: &[Mark] = if chart.sparkline {
         &[Mark::Bar]
     } else {
         &[Mark::Bar, Mark::Area]
     };
-    let wants_zero = chart.y_axis.includes_zero()
+    let wants_zero = axis.includes_zero()
         || (chart.series.iter().enumerate()).any(|(i, s)| visible(i) && zero_marks.contains(&s.mark()));
     if wants_zero && kind != ScaleKind::Log {
         lo = lo.min(0.0);
         hi = hi.max(0.0);
     }
-    let (fmin, fmax) = chart.y_axis.fixed_bounds();
+    // Grace: headroom past the data, as a share of its span.
+    let grace = axis.grace_fraction();
+    if grace > 0.0 && kind != ScaleKind::Log {
+        let span = (hi - lo).abs();
+        let span = if span > 0.0 { span } else { hi.abs().max(1.0) };
+        let pad = clamp_f64(span * grace, 0.0, crate::scale::MAX_DOMAIN);
+        hi = clamp_f64(hi + pad, -crate::scale::MAX_DOMAIN, crate::scale::MAX_DOMAIN);
+        if lo < 0.0 && !wants_zero {
+            lo = clamp_f64(lo - pad, -crate::scale::MAX_DOMAIN, crate::scale::MAX_DOMAIN);
+        }
+    }
+    let (fmin, fmax) = axis.fixed_bounds();
     if kind == ScaleKind::Linear && fmin.is_none() && fmax.is_none() && !chart.sparkline {
         let probe = Scale::new(kind, (lo, hi), (0.0, 1.0));
         let (dlo, dhi) = probe.domain();
@@ -1493,6 +1909,255 @@ fn y_domain(
         return ((nlo, nhi), Some(step));
     }
     ((fmin.unwrap_or(lo), fmax.unwrap_or(hi)), None)
+}
+
+/// The tick values and labels of a y axis over `domain` (in its number
+/// format, multiline labels kept), with each label's width.
+#[expect(clippy::too_many_arguments, reason = "a private stage of the layout")]
+fn axis_ticks(
+    axis: &Axis,
+    kind: ScaleKind,
+    domain: (f64, f64),
+    nice_step: Option<f64>,
+    hint: usize,
+    max_ticks: usize,
+    max_chars: usize,
+    size: f32,
+    text: &mut TextEngine<'_>,
+) -> Vec<(f64, String, f32)> {
+    let probe = Scale::new(kind, domain, (0.0, 1.0));
+    let mut ticks = match nice_step {
+        // The nice domain's own step, so the top and bottom get ticks.
+        Some(step) => crate::scale::ticks_at_step(probe.domain().0, probe.domain().1, step, max_ticks),
+        None if kind == ScaleKind::Time => crate::scale::time_ticks(
+            probe.domain().0,
+            probe.domain().1,
+            hint,
+            max_ticks,
+            axis.time_unit_setting().per_second(),
+        ),
+        None => probe.ticks(hint, max_ticks, &[]),
+    };
+    relabel(&mut ticks, axis.number_format(), kind);
+    ticks
+        .into_iter()
+        .map(|t| {
+            let s = truncate_chars(&t.label, max_chars);
+            let tw = multiline_width(text, &s, size);
+            (t.value, s, tw)
+        })
+        .collect()
+}
+
+/// Rewrites linear and log tick labels in `format` (plain labels are kept
+/// as the tick generator made them).
+fn relabel(ticks: &mut [Tick], format: NumberFormat, kind: ScaleKind) {
+    if format == NumberFormat::Plain || !matches!(kind, ScaleKind::Linear | ScaleKind::Log) {
+        return;
+    }
+    let step = ticks
+        .windows(2)
+        .find_map(|w| match w {
+            [a, b] => Some((b.value - a.value).abs()),
+            _ => None,
+        })
+        .unwrap_or(1.0);
+    for t in ticks {
+        let step = if kind == ScaleKind::Log { t.value.abs() } else { step };
+        t.label = format.format(t.value, step);
+    }
+}
+
+/// Most lines of a multiline tick label; further lines are dropped.
+pub const MAX_LABEL_LINES: usize = 4;
+
+/// Lines of a tick label (split at `\n`, at most [`MAX_LABEL_LINES`]).
+fn label_lines(s: &str) -> impl Iterator<Item = &str> {
+    s.split('\n').take(MAX_LABEL_LINES)
+}
+
+/// Number of lines of a tick label (at least 1).
+fn line_count(s: &str) -> usize {
+    label_lines(s).count().max(1)
+}
+
+/// Width of the widest line of a tick label.
+fn multiline_width(text: &mut TextEngine<'_>, s: &str, size: f32) -> f32 {
+    label_lines(s).map(|l| text.width(l, size, 400)).fold(0.0, f32::max)
+}
+
+/// Pushes one label per line of `s`, the first baseline at `y`, then one
+/// line height apart.
+#[expect(clippy::too_many_arguments, reason = "a private helper of the layout")]
+fn push_lines(
+    labels: &mut Vec<PlacedLabel>,
+    text: &mut TextEngine<'_>,
+    s: &str,
+    x: f32,
+    y: f32,
+    line_h: f32,
+    size: f32,
+    width: f32,
+    anchor: Anchor,
+    color: Color,
+) {
+    if !s.contains('\n') {
+        labels.push(label(s.to_owned(), x, y, size, 400, width, anchor, 0.0, color));
+        return;
+    }
+    for (k, line) in label_lines(s).enumerate() {
+        let w = text.width(line, size, 400);
+        labels.push(label(
+            line.to_owned(),
+            x,
+            y + k as f32 * line_h,
+            size,
+            400,
+            w,
+            anchor,
+            0.0,
+            color,
+        ));
+    }
+}
+
+/// About `hint` ticks over the ranks of a time-series axis (`times`
+/// sorted and deduplicated), labelled with their times at the resolution
+/// of the typical gap.
+fn timeseries_ticks(times: &[f64], hint: usize, max_ticks: usize, per_second: f64) -> Vec<Tick> {
+    let n = times.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let ps = if per_second.is_finite() && per_second > 0.0 {
+        per_second
+    } else {
+        1.0
+    };
+    let span = (times.last().copied().unwrap_or(0.0) - times.first().copied().unwrap_or(0.0)) / ps;
+    let count = hint.clamp(2, max_ticks.max(2));
+    let stride = n.div_ceil(count).max(1);
+    let step = span / count as f64;
+    (0..n)
+        .step_by(stride)
+        .take(max_ticks)
+        .filter_map(|k| {
+            let t = times.get(k)?;
+            Some(Tick {
+                value: k as f64,
+                label: crate::scale::format_time(t / ps, step),
+            })
+        })
+        .collect()
+}
+
+/// The rank of `x` among `times` (sorted): its index, interpolated
+/// between neighbours, held at the ends.
+fn rank_of(times: &[f64], x: f64) -> f64 {
+    let k = times.partition_point(|&t| t < x);
+    match (k.checked_sub(1).and_then(|a| times.get(a)), times.get(k)) {
+        (Some(&a), Some(&b)) if b > a => (k - 1) as f64 + clamp_f64((x - a) / (b - a), 0.0, 1.0),
+        (Some(_), Some(_)) => k as f64,
+        (Some(_), None) => (times.len() - 1) as f64,
+        (None, _) => 0.0,
+    }
+}
+
+/// A stroked decoration of an axis: tick marks or the axis border.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DecorStroke {
+    pub(crate) segments: Vec<(Point, Point)>,
+    pub(crate) color: Color,
+    pub(crate) width: f32,
+    pub(crate) dash: Vec<f32>,
+}
+
+/// Adds `axis`'s tick marks at `segments` to `decor`.
+fn axis_decor(decor: &mut Vec<DecorStroke>, axis: &Axis, segments: Vec<(Point, Point)>, theme: &Theme) {
+    if let (Some((_, width)), false) = (axis.tick_mark_style(), segments.is_empty())
+        && width > 0.0
+    {
+        decor.push(DecorStroke {
+            segments,
+            color: axis.border_style().and_then(|b| b.color).unwrap_or(theme.axis),
+            width,
+            dash: Vec::new(),
+        });
+    }
+}
+
+/// A value in `format` for a direct label: the plain format at a tenth of
+/// the tick step, trailing zeros dropped; other formats as they print.
+pub(crate) fn value_label(format: NumberFormat, v: f64, step: f64) -> String {
+    match format {
+        NumberFormat::Plain => value_text(v, step),
+        f => f.format(v, step / 10.0),
+    }
+}
+
+/// The scales a series can be drawn on: x, the primary and secondary y,
+/// and the ranks of a time-series x axis.
+#[derive(Clone, Copy)]
+struct Scales<'a> {
+    x: &'a Scale,
+    y: &'a Scale,
+    y2: Option<&'a Scale>,
+    ranks: Option<&'a [f64]>,
+}
+
+/// Chooses the x label rotation and stride within `(min, max)` degrees:
+/// horizontal when the labels fit and `min` is 0; else the smallest angle
+/// from 45° clamped to the limits at which rotated labels are apart; else
+/// a stride of [`THIN_STEPS`] (or larger) at that angle (horizontal when
+/// `max` is 0).
+///
+/// ```
+/// use chart_flat::layout::solve_rotation_within;
+///
+/// assert_eq!(solve_rotation_within(62.0, 86.0, 13.2, 8.0, 8, (0.0, 45.0)), (-45.0, 1));
+/// // Never rotated: thinned instead.
+/// assert_eq!(solve_rotation_within(62.0, 86.0, 13.2, 8.0, 8, (0.0, 0.0)), (0.0, 2));
+/// // Always at least 60°.
+/// assert_eq!(solve_rotation_within(200.0, 40.0, 13.2, 8.0, 8, (60.0, 90.0)), (-60.0, 1));
+/// ```
+#[must_use]
+pub fn solve_rotation_within(
+    spacing: f32,
+    max_width: f32,
+    line_h: f32,
+    gap: f32,
+    count: usize,
+    (min, max): (f32, f32),
+) -> (f32, usize) {
+    let (min, max) = (clamp_f32(min, 0.0, 90.0), clamp_f32(max, 0.0, 90.0));
+    if min <= 0.0 && max >= 45.0 {
+        return solve_rotation(spacing, max_width, line_h, gap, count);
+    }
+    if count <= 1 || !spacing.is_finite() || spacing <= 0.0 {
+        return (-min, 1);
+    }
+    let flat = |k: usize| max_width + gap <= spacing * k as f32;
+    let angle = clamp_f32(45.0, min, max.max(min));
+    let sin = angle.to_radians().sin();
+    let tilted = |k: usize| line_h + gap <= spacing * k as f32 * sin;
+    if min <= 0.0 && flat(1) {
+        return (0.0, 1);
+    }
+    let fits = |k: usize| if angle > 0.0 { tilted(k) } else { flat(k) };
+    let rot = if angle > 0.0 { -angle } else { 0.0 };
+    if let Some(k) = THIN_STEPS
+        .into_iter()
+        .take_while(|&k| k < count.max(2))
+        .find(|&k| fits(k))
+    {
+        return (rot, k);
+    }
+    let need = if angle > 0.0 {
+        (line_h + gap) / (spacing * sin)
+    } else {
+        (max_width + gap) / spacing
+    };
+    (rot, crate::num::to_count(need.ceil(), count).clamp(1, count))
 }
 
 /// Widens a linear or time `domain` so that `r` pixels fit at both ends of
@@ -1639,87 +2304,125 @@ pub(crate) struct LegendItem<'a> {
     pub(crate) hidden: bool,
 }
 
-/// Places the legend below `top` when the chart's legend mode shows it
-/// for `items`; returns the new top.
-#[expect(clippy::too_many_arguments, reason = "a private helper of the layouts")]
-pub(crate) fn legend_block(
+/// One legend entry, measured and placed relative to its block.
+struct FlowEntry<'a> {
+    item: LegendItem<'a>,
+    name: String,
+    ink: Color,
+    swatch_w: f32,
+    text_w: f32,
+    x: f32,
+    y: f32,
+    row: usize,
+}
+
+/// A legend measured and flowed: rows across `max_w` (top and bottom
+/// legends) or one column (left and right legends, at most `max_h` tall).
+struct FlowBlock<'a> {
+    entries: Vec<FlowEntry<'a>>,
+    row_widths: Vec<f32>,
+    width: f32,
+    height: f32,
+    row_h: f32,
+}
+
+/// The legend for `items` when the chart's legend mode shows it, flowed
+/// for its position: rows of at most [`MAX_LEGEND_ROWS`] across a top or
+/// bottom legend, one column (as many entries as fit `max_h`, at most a
+/// third of the canvas wide) for a left or right one.
+fn legend_flow<'a>(
     chart: &Chart,
     theme: &Theme,
     text: &mut TextEngine<'_>,
-    labels: &mut Vec<PlacedLabel>,
-    legend: &mut Vec<LegendEntry>,
-    items: Vec<LegendItem<'_>>,
-    top: f32,
+    items: Vec<LegendItem<'a>>,
     w: f32,
-) -> f32 {
+    max_h: f32,
+) -> Option<FlowBlock<'a>> {
     let show = match chart.legend {
         LegendMode::Auto => items.len() > 1,
         LegendMode::Show => !items.is_empty(),
         LegendMode::Hide => false,
     };
     if !show {
-        return top;
+        return None;
     }
     let row_h = theme.legend_row.max(theme.label_size * LINE_HEIGHT);
-    let (x_start, x_end) = (theme.padding, (w - theme.padding).max(theme.padding + 1.0));
-    let (mut x, mut row) = (x_start, 0usize);
+    let column = matches!(
+        chart.legend_position,
+        crate::LegendPosition::Left | crate::LegendPosition::Right
+    );
+    let max_rows = if column {
+        crate::num::to_count(max_h / row_h, items.len()).max(1)
+    } else {
+        MAX_LEGEND_ROWS
+    };
+    let x_end = (w - 2.0 * theme.padding).max(1.0);
+    let col_max = (w / 3.0).max(40.0);
+    let (mut x, mut row) = (0.0f32, 0usize);
+    let mut entries = Vec::new();
+    let mut row_widths = vec![0.0f32];
     for item in items {
         let name = truncate_chars(item.name, chart.limits.max_label_chars);
-        let tw = text.width(&name, theme.label_size, 400);
         let sw = if item.shape == SwatchShape::Line && item.icon.is_none() {
             12.0
         } else {
             SWATCH
         };
-        let entry_w = sw + LEGEND_SWATCH_GAP + tw + LEGEND_ITEM_GAP;
-        if x > x_start && x + entry_w - LEGEND_ITEM_GAP > x_end {
-            row += 1;
-            x = x_start;
+        let mut tw = text.width(&name, theme.label_size, 400);
+        if column {
+            tw = tw.min(col_max - sw - LEGEND_SWATCH_GAP);
         }
-        if row >= MAX_LEGEND_ROWS {
+        let entry_w = sw + LEGEND_SWATCH_GAP + tw;
+        if column {
+            if !entries.is_empty() {
+                row += 1;
+            }
+        } else if x > 0.0 && x + entry_w > x_end {
+            row += 1;
+            x = 0.0;
+        }
+        if row >= max_rows {
             break;
         }
-        let cy = top + row as f32 * row_h + row_h / 2.0;
+        if row_widths.len() <= row {
+            row_widths.push(0.0);
+        }
+        let (ex, ey) = if column {
+            (0.0, row as f32 * row_h)
+        } else {
+            (x, row as f32 * row_h)
+        };
+        if let Some(rw) = row_widths.get_mut(row) {
+            *rw = if column { rw.max(entry_w) } else { ex + entry_w };
+        }
         let ink = if item.hidden {
             theme.text_muted.with_opacity(HIDDEN_LEGEND_OPACITY)
         } else {
             theme.text_muted
         };
-        labels.push(label(
+        entries.push(FlowEntry {
+            item,
             name,
-            x + sw + LEGEND_SWATCH_GAP,
-            cy + theme.label_size * 0.35,
-            theme.label_size,
-            400,
-            tw,
-            Anchor::Start,
-            0.0,
             ink,
-        ));
-        legend.push(LegendEntry {
-            series: item.series,
-            slice: item.slice,
-            swatch: Rect::from_xywh(x, cy - SWATCH / 2.0, sw, SWATCH),
-            shape: item.shape,
-            color: item.color,
-            icon: item.icon,
-            label: labels.len() - 1,
-            hidden: item.hidden,
-            bounds: Rect {
-                x0: x,
-                y0: cy - row_h / 2.0,
-                x1: x + sw + LEGEND_SWATCH_GAP + tw,
-                y1: cy + row_h / 2.0,
-            },
+            swatch_w: sw,
+            text_w: tw,
+            x: ex,
+            y: ey,
+            row,
         });
-        x += entry_w;
+        x += entry_w + LEGEND_ITEM_GAP;
     }
-    let rows = if legend.is_empty() {
-        0
-    } else {
-        (row + 1).min(MAX_LEGEND_ROWS)
-    };
-    top + rows as f32 * row_h + if rows > 0 { theme.label_gap } else { 0.0 }
+    if entries.is_empty() {
+        return None;
+    }
+    let rows = row + 1;
+    Some(FlowBlock {
+        width: row_widths.iter().copied().fold(0.0, f32::max),
+        height: rows as f32 * row_h,
+        entries,
+        row_widths,
+        row_h,
+    })
 }
 
 /// Pixel geometry and hit items for every series. A series' presence (its
@@ -1736,9 +2439,12 @@ fn mark_geometry(
     state: Option<&ChartState>,
     theme: &Theme,
     colors: &[Color],
-    (x_scale, y_scale): (&Scale, &Scale),
+    sc: Scales<'_>,
     plot: Rect,
 ) -> Result<(Vec<SeriesGeometry>, Vec<HitItem>), ChartError> {
+    let x_scale = sc.x;
+    // A time-series x axis places points by rank.
+    let x_pos = |x: f64| sc.ranks.map_or(x, |r| rank_of(r, x));
     let cancel = chart.cancel.as_deref();
     let visible = |i: usize| shown.get(i).copied().unwrap_or(true);
     let presence = |i: usize| {
@@ -1748,13 +2454,17 @@ fn mark_geometry(
             .filter(|v| v.is_finite())
             .map_or(if visible(i) { 1.0 } else { 0.0 }, |v| clamp_f32(v, 0.0, 1.0))
     };
-    let (dlo, dhi) = y_scale.domain();
-    let base_value = if y_scale.kind() == ScaleKind::Log {
-        dlo
-    } else {
-        clamp_f64(0.0, dlo, dhi)
+    // Each y axis has its own baseline (zero, or the domain's bottom).
+    let base_of = |y: &Scale| {
+        let (dlo, dhi) = y.domain();
+        let v = if y.kind() == ScaleKind::Log {
+            dlo
+        } else {
+            clamp_f64(0.0, dlo, dhi)
+        };
+        (v, y.map(v).unwrap_or(plot.y1))
     };
-    let baseline = y_scale.map(base_value).unwrap_or(plot.y1);
+    let bases = [base_of(sc.y), base_of(sc.y2.unwrap_or(sc.y))];
     let bar_series: Vec<usize> = chart
         .series
         .iter()
@@ -1764,10 +2474,11 @@ fn mark_geometry(
         .collect();
     let n_cat = clamp_f64(x_scale.domain().1 - x_scale.domain().0, 1.0, 1.0e9) as usize;
     let stack_slots = if chart.stacked { n_cat.min(1 << 20) } else { 0 };
-    let mut pos_acc = vec![0.0f64; stack_slots];
+    // Stacks per y axis: positive and negative accumulators, and the
+    // outer segment of each stack so far ((geometry, bar) per slot).
+    let mut pos_acc = [vec![0.0f64; stack_slots], vec![0.0f64; stack_slots]];
     let mut neg_acc = pos_acc.clone();
-    // The outer segment of each stack so far: (geometry, bar) per slot.
-    let mut pos_top: Vec<Option<(usize, usize)>> = vec![None; stack_slots];
+    let mut pos_top: [Vec<Option<(usize, usize)>>; 2] = [vec![None; stack_slots], vec![None; stack_slots]];
     let mut neg_top = pos_top.clone();
     // Bar widths: at most `bar_max_width`, `bar_gap` apart, centered in
     // the band; leftover band space stays empty. Grouped bars take a slot
@@ -1823,6 +2534,15 @@ fn mark_geometry(
             .map_or(1.0, |o| clamp_f32(o, 0.0, 1.0))
             * presence;
         let hittable = visible(i);
+        // The series' y axis: the secondary one when it exists.
+        let ax = usize::from(s.y_axis_id() == AxisId::Secondary && sc.y2.is_some());
+        let y_scale = if ax == 1 { sc.y2.unwrap_or(sc.y) } else { sc.y };
+        let reversed = if ax == 1 {
+            chart.y2_axis.is_reversed()
+        } else {
+            chart.y_axis.is_reversed()
+        };
+        let (base_value, baseline) = bases.get(ax).copied().unwrap_or(bases[0]);
         let value = |j: usize, y: f64| {
             override_values
                 .and_then(|v| v.get(j))
@@ -1872,7 +2592,9 @@ fn mark_geometry(
                 (before, bar_w * presence)
             };
             for (j, p) in c.points.iter().enumerate() {
-                let Some(cx) = x_scale.map(p.x.floor()) else { continue };
+                let Some(cx) = x_scale.map(x_pos(p.x.floor())) else {
+                    continue;
+                };
                 if !reveal.shows(cx) {
                     continue;
                 }
@@ -1881,9 +2603,9 @@ fn mark_geometry(
                 let (from, to) = match slot {
                     Some(slot_i) => {
                         let acc = if v >= 0.0 {
-                            pos_acc.get_mut(slot_i)
+                            pos_acc.get_mut(ax).and_then(|a| a.get_mut(slot_i))
                         } else {
-                            neg_acc.get_mut(slot_i)
+                            neg_acc.get_mut(ax).and_then(|a| a.get_mut(slot_i))
                         };
                         match acc {
                             Some(a) => {
@@ -1901,7 +2623,10 @@ fn mark_geometry(
                     continue;
                 };
                 let x0 = cx - group_w / 2.0 + offset * (bar_w + gap);
-                let negative = to < from;
+                // Which end is the bar's tip in pixels (a reversed axis
+                // grows positive bars downwards).
+                let data_negative = to < from;
+                let negative = data_negative != reversed;
                 let mut rect = Rect {
                     x0,
                     y0: y_from.min(y_to),
@@ -1931,8 +2656,8 @@ fn mark_geometry(
                 // morphing through 0) is invisible: it must not take the
                 // rounded cap from the visible segment below it.
                 if let Some(slot_i) = slot.filter(|_| to != from) {
-                    let tops = if negative { &mut neg_top } else { &mut pos_top };
-                    if let Some(t) = tops.get_mut(slot_i) {
+                    let tops = if data_negative { &mut neg_top } else { &mut pos_top };
+                    if let Some(t) = tops.get_mut(ax).and_then(|t| t.get_mut(slot_i)) {
                         *t = Some((out.len(), g.bars.len()));
                     }
                 }
@@ -1954,7 +2679,7 @@ fn mark_geometry(
                 }
                 let v = value(j, p.y);
                 let x = x_value(j, p.x);
-                let (Some(px), Some(py)) = (x_scale.map(x), y_scale.map(v)) else {
+                let (Some(px), Some(py)) = (x_scale.map(x_pos(x)), y_scale.map(v)) else {
                     // A point the scale cannot show (log of a value <= 0).
                     need_break = true;
                     continue;
@@ -2008,7 +2733,7 @@ fn mark_geometry(
         out.push(g);
     }
     // Round only the outer end of each stack.
-    for (gi, bi) in pos_top.into_iter().chain(neg_top).flatten() {
+    for (gi, bi) in pos_top.into_iter().chain(neg_top).flatten().flatten() {
         if let Some(r) = out.get_mut(gi).and_then(|g| g.bar_round.get_mut(bi)) {
             *r = true;
         }

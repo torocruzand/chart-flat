@@ -101,6 +101,19 @@ fn clamp_degrees(degrees: f64, default: f64) -> f64 {
     }
 }
 
+/// Which y axis a series is measured on (see [`Series::y_axis`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum AxisId {
+    /// The primary y axis ([`Chart::y_axis`](crate::Chart::y_axis), left by
+    /// default).
+    #[default]
+    Primary,
+    /// The secondary y axis ([`Chart::y2_axis`](crate::Chart::y2_axis),
+    /// right by default).
+    Secondary,
+}
+
 /// Inner radius ratio of [`Series::donut`].
 pub const DONUT_INNER_RADIUS: f32 = 0.60;
 
@@ -124,6 +137,7 @@ pub struct Series {
     corner_radius: Option<f32>,
     rotation: f64,
     circumference: f64,
+    y_axis: AxisId,
     center_title: Option<String>,
     center_subtitle: Option<String>,
 }
@@ -158,6 +172,7 @@ impl Series {
             corner_radius: None,
             rotation: DEFAULT_ROTATION,
             circumference: FULL_CIRCLE,
+            y_axis: AxisId::Primary,
             center_title: None,
             center_subtitle: None,
         }
@@ -250,6 +265,38 @@ impl Series {
     pub fn corner_radius(mut self, px: f32) -> Self {
         self.corner_radius = Some(px);
         self
+    }
+
+    /// Measures the series on the primary or the secondary y axis, for
+    /// dual-unit charts (revenue in dollars on the left, margin in percent
+    /// on the right). The secondary axis is drawn on the right with its own
+    /// domain, ticks, title and format ([`Chart::y2_axis`]); bars on both
+    /// axes share their groups, and each axis stacks its own bars.
+    ///
+    /// ```
+    /// use chart_flat::{AxisId, Chart, Series};
+    ///
+    /// let chart = Chart::new(480, 300)
+    ///     .categories(["Q1", "Q2", "Q3"])
+    ///     .series(Series::bar("revenue", vec![120.0, 180.0, 150.0]))
+    ///     .series(Series::line("margin %", vec![12.0, 18.0, 15.0]).y_axis(AxisId::Secondary));
+    /// let layout = chart.layout()?;
+    /// let y2 = layout.y2_scale.unwrap();
+    /// assert!(y2.domain().1 < 30.0 && layout.y_scale.domain().1 >= 180.0);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    ///
+    /// [`Chart::y2_axis`]: crate::Chart::y2_axis
+    #[must_use]
+    pub fn y_axis(mut self, axis: AxisId) -> Self {
+        self.y_axis = axis;
+        self
+    }
+
+    /// The y axis the series is measured on.
+    #[must_use]
+    pub fn y_axis_id(&self) -> AxisId {
+        self.y_axis
     }
 
     /// Start angle of a pie or donut in degrees, measured clockwise from 3

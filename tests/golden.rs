@@ -519,3 +519,96 @@ fn keyframes_hover() {
     let to_chart = chart.pointer_at(Some((pts[3].x, pts[3].y)));
     check_keyframes("hover_move", &to_chart, &from, Easing::CubicOut);
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn axes_and_labelling() {
+    use chart_flat::{Align, AxisId, AxisPosition, LegendPosition, NumberFormat};
+    // Dual axes: revenue in compact dollars on the left, margin in percent
+    // on the right; dashed gridlines, tick marks, a border, a centered
+    // title and subtitle, the legend at the bottom.
+    let dual = Chart::new(420, 280)
+        .glyph_outliner(font())
+        .title("Revenue and margin")
+        .subtitle("FY2026, by quarter")
+        .title_align(Align::Center)
+        .legend_position(LegendPosition::Bottom)
+        .legend_align(Align::Center)
+        .categories(["Q1", "Q2", "Q3", "Q4"])
+        .y_axis(
+            Axis::new()
+                .format(NumberFormat::Currency('$'))
+                .grid_dash(&[4.0, 3.0])
+                .tick_marks(5.0, 1.0)
+                .border(1.0, None, &[]),
+        )
+        .y2_axis(Axis::new().format(NumberFormat::Percent).suggested_max(0.3))
+        .series(Series::bar("revenue", vec![120_000.0, 180_000.0, 150_000.0, 210_000.0]))
+        .series(Series::line("margin", vec![0.12, 0.18, 0.15, 0.22]).y_axis(AxisId::Secondary));
+    check("axes_dual", &dual);
+    // The x axis on top, the y axis reversed and on the right, multiline
+    // category labels, grace headroom, the legend on the right.
+    let flipped = Chart::new(420, 280)
+        .glyph_outliner(font())
+        .title("Ranking (1 is best)")
+        .legend_position(LegendPosition::Right)
+        .categories(["Week\n1", "Week\n2", "Week\n3", "Week\n4", "Week\n5"])
+        .x_axis(
+            Axis::new()
+                .kind(chart_flat::ScaleKind::Categorical)
+                .position(AxisPosition::Top),
+        )
+        .y_axis(
+            Axis::new()
+                .reverse(true)
+                .position(AxisPosition::Right)
+                .min(1.0)
+                .max(10.0),
+        )
+        .series(Series::line("team a", vec![5.0, 3.0, 2.0, 2.0, 1.0]))
+        .series(Series::line("team b", vec![8.0, 7.0, 9.0, 6.0, 4.0]));
+    check("axes_flipped", &flipped);
+    // Compact numbers, grace and a suggested minimum.
+    let compact = Chart::new(420, 260)
+        .glyph_outliner(font())
+        .title("Monthly active users")
+        .y_axis(Axis::new().format(NumberFormat::Compact).grace(0.2).suggested_min(0.0))
+        .series(Series::area("users", vec![1.2e6, 1.5e6, 1.4e6, 2.1e6, 2.6e6, 2.4e6]));
+    check("axes_compact_grace", &compact);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
+fn time_axes() {
+    use chart_flat::TimeUnit;
+    // A year of weekly points in milliseconds: calendar month ticks.
+    let jan = 1_704_067_200_000.0; // 2024-01-01
+    let week = 7.0 * 86_400_000.0;
+    let xs: Vec<f64> = (0..52).map(|i| jan + f64::from(i) * week).collect();
+    let ys: Vec<f64> = (0..52).map(|i| 50.0 + 20.0 * (f64::from(i) / 8.0).sin()).collect();
+    let time = Chart::new(420, 260)
+        .glyph_outliner(font())
+        .title("Weekly signups, 2024")
+        .x_axis(Axis::time().time_unit(TimeUnit::Milliseconds))
+        .series(Series::line("signups", ys).with_x(xs));
+    check("time_months", &time);
+    // Trading days with weekend gaps: a time series spaces them evenly.
+    let day = 86_400.0;
+    let start = 1_704_153_600.0; // 2024-01-02, a Tuesday
+    let days: Vec<f64> = (0..30)
+        .map(|i| start + f64::from(i) * day)
+        .filter(|t| {
+            let weekday = ((t / day).floor() as i64 + 4).rem_euclid(7); // 0 = Sunday
+            weekday != 0 && weekday != 6
+        })
+        .collect();
+    let prices: Vec<f64> = (0..days.len())
+        .map(|i| 100.0 + (i as f64 * 0.7).sin() * 6.0 + i as f64 * 0.4)
+        .collect();
+    let series = Chart::new(420, 260)
+        .glyph_outliner(font())
+        .title("Closing price (trading days)")
+        .x_axis(Axis::timeseries())
+        .series(Series::line("close", prices).with_x(days));
+    check("timeseries_trading_days", &series);
+}

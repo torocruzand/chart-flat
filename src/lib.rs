@@ -84,10 +84,10 @@ pub use svg_flat;
 use svg_flat::{GlyphOutliner, Pixmap, RasterOptions, Rasterizer, RenderLimits, SvgDocument, SvgError, VectorScene};
 
 pub use anim::{AnimationState, ChartState, Easing, Hover};
-pub use data::{Mark, Series};
+pub use data::{AxisId, Mark, Series};
 pub use hit::{HitResult, HitTarget};
 pub use layout::ChartLayout;
-pub use scale::{Axis, ScaleKind};
+pub use scale::{Axis, AxisPosition, NumberFormat, ScaleKind, TimeUnit};
 pub use theme::{HoverStyle, Theme, TooltipStyle};
 pub use tooltip::{Tooltip, TooltipMode};
 
@@ -225,6 +225,34 @@ setters!(ChartLimits {
     max_canvas_pixels: u64,
 });
 
+/// Horizontal alignment of the title or the legend rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum Align {
+    /// At the left edge (the default for the title and legend).
+    #[default]
+    Start,
+    /// Centered.
+    Center,
+    /// At the right edge.
+    End,
+}
+
+/// Where the legend is placed (Chart.js `legend.position`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum LegendPosition {
+    /// Under the title (the default).
+    #[default]
+    Top,
+    /// Under the plot and the x axis.
+    Bottom,
+    /// A column left of the plot.
+    Left,
+    /// A column right of the plot.
+    Right,
+}
+
 /// When the legend is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
@@ -327,6 +355,11 @@ pub struct Chart {
     pub(crate) categories: Vec<String>,
     pub(crate) x_axis: Axis,
     pub(crate) y_axis: Axis,
+    pub(crate) y2_axis: Axis,
+    pub(crate) subtitle: Option<String>,
+    pub(crate) title_align: Align,
+    pub(crate) legend_position: LegendPosition,
+    pub(crate) legend_align: Align,
     pub(crate) theme: Theme,
     pub(crate) limits: ChartLimits,
     pub(crate) stacked: bool,
@@ -390,6 +423,11 @@ impl Chart {
             categories: Vec::new(),
             x_axis: Axis::new(),
             y_axis: Axis::new(),
+            y2_axis: Axis::new(),
+            subtitle: None,
+            title_align: Align::Start,
+            legend_position: LegendPosition::Top,
+            legend_align: Align::Start,
             theme: Theme::light(),
             limits: ChartLimits::default(),
             stacked: false,
@@ -753,6 +791,56 @@ impl Chart {
         self.touch()
     }
 
+    /// Sets the secondary y axis, drawn on the right for series measured on
+    /// [`AxisId::Secondary`] (see [`Series::y_axis`]). Its gridlines are
+    /// off unless [`Axis::grid`] turns them on.
+    #[must_use]
+    pub fn y2_axis(mut self, axis: Axis) -> Self {
+        self.y2_axis = axis;
+        self.touch()
+    }
+
+    /// Sets a subtitle, drawn under the title in the secondary ink.
+    #[must_use]
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self.touch()
+    }
+
+    /// Aligns the title and subtitle (Chart.js `title.align`).
+    #[must_use]
+    pub fn title_align(mut self, align: Align) -> Self {
+        self.title_align = align;
+        self.touch()
+    }
+
+    /// Places the legend above, below, left or right of the plot.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, LegendPosition, Series};
+    ///
+    /// let chart = Chart::new(480, 300)
+    ///     .legend_position(LegendPosition::Right)
+    ///     .series(Series::line("a", vec![1.0, 2.0]))
+    ///     .series(Series::line("b", vec![2.0, 1.0]));
+    /// let l = chart.layout()?;
+    /// assert!(l.legend.iter().all(|e| e.swatch.x0 > l.plot.x1));
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn legend_position(mut self, position: LegendPosition) -> Self {
+        self.legend_position = position;
+        self.touch()
+    }
+
+    /// Aligns the legend's rows (top and bottom legends) or its column
+    /// (left and right legends, vertically).
+    #[must_use]
+    pub fn legend_align(mut self, align: Align) -> Self {
+        self.legend_align = align;
+        self.touch()
+    }
+
     /// Sets the theme.
     #[must_use]
     pub fn theme(mut self, theme: Theme) -> Self {
@@ -882,6 +970,7 @@ impl Chart {
         if layout.pie.is_none() {
             state.y_domain = animated_domain(&layout.y_scale);
             state.x_domain = animated_domain(&layout.x_scale);
+            state.y2_domain = layout.y2_scale.as_ref().and_then(animated_domain);
             state.plot = Some(layout.plot);
         }
         state.hover = self.pointer_hover(&layout);
@@ -992,6 +1081,11 @@ impl Chart {
             }
             if same(&old.x_scale, &new.x_scale) {
                 out.x_domain = animated_domain(&old.x_scale).or(out.x_domain);
+            }
+            if let (Some(a), Some(b)) = (&old.y2_scale, &new.y2_scale)
+                && same(a, b)
+            {
+                out.y2_domain = animated_domain(a).or(out.y2_domain);
             }
             if (old.width, old.height) == (new.width, new.height) {
                 out.plot = Some(old.plot);

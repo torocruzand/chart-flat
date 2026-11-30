@@ -160,6 +160,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   documents the supported hosts (CPU, egui, Slint, GPU renderers, the
   web).
 
+- Chart.js axis parity:
+  - `Axis::reverse`, `begin_at_zero`, `suggested_min` / `suggested_max`,
+    `grace` (fractional headroom), `position` (`AxisPosition`: x on
+    top, y on the right), `tick_padding` and `rotation(min, max)`.
+  - Styling: `grid_dash`, `border(width, color, dash)` and
+    `tick_marks(length, width)`.
+  - Multiline tick labels (`\n`, up to `layout::MAX_LABEL_LINES`).
+  - `NumberFormat` (`Plain`, `Compact` 1.2k/3.4M, `Percent`,
+    `Currency(char)`) for tick labels, direct labels and tooltip values.
+- Dual y axes: `Series::y_axis(AxisId::Secondary)` and `Chart::y2_axis`.
+  The secondary axis has its own domain, ticks, title, format and
+  stacks, is drawn on the right, and appears in `ChartLayout::y2_scale`
+  and `ChartState::y2_domain` (animated).
+- Titles and legends: `Chart::subtitle`, `Chart::title_align`,
+  `Chart::legend_position` (`LegendPosition::Top`, `Bottom`, `Left`,
+  `Right`) and `Chart::legend_align` (`Align`).
+- Time axes: `Axis::time()`, `Axis::timeseries()` (points evenly spaced
+  in data order, so weekends and outages take no room) and
+  `Axis::time_unit(TimeUnit::Milliseconds)`. `scale::time_ticks` steps
+  through calendar months (1, 2, 3, 6) and years instead of 30- and
+  365-day approximations.
+
 ### Changed
 
 - `ChartState` has new public fields (`xs`, `marker_scale`, `reveal`,

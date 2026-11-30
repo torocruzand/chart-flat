@@ -476,9 +476,21 @@ fn title_of(chart: &Chart, layout: &ChartLayout, hit: &HitResult) -> String {
     match layout.x_scale.kind() {
         ScaleKind::Categorical => category(hit.x).unwrap_or_else(|| number(hit.x)),
         ScaleKind::Time => {
+            let ps = chart.x_axis.time_unit_setting().per_second();
             let (lo, hi) = layout.x_scale.domain();
             // Dates on long spans, times of day on short ones.
-            format_time(hit.x, if hi - lo > 3.0 * 86_400.0 { 86_400.0 } else { 60.0 })
+            format_time(
+                hit.x / ps,
+                if (hi - lo) / ps > 3.0 * 86_400.0 {
+                    86_400.0
+                } else {
+                    60.0
+                },
+            )
+        }
+        _ if chart.x_axis.is_timeseries() => {
+            let ps = chart.x_axis.time_unit_setting().per_second();
+            format_time(hit.x / ps, 60.0)
         }
         ScaleKind::Linear | ScaleKind::Log => number(hit.x),
     }
@@ -500,7 +512,14 @@ fn row_of(chart: &Chart, layout: &ChartLayout, t: &HitResult) -> Option<(String,
         let value = format!("{} ({})", number(t.y), crate::polar::percent(slice.fraction));
         return Some((line(value), slice.color));
     }
-    Some((line(number(t.y)), layout.series.get(t.series)?.color))
+    // In the series' y axis format.
+    let secondary = chart.series.get(t.series)?.y_axis_id() == crate::AxisId::Secondary && layout.y2_scale.is_some();
+    let [f1, f2] = layout.y_formats;
+    let value = match if secondary { f2 } else { f1 } {
+        crate::NumberFormat::Plain => number(t.y),
+        f => f.format(t.y, (t.y.abs() * 1e-3).max(f64::MIN_POSITIVE)),
+    };
+    Some((line(value), layout.series.get(t.series)?.color))
 }
 
 /// A value at about four significant digits, trailing zeros dropped.

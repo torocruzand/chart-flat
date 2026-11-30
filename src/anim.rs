@@ -230,6 +230,8 @@ pub struct ChartState {
     /// The x scale's domain, as [`y_domain`](Self::y_domain) (categorical
     /// axes keep their own).
     pub x_domain: Option<(f64, f64)>,
+    /// The secondary y scale's domain, as [`y_domain`](Self::y_domain).
+    pub y2_domain: Option<(f64, f64)>,
     /// The plot rectangle in pixels: animating it lets the margins follow
     /// a transition (tick labels of a different width, a legend that
     /// wraps differently) instead of snapping on the first frame. `None`,
@@ -256,6 +258,7 @@ impl Default for ChartState {
             visibility: Vec::new(),
             y_domain: None,
             x_domain: None,
+            y2_domain: None,
             plot: None,
             hover: Vec::new(),
         }
@@ -337,6 +340,7 @@ impl ChartState {
         self.reveal = clamp_f32(a + (b - a) * t, 0.0, 1.0);
         self.y_domain = lerp_domain(from.y_domain, to.y_domain, f64::from(t));
         self.x_domain = lerp_domain(from.x_domain, to.x_domain, f64::from(t));
+        self.y2_domain = lerp_domain(from.y2_domain, to.y2_domain, f64::from(t));
         self.plot = lerp_rect(from.plot, to.plot, t);
         lerp_hover(&mut self.hover, &from.hover, &to.hover, t);
     }

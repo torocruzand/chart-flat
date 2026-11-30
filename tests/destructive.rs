@@ -354,6 +354,7 @@ fn mismatched_lengths() {
         visibility: vec![f32::NAN, f32::INFINITY, -f32::INFINITY, 7.0, 0.5],
         y_domain: Some((f64::MAX, f64::MIN)),
         x_domain: Some((1.0, 1.0)),
+        y2_domain: Some((f64::NAN, -1.0)),
         plot: Some(Rect {
             x0: -10.0,
             y0: 5.0,
@@ -797,5 +798,80 @@ fn hostile_crosshair_settings_and_domain_transitions() {
             a.x0 >= 0.0 && a.y0 >= 0.0 && a.x1 <= w as f32 && a.y1 <= h as f32,
             "{a:?}"
         );
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "hundreds of layouts and frames; too slow under Miri")]
+fn hostile_axis_options() {
+    use chart_flat::{Align, AxisId, AxisPosition, LegendPosition, NumberFormat, TimeUnit};
+    let axes = |v: f64, f: f32| {
+        Axis::new()
+            .suggested_min(v)
+            .suggested_max(-v)
+            .grace(v)
+            .reverse(true)
+            .format(NumberFormat::Currency('\u{0}'))
+            .grid_dash(&[f, -f, f32::NAN, 1e30, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+            .border(f, None, &[f; 100])
+            .tick_marks(f, f)
+            .tick_padding(f)
+            .rotation(f, -f)
+    };
+    for &v in &HOSTILE {
+        for f in [f32::NAN, f32::INFINITY, -1.0, 0.0, 1e30] {
+            for pos in [
+                AxisPosition::Top,
+                AxisPosition::Right,
+                AxisPosition::Left,
+                AxisPosition::Auto,
+            ] {
+                let c = Chart::new(240, 160)
+                    .title("t")
+                    .subtitle("s\n".repeat(1000))
+                    .title_align(Align::End)
+                    .legend_position(LegendPosition::Left)
+                    .legend_align(Align::Center)
+                    .x_axis(axes(v, f).position(pos))
+                    .y_axis(axes(v, f).position(pos).format(NumberFormat::Compact))
+                    .y2_axis(axes(-v, f).format(NumberFormat::Percent))
+                    .categories(["a\nb\nc\nd\ne\nf", "g"])
+                    .series(Series::bar("b", vec![v, 1.0]))
+                    .series(Series::line("l", vec![v, -v]).y_axis(AxisId::Secondary));
+                attack(&c);
+            }
+        }
+        for unit in [TimeUnit::Seconds, TimeUnit::Milliseconds] {
+            for x in [Axis::time(), Axis::timeseries()] {
+                let c =
+                    chart_of(Series::line("t", vec![1.0, 2.0, v]).with_x(vec![v, -v, 0.0])).x_axis(x.time_unit(unit));
+                attack(&c);
+            }
+        }
+    }
+    // A million points on a time series: ranks are bounded by the drawn
+    // points (LTTB), not the input.
+    let xs: Vec<f64> = (0..1_000_000).map(|i| f64::from(i) * 60.0).collect();
+    let ys: Vec<f64> = xs.iter().map(|x| (x / 6000.0).sin()).collect();
+    let c = Chart::new(400, 240)
+        .x_axis(Axis::timeseries())
+        .series(Series::line("big", ys).with_x(xs));
+    let l = c.layout().unwrap();
+    assert!(l.series[0].points.len() <= ChartLimits::default().max_render_points);
+    assert_sane(&c.to_scene().unwrap());
+    // Every legend position on tiny canvases.
+    for pos in [
+        LegendPosition::Top,
+        LegendPosition::Bottom,
+        LegendPosition::Left,
+        LegendPosition::Right,
+    ] {
+        for (w, h) in [(1, 1), (20, 10), (120, 80)] {
+            let c = Chart::new(w, h)
+                .legend_position(pos)
+                .series(Series::line("a".repeat(500), vec![1.0, 2.0]))
+                .series(Series::line("b", vec![2.0, 1.0]));
+            attack(&c);
+        }
     }
 }

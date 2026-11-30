@@ -199,7 +199,7 @@ The two animation examples also write frame strips (progress 0, 0.25,
 ### Interactive playground
 
 [`examples/playground`](examples/playground/README.md) is a desktop app,
-*Rust Charts — Chart Playground*. It has every chart type and feature
+*chart-flat — Chart Playground*. It has every chart type and feature
 with switchable variants, a search box, a light/dark switch, live hover
 and tooltips, clickable legends, a replay button, and a code snippet and
 description for each example. It runs on three GUI backends:

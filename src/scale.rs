@@ -52,6 +52,170 @@ pub enum ScaleKind {
     Categorical,
 }
 
+/// How tick labels (and tooltip values on the y axes) print numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum NumberFormat {
+    /// Decimals as the tick step needs (`1250`, `0.25`).
+    #[default]
+    Plain,
+    /// Thousands, millions, billions and trillions shortened (`1.2k`,
+    /// `3.4M`, `5B`, `2T`).
+    Compact,
+    /// The value times 100 with a `%` sign (`0.25` → `25%`).
+    Percent,
+    /// A currency symbol before a compact amount (`$1.2k`, `€30`); the
+    /// minus sign goes before the symbol.
+    Currency(char),
+}
+
+impl NumberFormat {
+    /// `v` printed with this format, at the precision a tick `step` needs.
+    ///
+    /// ```
+    /// use chart_flat::scale::NumberFormat;
+    ///
+    /// assert_eq!(NumberFormat::Compact.format(1_250.0, 250.0), "1.25k");
+    /// assert_eq!(NumberFormat::Compact.format(3_000_000.0, 1e6), "3M");
+    /// assert_eq!(NumberFormat::Percent.format(0.25, 0.05), "25%");
+    /// assert_eq!(NumberFormat::Currency('$').format(-1_500.0, 500.0), "-$1.5k");
+    /// assert_eq!(NumberFormat::Plain.format(2.5, 0.5), "2.5");
+    /// ```
+    #[must_use]
+    pub fn format(self, v: f64, step: f64) -> String {
+        if !v.is_finite() {
+            return String::new();
+        }
+        let step = if step.is_finite() && step > 0.0 {
+            step
+        } else {
+            v.abs().max(1.0)
+        };
+        match self {
+            NumberFormat::Plain => format_number(v, decimals_for(step), step),
+            NumberFormat::Percent => {
+                let (v, step) = (v * 100.0, step * 100.0);
+                format!("{}%", format_number(v, step_decimals(step), step))
+            }
+            NumberFormat::Compact => compact(v, step),
+            NumberFormat::Currency(c) => {
+                let body = compact(v.abs(), step);
+                if v < 0.0 && body != "0" {
+                    format!("-{c}{body}")
+                } else {
+                    format!("{c}{body}")
+                }
+            }
+        }
+    }
+}
+
+/// Decimals that print every multiple of `step` exactly (at most 6): 1
+/// for 2.5, 2 for 0.25, 0 for 5.
+fn step_decimals(step: f64) -> usize {
+    let base = decimals_for(step);
+    (base..=6)
+        .find(|&d| {
+            let scaled = step * pow10(i32::try_from(d).unwrap_or(0));
+            (scaled - scaled.round()).abs() <= scaled.abs() * 1e-9 + 1e-9
+        })
+        .unwrap_or(6)
+}
+
+/// `v` with a k / M / B / T suffix, trailing zeros dropped.
+fn compact(v: f64, step: f64) -> String {
+    const UNITS: [(f64, &str); 4] = [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "k")];
+    let (div, suffix) = UNITS.iter().copied().find(|&(d, _)| v.abs() >= d).unwrap_or((1.0, ""));
+    let (v, step) = (v / div, step / div);
+    let s = format_number(v, step_decimals(step).min(3), step);
+    let s = if s.contains('.') && !s.contains('e') {
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        s
+    };
+    format!("{s}{suffix}")
+}
+
+/// Where an axis is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum AxisPosition {
+    /// The usual side: bottom for the x axis, left for the y axis (right
+    /// for the secondary y axis).
+    #[default]
+    Auto,
+    /// Above the plot (x axis).
+    Top,
+    /// Below the plot (x axis).
+    Bottom,
+    /// Left of the plot (y axes).
+    Left,
+    /// Right of the plot (y axes).
+    Right,
+}
+
+/// The unit of the values on a time axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum TimeUnit {
+    /// Seconds since the Unix epoch.
+    #[default]
+    Seconds,
+    /// Milliseconds since the Unix epoch (JavaScript's `Date.now()`).
+    Milliseconds,
+}
+
+impl TimeUnit {
+    /// Data units per second.
+    #[must_use]
+    pub fn per_second(self) -> f64 {
+        match self {
+            TimeUnit::Seconds => 1.0,
+            TimeUnit::Milliseconds => 1000.0,
+        }
+    }
+}
+
+/// The axis line along the plot edge (Chart.js `border`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisBorder {
+    /// Width in pixels (0 for none).
+    pub width: f32,
+    /// Color; `None` for the theme's axis color.
+    pub color: Option<svg_flat::Color>,
+    /// Dash pattern in pixels (empty for solid).
+    pub dash: Vec<f32>,
+}
+
+/// Most entries read from a dash pattern.
+pub const MAX_DASH: usize = 8;
+
+/// A dash pattern with every entry finite and in `0..=1000` px, at most
+/// [`MAX_DASH`] entries; empty (solid) when nothing usable is left or the
+/// entries add up to under [`MIN_DASH_PERIOD`] (a tiny period would cut a
+/// line into millions of dashes).
+pub(crate) fn sanitize_dash(dash: &[f32]) -> Vec<f32> {
+    let d: Vec<f32> = dash
+        .iter()
+        .take(MAX_DASH)
+        .map(|&v| {
+            if v.is_finite() {
+                clamp_f64(f64::from(v), 0.0, 1000.0) as f32
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    if d.iter().sum::<f32>() < MIN_DASH_PERIOD {
+        Vec::new()
+    } else {
+        d
+    }
+}
+
+/// Shortest dash period (dash plus gap lengths) kept, in pixels.
+pub const MIN_DASH_PERIOD: f32 = 2.0;
+
 /// Configuration of one axis.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Axis {
@@ -63,6 +227,20 @@ pub struct Axis {
     grid: Option<bool>,
     include_zero: bool,
     crosshair: Option<bool>,
+    reverse: bool,
+    suggested: (Option<f64>, Option<f64>),
+    grace: f64,
+    format: NumberFormat,
+    position: AxisPosition,
+    time_unit: TimeUnit,
+    timeseries: bool,
+    grid_dash: Vec<f32>,
+    border: Option<AxisBorder>,
+    ticks_drawn: bool,
+    tick_length: f32,
+    tick_width: f32,
+    tick_padding: Option<f32>,
+    rotation: (f32, f32),
 }
 
 impl Default for Axis {
@@ -76,6 +254,20 @@ impl Default for Axis {
             grid: None,
             include_zero: false,
             crosshair: None,
+            reverse: false,
+            suggested: (None, None),
+            grace: 0.0,
+            format: NumberFormat::Plain,
+            position: AxisPosition::Auto,
+            time_unit: TimeUnit::Seconds,
+            timeseries: false,
+            grid_dash: Vec::new(),
+            border: None,
+            ticks_drawn: false,
+            tick_length: 6.0,
+            tick_width: 1.0,
+            tick_padding: None,
+            rotation: (0.0, 45.0),
         }
     }
 }
@@ -135,6 +327,235 @@ impl Axis {
     pub fn include_zero(mut self, on: bool) -> Self {
         self.include_zero = on;
         self
+    }
+
+    /// A time axis: x values are seconds since the Unix epoch, ticks fall
+    /// on whole seconds, minutes, hours, days, calendar months or years
+    /// (UTC), picked from the span. Use [`time_unit`](Self::time_unit) for
+    /// milliseconds.
+    #[must_use]
+    pub fn time() -> Self {
+        Axis::new().kind(ScaleKind::Time)
+    }
+
+    /// A time-series axis (Chart.js `timeseries`): x values are timestamps
+    /// like [`time`](Self::time), but the points are spaced evenly in data
+    /// order, so gaps in time (weekends, outages) take no room; tick labels
+    /// show the points' times.
+    #[must_use]
+    pub fn timeseries() -> Self {
+        let mut a = Axis::time();
+        a.timeseries = true;
+        a
+    }
+
+    /// The unit of time values (seconds by default).
+    #[must_use]
+    pub fn time_unit(mut self, unit: TimeUnit) -> Self {
+        self.time_unit = unit;
+        self
+    }
+
+    /// Runs the axis backwards: the y axis from top to bottom, the x axis
+    /// from right to left.
+    #[must_use]
+    pub fn reverse(mut self, on: bool) -> Self {
+        self.reverse = on;
+        self
+    }
+
+    /// Chart.js's `beginAtZero`: the same as
+    /// [`include_zero`](Self::include_zero).
+    #[must_use]
+    pub fn begin_at_zero(self, on: bool) -> Self {
+        self.include_zero(on)
+    }
+
+    /// A minimum the domain reaches at least, while data below it still
+    /// widens the domain (unlike [`min`](Self::min)). Non-finite values are
+    /// ignored.
+    #[must_use]
+    pub fn suggested_min(mut self, v: f64) -> Self {
+        self.suggested.0 = v.is_finite().then_some(v);
+        self
+    }
+
+    /// A maximum the domain reaches at least (see
+    /// [`suggested_min`](Self::suggested_min)).
+    #[must_use]
+    pub fn suggested_max(mut self, v: f64) -> Self {
+        self.suggested.1 = v.is_finite().then_some(v);
+        self
+    }
+
+    /// Headroom added past the data, as a fraction of its span (Chart.js
+    /// `grace`; `0.05` is 5%): above the highest value, and below the
+    /// lowest unless zero is forced into the domain or the lowest value is
+    /// zero or more. Clamped to `0..=10`; NaN is 0. Fixed bounds are kept.
+    #[must_use]
+    pub fn grace(mut self, fraction: f64) -> Self {
+        self.grace = if fraction.is_finite() {
+            clamp_f64(fraction, 0.0, 10.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// How tick labels print numbers (and, on y axes, tooltip values).
+    #[must_use]
+    pub fn format(mut self, format: NumberFormat) -> Self {
+        self.format = format;
+        self
+    }
+
+    /// Where the axis is drawn: [`AxisPosition::Top`] or `Bottom` for the
+    /// x axis, `Left` or `Right` for y axes (others mean the default).
+    #[must_use]
+    pub fn position(mut self, position: AxisPosition) -> Self {
+        self.position = position;
+        self
+    }
+
+    /// Dashes the axis's gridlines: alternating dash and gap lengths in
+    /// pixels (at most [`MAX_DASH`] entries; non-finite or negative entries
+    /// are 0; empty, or a period under [`MIN_DASH_PERIOD`], is solid).
+    #[must_use]
+    pub fn grid_dash(mut self, dash: &[f32]) -> Self {
+        self.grid_dash = sanitize_dash(dash);
+        self
+    }
+
+    /// Draws the axis line along the plot edge (Chart.js `border`): `width`
+    /// pixels (clamped to `0..=16`, non-finite is 0), in `color` (the
+    /// theme's axis color for `None`), dashed by `dash`.
+    #[must_use]
+    pub fn border(mut self, width: f32, color: Option<svg_flat::Color>, dash: &[f32]) -> Self {
+        let width = if width.is_finite() {
+            clamp_f64(f64::from(width), 0.0, 16.0) as f32
+        } else {
+            0.0
+        };
+        self.border = Some(AxisBorder {
+            width,
+            color,
+            dash: sanitize_dash(dash),
+        });
+        self
+    }
+
+    /// Draws tick marks outside the plot at every tick: `length` and
+    /// `width` in pixels (clamped to `0..=32` and `0..=8`; non-finite
+    /// values keep the defaults of 6 and 1).
+    #[must_use]
+    pub fn tick_marks(mut self, length: f32, width: f32) -> Self {
+        self.ticks_drawn = true;
+        if length.is_finite() {
+            self.tick_length = clamp_f64(f64::from(length), 0.0, 32.0) as f32;
+        }
+        if width.is_finite() {
+            self.tick_width = clamp_f64(f64::from(width), 0.0, 8.0) as f32;
+        }
+        self
+    }
+
+    /// The gap between the tick labels and the plot (or the tick marks),
+    /// in pixels (clamped to `0..=256`; non-finite means the theme's label
+    /// gap).
+    #[must_use]
+    pub fn tick_padding(mut self, px: f32) -> Self {
+        self.tick_padding = px.is_finite().then(|| clamp_f64(f64::from(px), 0.0, 256.0) as f32);
+        self
+    }
+
+    /// Limits the x labels' rotation to `min..=max` degrees (0 to 90; by
+    /// default 0 to 45). Labels rotate only as far as they must to stay
+    /// apart, and never less than `min`; with `max` 0 they never rotate and
+    /// are thinned instead. Non-finite values keep the defaults.
+    #[must_use]
+    pub fn rotation(mut self, min: f32, max: f32) -> Self {
+        let deg = |v: f32, d: f32| {
+            if v.is_finite() {
+                clamp_f64(f64::from(v), 0.0, 90.0) as f32
+            } else {
+                d
+            }
+        };
+        let (lo, hi) = (deg(min, 0.0), deg(max, 45.0));
+        self.rotation = (lo.min(hi), hi.max(lo));
+        self
+    }
+
+    /// Whether the axis runs backwards.
+    #[must_use]
+    pub fn is_reversed(&self) -> bool {
+        self.reverse
+    }
+
+    /// The suggested bounds.
+    #[must_use]
+    pub fn suggested_bounds(&self) -> (Option<f64>, Option<f64>) {
+        self.suggested
+    }
+
+    /// The grace fraction.
+    #[must_use]
+    pub fn grace_fraction(&self) -> f64 {
+        self.grace
+    }
+
+    /// The number format.
+    #[must_use]
+    pub fn number_format(&self) -> NumberFormat {
+        self.format
+    }
+
+    /// The position setting.
+    #[must_use]
+    pub fn axis_position(&self) -> AxisPosition {
+        self.position
+    }
+
+    /// The unit of time values.
+    #[must_use]
+    pub fn time_unit_setting(&self) -> TimeUnit {
+        self.time_unit
+    }
+
+    /// Whether this is a time-series axis.
+    #[must_use]
+    pub fn is_timeseries(&self) -> bool {
+        self.timeseries && self.kind == ScaleKind::Time
+    }
+
+    /// The gridline dash pattern (empty for solid).
+    #[must_use]
+    pub fn grid_dash_pattern(&self) -> &[f32] {
+        &self.grid_dash
+    }
+
+    /// The axis border, if any.
+    #[must_use]
+    pub fn border_style(&self) -> Option<&AxisBorder> {
+        self.border.as_ref()
+    }
+
+    /// The tick marks (`length`, `width`), if drawn.
+    #[must_use]
+    pub fn tick_mark_style(&self) -> Option<(f32, f32)> {
+        self.ticks_drawn.then_some((self.tick_length, self.tick_width))
+    }
+
+    /// The tick padding override.
+    #[must_use]
+    pub fn tick_padding_setting(&self) -> Option<f32> {
+        self.tick_padding
+    }
+
+    /// The rotation limits in degrees.
+    #[must_use]
+    pub fn rotation_limits(&self) -> (f32, f32) {
+        self.rotation
     }
 
     /// The title, if any.
@@ -300,7 +721,7 @@ impl Scale {
         match self.kind {
             ScaleKind::Linear => linear_ticks(self.d0, self.d1, hint, max_ticks),
             ScaleKind::Log => log_ticks(self.d0, self.d1, max_ticks),
-            ScaleKind::Time => time_ticks(self.d0, self.d1, hint, max_ticks),
+            ScaleKind::Time => time_ticks(self.d0, self.d1, hint, max_ticks, 1.0),
             ScaleKind::Categorical => category_ticks(self.d0, self.d1, max_ticks, categories),
         }
     }
@@ -528,30 +949,97 @@ const TIME_STEPS: [f64; 19] = [
     31_536_000.0, // ~month, year
 ];
 
-/// Time ticks on calendar-friendly steps (UTC).
-fn time_ticks(lo: f64, hi: f64, hint: usize, max_ticks: usize) -> Vec<Tick> {
-    let span = hi - lo;
-    let wanted = span / hint as f64;
-    let step = match TIME_STEPS.iter().copied().find(|&s| s >= wanted) {
-        Some(s) => s,
-        // Beyond a year: whole multiples of years on nice numbers.
-        None => nice_number(wanted / 31_536_000.0, false) * 31_536_000.0,
+/// Time ticks on calendar-friendly steps (UTC) for a domain in data units
+/// of `1 / per_second` seconds: whole seconds, minutes, hours, days or
+/// weeks, then calendar months (1, 2, 3 or 6) and years, picked so about
+/// `hint` ticks fall in the domain (at most `max_ticks`).
+///
+/// ```
+/// use chart_flat::scale::time_ticks;
+///
+/// // Three months in milliseconds: ticks on the first of each month.
+/// let jan = 1_704_067_200_000.0; // 2024-01-01
+/// let ticks = time_ticks(jan, jan + 90.0 * 86_400_000.0, 3, 16, 1000.0);
+/// let labels: Vec<&str> = ticks.iter().map(|t| t.label.as_str()).collect();
+/// assert_eq!(labels, ["2024-01", "2024-02", "2024-03"]);
+/// ```
+#[must_use]
+pub fn time_ticks(lo: f64, hi: f64, hint: usize, max_ticks: usize, per_second: f64) -> Vec<Tick> {
+    let ps = if per_second.is_finite() && per_second > 0.0 {
+        per_second
+    } else {
+        1.0
     };
-    let first = (lo / step).ceil();
+    let (lo_s, hi_s) = (lo / ps, hi / ps);
+    let span = hi_s - lo_s;
+    if !(span.is_finite() && span > 0.0) {
+        return Vec::new();
+    }
+    let wanted = span / hint.max(1) as f64;
     let mut out = Vec::new();
+    if wanted > 2_000_000.0 {
+        // Calendar months, then years.
+        let months = match wanted / 2_629_746.0 {
+            m if m <= 1.5 => 1,
+            m if m <= 2.5 => 2,
+            m if m <= 4.5 => 3,
+            m if m <= 9.0 => 6,
+            m => (nice_number(m / 12.0, false).max(1.0) * 12.0).min(1.2e6) as i64,
+        };
+        let start = clamp_f64(lo_s.floor(), -1.0e15, 1.0e15) as i64;
+        let (y, m, _) = civil_from_days(start.div_euclid(86_400));
+        // Months since year 0, rounded up to the step.
+        let mut k = (y * 12 + i64::from(m) - 1).div_euclid(months) * months;
+        for _ in 0..max_ticks.saturating_mul(2) {
+            let (yy, mm) = (k.div_euclid(12), u32::try_from(k.rem_euclid(12) + 1).unwrap_or(1));
+            let secs = days_from_civil(yy, mm, 1) as f64 * 86_400.0;
+            k = k.saturating_add(months);
+            if secs < lo_s {
+                continue;
+            }
+            if secs > hi_s || out.len() >= max_ticks {
+                break;
+            }
+            let label = if months % 12 == 0 {
+                format!("{yy}")
+            } else {
+                format!("{yy}-{mm:02}")
+            };
+            out.push(Tick {
+                value: secs * ps,
+                label,
+            });
+        }
+        return out;
+    }
+    let step = TIME_STEPS.iter().copied().find(|&s| s >= wanted).unwrap_or(604_800.0);
+    let first = (lo_s / step).ceil();
     let mut prev = f64::NAN;
     for k in 0..max_ticks {
         let v = (first + k as f64) * step;
-        if !v.is_finite() || v > hi || v == prev {
+        if !v.is_finite() || v > hi_s || v == prev {
             break;
         }
         prev = v;
         out.push(Tick {
-            value: v,
+            value: v * ps,
             label: format_time(v, step),
         });
     }
     out
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
+/// algorithm); the inverse of `civil_from_days`. Inputs are bounded by the
+/// caller.
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(m);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// Formats seconds since the epoch (UTC) at a resolution suited to `step`.
@@ -642,6 +1130,9 @@ mod tests {
         assert_eq!(format_time(0.0, 86_400.0), "1970-01-01");
         assert_eq!(format_time(951_782_400.0, 86_400.0), "2000-02-29");
         assert_eq!(format_time(3_723.0, 1.0), "01:02:03");
+        for (y, m, d) in [(1970, 1, 1), (2000, 2, 29), (2024, 12, 31), (1969, 7, 20), (-44, 3, 15)] {
+            assert_eq!(civil_from_days(days_from_civil(y, m, d)), (y, m, d));
+        }
     }
 
     #[test]

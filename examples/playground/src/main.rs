@@ -1,4 +1,4 @@
-//! Rust Charts — Chart Playground: every chart-flat chart type and feature,
+//! chart-flat — Chart Playground: every chart-flat chart type and feature,
 //! interactive, on a choice of GUI backends.
 //!
 //! ```sh

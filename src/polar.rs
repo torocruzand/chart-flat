@@ -52,8 +52,8 @@ use crate::anim::ChartState;
 use crate::data::{CleanSeries, SanitizeReport};
 use crate::hit::{HitIndex, HitItem, HitShape};
 use crate::layout::{
-    ASCENT, Anchor, ChartLayout, LINE_HEIGHT, LegendItem, PieGeometry, SliceGeometry, SwatchShape, TextEngine, label,
-    legend_block, title_label, truncate_chars,
+    ASCENT, Anchor, ChartLayout, LINE_HEIGHT, LegendItem, PieGeometry, SliceGeometry, SwatchShape, TextEngine, chrome,
+    label, truncate_chars,
 };
 use crate::num::clamp_f32;
 use crate::scale::{Scale, ScaleKind};
@@ -183,11 +183,9 @@ fn pie_pass(
     // Title and, when asked for, the legend (one entry per slice).
     let mut labels = Vec::new();
     let mut legend = Vec::new();
-    let mut top = title_label(chart, &theme, text, &mut labels);
     let names: Vec<String> = c.points.iter().map(|p| name_of(p.index)).collect();
-    if with_legend {
-        let items = c
-            .points
+    let items = if with_legend {
+        c.points
             .iter()
             .zip(&names)
             .map(|(p, name)| LegendItem {
@@ -199,15 +197,17 @@ fn pie_pass(
                 icon: None,
                 hidden: slice_hidden(p.index),
             })
-            .collect();
-        top = legend_block(chart, &theme, text, &mut labels, &mut legend, items, top, w);
-    }
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let insets = chrome(chart, &theme, text, &mut labels, &mut legend, items, w, h);
     let header_labels = labels.len();
     let plot = Rect {
-        x0: theme.padding,
-        y0: top,
-        x1: (w - theme.padding).max(theme.padding + 1.0),
-        y1: (h - theme.padding).max(top + 1.0),
+        x0: insets.left,
+        y0: insets.top,
+        x1: (w - insets.right).max(insets.left + 1.0),
+        y1: (h - insets.bottom).max(insets.top + 1.0),
     };
 
     // Shares: data values for labels, drawn values for angles.
@@ -565,6 +565,10 @@ fn pie_pass(
         hit,
         pie_frame: None,
         header_labels,
+        y2_scale: None,
+        grid_dash: Vec::new(),
+        decor: Vec::new(),
+        y_formats: [crate::NumberFormat::Plain; 2],
         crosshair: None,
         data_labels: Vec::new(),
     };

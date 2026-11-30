@@ -454,6 +454,7 @@ fn hostile_states_never_break_geometry() {
         visibility: vec![f32::NAN, f32::INFINITY],
         y_domain: Some((f64::NAN, f64::INFINITY)),
         x_domain: Some((f64::NEG_INFINITY, 0.0)),
+        y2_domain: Some((f64::NAN, -1.0)),
         plot: Some(Rect {
             x0: f32::NAN,
             y0: 0.0,

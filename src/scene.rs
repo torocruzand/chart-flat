@@ -110,13 +110,29 @@ pub(crate) fn emit(
         fill(scene, Path::rect(0.0, 0.0, w, h, 0.0, 0.0), theme.background.into())?;
     }
     // 2. Gridlines and the zero baseline.
-    if !layout.grid.is_empty() {
+    // One stroke per run of gridlines sharing a dash pattern (one run per
+    // axis; a single run when no axis dashes its grid).
+    let mut runs: Vec<(std::ops::Range<usize>, &[f32])> = layout
+        .grid_dash
+        .iter()
+        .map(|(r, d)| (r.clone(), d.as_slice()))
+        .collect();
+    if runs.is_empty() && !layout.grid.is_empty() {
+        runs.push((0..layout.grid.len(), &[]));
+    }
+    for (range, dash) in runs {
         let mut grid = Path::new();
-        for &(a, b) in &layout.grid {
+        for &(a, b) in layout.grid.get(range).unwrap_or(&[]) {
             grid.move_to(a);
             grid.line_to(b);
         }
-        stroke(scene, grid, theme.grid, StrokeStyle::new(theme.grid_width))?;
+        if !grid.is_empty() {
+            let mut style = StrokeStyle::new(theme.grid_width);
+            if !dash.is_empty() {
+                style = style.dash_array(Arc::from(dash));
+            }
+            stroke(scene, grid, theme.grid, style)?;
+        }
     }
     if cartesian {
         let (a, b) = layout.baseline;
@@ -124,6 +140,19 @@ pub(crate) fn emit(
         axis.move_to(a);
         axis.line_to(b);
         stroke(scene, axis, theme.axis, StrokeStyle::new(theme.grid_width))?;
+    }
+    // Axis borders and tick marks.
+    for d in &layout.decor {
+        let mut path = Path::new();
+        for &(a, b) in &d.segments {
+            path.move_to(a);
+            path.line_to(b);
+        }
+        let mut style = StrokeStyle::new(d.width);
+        if !d.dash.is_empty() {
+            style = style.dash_array(Arc::from(d.dash.as_slice()));
+        }
+        stroke(scene, path, d.color, style)?;
     }
 
     // 3–5. Marks, clipped to the plot: area washes under every line and
