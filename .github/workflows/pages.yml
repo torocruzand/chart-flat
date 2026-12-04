@@ -1,0 +1,56 @@
+# Publishes the website (docs-site/) to GitHub Pages: the page, the logo
+# files from assets/, and a chart gallery rendered by chart-flat itself
+# (examples/generate_site_svgs.rs). GitHub Pages needs a public repository
+# (or a paid plan): until chart-flat is public, run it by hand only.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs-site/**"
+      - "assets/**"
+      - "src/**"
+      - "examples/generate_site_svgs.rs"
+      - "Cargo.toml"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deploy:
+    # Skipped while the repository is private.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      # rust-toolchain.toml pins Rust 1.100.0.
+      - run: rustup show active-toolchain
+      - name: Render the gallery with chart-flat
+        run: cargo run --release --example generate_site_svgs -- _site/gallery
+      - name: Assemble the site
+        run: |
+          mkdir -p _site/assets
+          cp docs-site/index.html _site/
+          cp assets/*.svg _site/assets/
+          touch _site/.nojekyll
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v5

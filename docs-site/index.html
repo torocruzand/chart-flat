@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chart-flat</title>
+<meta name="description" content="Renderer-agnostic, zero-unsafe charts for Rust: deterministic layout, animation and hit testing into one svg-flat VectorScene, with PNG and SVG export.">
+<link rel="icon" href="/assets/chart-flat-horizontal-animated-dark.svg" type="image/svg+xml">
+<script>
+  // Apply the saved theme before the first paint.
+  (function () {
+    try {
+      var t = localStorage.getItem("chart-flat-theme");
+      if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+    } catch (e) {}
+  })();
+</script>
+<style>
+  /* chart-flat's design manual: chrome colors of the light and dark
+     surfaces, the brand accent, and the palette's first slots. */
+  :root {
+    --bg: #ffffff;
+    --bg-soft: #f4f5f7;
+    --card: #ffffff;
+    --ink: #191919;
+    --ink-soft: #666666;
+    --line: #e3e5ea;
+    --grid: #e7e7e7;
+    --accent: #e2512a;
+    --accent-ink: #ffffff;
+    --code-bg: #25282d;
+    --code-ink: #dcdfe4;
+    --kw: #c678dd;
+    --str: #e5c07b;
+    --num: #f29a6b;
+    --fn: #61afef;
+    --ty: #56b6c2;
+    --com: #7f848e;
+    --slot1: #257de0;
+    --slot2: #f47230;
+    --slot3: #00b894;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111214;
+      --bg-soft: #17181b;
+      --card: #191919;
+      --ink: #efefef;
+      --ink-soft: #9c9c9c;
+      --line: #2e3035;
+      --grid: #303030;
+      --accent: #f26b43;
+      --accent-ink: #111214;
+      --code-bg: #1d1f23;
+      --slot1: #338ced;
+      --slot2: #e76624;
+      --slot3: #00a888;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111214;
+    --bg-soft: #17181b;
+    --card: #191919;
+    --ink: #efefef;
+    --ink-soft: #9c9c9c;
+    --line: #2e3035;
+    --grid: #303030;
+    --accent: #f26b43;
+    --accent-ink: #111214;
+    --code-bg: #1d1f23;
+    --slot1: #338ced;
+    --slot2: #e76624;
+    --slot3: #00a888;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  a { color: var(--accent); text-underline-offset: 2px; }
+  a:hover { text-decoration-thickness: 2px; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 0.88em; }
+  :not(pre) > code { background: var(--bg-soft); border: 1px solid var(--line); padding: 0.05em 0.35em; border-radius: 4px; }
+  img { max-width: 100%; }
+
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+
+  /* Light / dark artwork: one shown per theme. */
+  .on-dark { display: none; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .on-light { display: none; }
+    :root:not([data-theme="light"]) .on-dark { display: inline; }
+  }
+  :root[data-theme="dark"] .on-light { display: none; }
+  :root[data-theme="dark"] .on-dark { display: inline; }
+  :root[data-theme="light"] .on-dark { display: none; }
+  :root[data-theme="light"] .on-light { display: inline; }
+
+  header.top { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  header.top .wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; }
+  .brand img { height: 30px; width: auto; }
+  nav.links { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+  nav.links a { color: var(--ink-soft); text-decoration: none; font-size: 0.95rem; }
+  nav.links a:hover { color: var(--ink); }
+  .theme-toggle {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 36px; height: 36px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink-soft);
+  }
+  .theme-toggle:hover { color: var(--accent); border-color: var(--ink-soft); }
+  .theme-toggle svg { width: 18px; height: 18px; }
+
+  .hero { padding: 64px 0 48px; text-align: center; }
+  .hero h1 { font-size: clamp(1.7rem, 4vw, 2.6rem); line-height: 1.15; letter-spacing: -0.02em; margin: 28px auto 0; max-width: 760px; }
+  .hero .logo img { width: min(420px, 100%); height: auto; }
+  .hero p.lede { font-size: 1.15rem; color: var(--ink-soft); max-width: 680px; margin: 18px auto 28px; }
+  .install {
+    display: inline-flex; align-items: center; gap: 10px;
+    background: var(--bg-soft); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 10px 10px 16px; max-width: 100%;
+  }
+  .install code { background: none; border: 0; padding: 0; font-size: 1rem; white-space: nowrap; overflow-x: auto; }
+  button.copy {
+    font: inherit; font-size: 0.82rem; cursor: pointer;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink);
+    border-radius: 6px; padding: 4px 10px;
+  }
+  button.copy:hover { border-color: var(--ink-soft); }
+  .cta { margin-top: 22px; display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 9px 18px; border-radius: 8px; text-decoration: none; font-weight: 600; border: 1px solid var(--line); color: var(--ink); background: var(--card); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn:hover { filter: brightness(1.05); }
+  .badges { margin-top: 26px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .badge { font-size: 0.82rem; color: var(--ink-soft); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px; background: var(--card); }
+  .badge b { color: var(--ink); font-weight: 600; }
+
+  section { padding: 56px 0; border-top: 1px solid var(--line); }
+  section h2 { font-size: 1.6rem; margin: 0 0 8px; letter-spacing: -0.01em; }
+  section p.intro { color: var(--ink-soft); margin: 0 0 28px; max-width: 720px; }
+  h3 { font-size: 1.05rem; margin: 0 0 6px; }
+
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+  .card p { margin: 0; color: var(--ink-soft); font-size: 0.95rem; }
+  .card .icon { width: 28px; height: 28px; color: var(--accent); margin-bottom: 10px; }
+
+  /* Gallery */
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 20px; }
+  .filters button {
+    font: inherit; font-size: 0.88rem; cursor: pointer; border-radius: 8px; padding: 6px 14px;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink);
+  }
+  .filters button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .gallery { display: grid; gap: 20px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr)); }
+  .chart { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+  .chart figure { margin: 0; position: relative; aspect-ratio: 560 / 320; background: var(--card); }
+  .chart figure img { display: block; width: 100%; height: 100%; }
+  .chart figure .hint {
+    position: absolute; right: 10px; top: 10px; font-size: 0.75rem; color: var(--ink-soft);
+    background: var(--bg-soft); border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; opacity: 0.9;
+  }
+  .chart .meta { padding: 14px 16px 6px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .chart .meta h3 { margin: 0; }
+  .chart .meta span { color: var(--ink-soft); font-size: 0.85rem; }
+  .chart details { padding: 0 16px 14px; }
+  .chart summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; font-weight: 600; padding: 6px 0; }
+  .codebox { position: relative; }
+  .codebox button.copy { position: absolute; top: 8px; right: 8px; background: transparent; color: var(--code-ink); border-color: #4a4f57; }
+
+  pre {
+    background: var(--code-bg); color: var(--code-ink); border-radius: 10px;
+    padding: 16px; overflow-x: auto; line-height: 1.55; margin: 0;
+  }
+  .k { color: var(--kw); } .s { color: var(--str); } .n { color: var(--num); }
+  .f { color: var(--fn); } .t { color: var(--ty); } .c { color: var(--com); font-style: italic; }
+
+  /* Pipeline */
+  .pipeline { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; align-items: stretch; }
+  .stage { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-right: 28px; }
+  .stage:last-child { margin-right: 0; }
+  .stage:not(:last-child)::after {
+    content: ""; position: absolute; right: -24px; top: 50%; width: 20px; height: 2px; background: var(--accent);
+  }
+  .stage:not(:last-child)::before {
+    content: ""; position: absolute; right: -25px; top: calc(50% - 5px); border: 6px solid transparent; border-left-color: var(--accent); border-right: 0;
+  }
+  .stage .num { font-size: 0.78rem; color: var(--accent); font-weight: 700; letter-spacing: 0.06em; }
+  .stage h3 { margin: 4px 0 6px; }
+  .stage p { margin: 0; color: var(--ink-soft); font-size: 0.92rem; }
+  .stage code { font-size: 0.82em; }
+  @media (max-width: 860px) {
+    .pipeline { grid-template-columns: 1fr; gap: 28px; }
+    .stage { margin-right: 0; }
+    .stage:not(:last-child)::after { right: auto; left: 50%; top: auto; bottom: -22px; width: 2px; height: 16px; }
+    .stage:not(:last-child)::before { right: auto; left: calc(50% - 5px); top: auto; bottom: -27px; border: 6px solid transparent; border-top-color: var(--accent); border-bottom: 0; }
+  }
+
+  .two { display: grid; gap: 24px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
+  ul.plain { margin: 0; padding-left: 1.2em; color: var(--ink-soft); }
+  ul.plain li { margin: 5px 0; }
+
+  .table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+  table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; white-space: nowrap; }
+  td { color: var(--ink-soft); }
+  tr:last-child th, tr:last-child td { border-bottom: 0; }
+
+  .note { background: var(--bg-soft); border-left: 3px solid var(--accent); padding: 14px 18px; border-radius: 0 8px 8px 0; color: var(--ink-soft); font-size: 0.95rem; }
+
+  footer { border-top: 1px solid var(--line); padding: 28px 0 40px; color: var(--ink-soft); font-size: 0.9rem; }
+  footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  footer a { color: var(--ink-soft); }
+
+  @media (max-width: 560px) {
+    .hero { padding: 40px 0 32px; }
+    nav.links { gap: 12px; }
+    nav.links a.wide { display: none; }
+    section { padding: 40px 0; }
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="chart-flat home">
+      <img class="on-light" src="assets/chart-flat-horizontal.svg" alt="chart-flat" width="130" height="30">
+      <img class="on-dark" src="assets/chart-flat-horizontal-dark.svg" alt="chart-flat" width="130" height="30">
+    </a>
+    <nav class="links" aria-label="Site">
+      <a class="wide" href="#gallery">Gallery</a>
+      <a class="wide" href="#pipeline">Architecture</a>
+      <a class="wide" href="#quickstart">Quickstart</a>
+      <a href="https://docs.rs/chart-flat">Docs</a>
+      <a href="https://crates.io/crates/chart-flat">crates.io</a>
+      <a href="https://github.com/torocruzand/chart-flat">GitHub</a>
+      <button class="theme-toggle" type="button" id="theme" aria-label="Switch between light and dark">
+        <svg class="on-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></svg>
+        <svg class="on-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+      </button>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <div class="hero">
+    <div class="wrap">
+      <div class="logo">
+        <img class="on-light" src="assets/chart-flat-horizontal.svg" alt="chart-flat" width="420" height="96">
+        <img class="on-dark" src="assets/chart-flat-horizontal-dark.svg" alt="chart-flat" width="420" height="96">
+      </div>
+      <h1>Renderer-agnostic, zero-unsafe charts for Rust</h1>
+      <p class="lede">chart-flat sanitizes data, solves a collision-free layout, interpolates animation states and emits one <code>svg_flat::VectorScene</code>: PNG on the CPU, a draw list for any GPU or GUI toolkit, or a clean SVG string.</p>
+      <div class="install">
+        <code id="install-cmd">cargo add chart-flat</code>
+        <button type="button" class="copy" data-copy="#install-cmd" aria-label="Copy install command">Copy</button>
+      </div>
+      <div class="cta">
+        <a class="btn primary" href="#gallery">See the gallery</a>
+        <a class="btn" href="https://docs.rs/chart-flat">Read the documentation</a>
+      </div>
+      <div class="badges" aria-label="At a glance">
+        <span class="badge"><b>#![forbid(unsafe_code)]</b></span>
+        <span class="badge"><b>1</b> dependency</span>
+        <span class="badge"><b>wasm32</b> ready</span>
+        <span class="badge">MIT or Apache-2.0</span>
+      </div>
+    </div>
+  </div>
+
+  <section id="guarantees">
+    <div class="wrap">
+      <h2>Core guarantees</h2>
+      <p class="intro">Charts from data you did not write, in programs that must not crash.</p>
+      <div class="grid">
+        <div class="card">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg>
+          <h3>No unsafe, no panics</h3>
+          <p><code>#![forbid(unsafe_code)]</code>. <code>NaN</code>, infinities, empty and mismatched series, extreme magnitudes and hostile labels are sanitized, never trusted.</p>
+        </div>
+        <div class="card">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12h6"/></svg>
+          <h3>One dependency</h3>
+          <p>Only <a href="https://torocruzand.github.io/svg-flat/">svg-flat</a>, itself written against the standard library alone. No font files, no C, no system libraries.</p>
+        </div>
+        <div class="card">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+          <h3>Deterministic layout</h3>
+          <p>The same chart gives the same scene on every platform: no clock, locale or platform float differences. Golden images keep it that way.</p>
+        </div>
+        <div class="card">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          <h3>Any host</h3>
+          <p>CPU, GPU, egui, Slint, winit or the web: the scene is plain data. No threads or timers, so it runs unchanged on <code>wasm32-unknown-unknown</code>.</p>
+        </div>
+        <div class="card">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="5"/></svg>
+          <h3>Bounded work</h3>
+          <p><code>ChartLimits</code> caps every loop, allocation and label, LTTB keeps a million points fast, and a cancel flag stops long layouts.</p>
+        </div>
+        <div class="card">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18c3-9 6-12 9-12"/><circle cx="17" cy="6" r="3"/><path d="M4 21h16"/></svg>
+          <h3>Interactive</h3>
+          <p>Entry and data animations, hit testing, hover emphasis, translucent tooltips and legend toggles, all as state you drive per frame.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="gallery">
+    <div class="wrap">
+      <h2>Gallery</h2>
+      <p class="intro">Every chart below is an SVG written by chart-flat itself (<code>Chart::to_svg</code>), in the theme you are reading in. Point at a chart to see its hover state and tooltip; open the code to copy it.</p>
+      <div class="filters" role="group" aria-label="Filter charts">
+        <button type="button" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-filter="cartesian" aria-pressed="false">Lines &amp; bars</button>
+        <button type="button" data-filter="radial" aria-pressed="false">Pies &amp; radial</button>
+        <button type="button" data-filter="points" aria-pressed="false">Points</button>
+        <button type="button" data-filter="axes" aria-pressed="false">Axes &amp; intervals</button>
+      </div>
+      <div class="gallery" id="charts"></div>
+      <noscript><p class="note">The gallery needs JavaScript to pick the light or dark images.</p></noscript>
+    </div>
+  </section>
+
+  <section id="pipeline">
+    <div class="wrap">
+      <h2>Architecture</h2>
+      <p class="intro">Four stages, each with its own invariants. Data never reaches a scale unsanitized, and the host decides how pixels reach the screen.</p>
+      <div class="pipeline">
+        <div class="stage">
+          <div class="num">1 · DATA</div>
+          <h3>Sanitize</h3>
+          <p>Non-finite pairs dropped, lengths reconciled, inputs capped by <code>ChartLimits</code>, long series reduced with LTTB.</p>
+        </div>
+        <div class="stage">
+          <div class="num">2 · LAYOUT</div>
+          <h3>Scales &amp; layout</h3>
+          <p>Nice ticks that never repeat, margins sized to the labels, x labels rotated or thinned, legends flowed, labels kept apart.</p>
+        </div>
+        <div class="stage">
+          <div class="num">3 · SCENE</div>
+          <h3><code>VectorScene</code></h3>
+          <p>Fills, strokes, gradients, layers and text in nine fixed layers, from a static layout or an animated <code>ChartState</code>.</p>
+        </div>
+        <div class="stage">
+          <div class="num">4 · HOST</div>
+          <h3>Any renderer</h3>
+          <p>svg-flat's CPU rasterizer (PNG, RGBA8), an SVG string, or your GPU or GUI toolkit drawing the scene directly.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="quickstart">
+    <div class="wrap">
+      <h2>Quickstart</h2>
+      <p class="intro">One builder, three outputs. A real application passes its own <code>GlyphOutliner</code> (cosmic-text, rustybuzz, …) to draw labels.</p>
+      <div class="two">
+        <div class="codebox">
+<pre id="qs"><code><span class="k">use</span> chart_flat::{<span class="t">Chart</span>, <span class="t">ReferenceLine</span>, <span class="t">Series</span>};
+
+<span class="k">let</span> chart = <span class="t">Chart</span>::<span class="f">new</span>(<span class="n">640</span>, <span class="n">360</span>)
+    .<span class="f">title</span>(<span class="s">"Deploys"</span>)
+    .<span class="f">categories</span>([<span class="s">"Mon"</span>, <span class="s">"Tue"</span>, <span class="s">"Wed"</span>, <span class="s">"Thu"</span>])
+    .<span class="f">series</span>(<span class="t">Series</span>::<span class="f">bar</span>(<span class="s">"deploys"</span>, [<span class="n">3.0</span>, <span class="n">5.0</span>, <span class="n">2.0</span>, <span class="n">6.0</span>]))
+    .<span class="f">series</span>(<span class="t">Series</span>::<span class="f">line</span>(<span class="s">"average"</span>, [<span class="n">3.0</span>, <span class="n">4.0</span>, <span class="n">3.3</span>, <span class="n">4.0</span>]))
+    .<span class="f">reference_line</span>(<span class="t">ReferenceLine</span>::<span class="f">horizontal</span>(<span class="n">7.0</span>, <span class="s">"Budget"</span>));
+
+<span class="k">let</span> png: <span class="t">Vec</span>&lt;<span class="t">u8</span>&gt; = chart.<span class="f">to_png</span>()?;   <span class="c">// headless PNG</span>
+<span class="k">let</span> svg: <span class="t">String</span> = chart.<span class="f">to_svg</span>()?;    <span class="c">// clean SVG string</span>
+
+<span class="c">// Interactive hosts: refill one scene per frame.</span>
+<span class="k">let</span> <span class="k">mut</span> scene = svg_flat::<span class="t">VectorScene</span>::<span class="f">default</span>();
+chart.<span class="f">pointer_at</span>(<span class="t">Some</span>((x, y))).<span class="f">render_into</span>(&amp;<span class="k">mut</span> scene)?;</code></pre>
+          <button type="button" class="copy" data-copy="#qs">Copy</button>
+        </div>
+        <div>
+          <div class="table-scroll">
+            <table>
+              <tr><th>Chart types</th><td>Line and area (gaps, gradients), bars grouped, stacked and horizontal, combo bar + line, scatter, bubble, pie, donut and gauges, radar, polar area, sparklines.</td></tr>
+              <tr><th>Axes</th><td>Linear, log, time and time series, categorical; dual y axes, reverse, begin at zero, grace, suggested bounds, formats including your own closure.</td></tr>
+              <tr><th>Annotations</th><td>Reference lines, annotations, error bars, confidence bands, direct end and bar labels.</td></tr>
+              <tr><th>Interaction</th><td>Hit testing, hover emphasis, index and nearest tooltips, legend toggles, entry and data animations.</td></tr>
+              <tr><th>Output</th><td><code>VectorScene</code>, <code>Pixmap</code>, PNG, SVG.</td></tr>
+            </table>
+          </div>
+          <p style="color:var(--ink-soft);margin:16px 0 0">An interactive desktop playground with every chart, variant and a live tweak sandbox runs on three GUI backends (winit + softbuffer, egui, Slint): see <a href="https://github.com/torocruzand/chart-flat/tree/main/examples/playground">examples/playground</a>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="about">
+    <div class="wrap">
+      <h2>About this release</h2>
+      <p class="note">chart-flat 0.1.0 is a first release. The code, tests and documentation were written with an AI coding assistant under the maintainer's direction, and are checked by analytic layout tests, golden images, adversarial and destructive tests, Miri and wasm32 builds. Review it as you would any new dependency.</p>
+      <p style="color:var(--ink-soft)">Requires Rust 1.100 or newer. See the <a href="https://github.com/torocruzand/chart-flat/blob/main/CHANGELOG.md">changelog</a>, the <a href="https://github.com/torocruzand/chart-flat/blob/main/docs/DESIGN_SYSTEM.md">design manual</a> and the <a href="https://github.com/torocruzand/chart-flat/blob/main/docs/ARCHITECTURE.md">architecture notes</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>chart-flat is licensed under MIT or Apache-2.0, at your option. © 2026 @torocruzand · <a href="https://torocruzand.com">torocruzand.com</a></span>
+    <span><a href="https://github.com/torocruzand/chart-flat">GitHub</a> · <a href="https://docs.rs/chart-flat">docs.rs</a> · <a href="https://crates.io/crates/chart-flat">crates.io</a></span>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    // Gallery entries: file stem (gallery/<stem>-<theme>[-hover].svg),
+    // title, group and the Rust that builds the chart.
+    var CHARTS = [
+      ["line", "Line", "cartesian", 'Chart::line_chart(560, 320, ["Jan", "Feb", "Mar", "Apr", "May", "Jun"], [\n    ("Dataset A", [33.0, 48.0, 41.0, 55.0, 57.0, 69.0]),\n    ("Dataset B", [21.0, 33.0, 27.0, 38.0, 46.0, 55.0]),\n])\n.title("Revenue by region")'],
+      ["area", "Area", "cartesian", 'Chart::new(560, 320)\n    .title("Requests per hour")\n    .series(Series::area("api", [3.0, 5.0, 4.0, 8.0, 6.0, 9.0, 7.0, 11.0]))\n    .series(Series::area("web", [2.0, 3.0, 3.5, 4.0, 5.0, 4.5, 6.0, 6.5]))'],
+      ["bars-grouped", "Grouped bars", "cartesian", 'Chart::bar_chart(560, 320, ["Q1", "Q2", "Q3", "Q4"], [\n    ("North", [12.0, 18.0, 15.0, 22.0]),\n    ("South", [9.0, 14.0, 17.0, 19.0]),\n    ("West", [6.0, 8.0, 11.0, 13.0]),\n])\n.reference_line(ReferenceLine::horizontal(20.0, "Target 20"))'],
+      ["bars-stacked", "Stacked bars", "cartesian", 'Chart::new(560, 320)\n    .stacked(true)\n    .bar_label_mode(BarLabelMode::All)\n    .categories(["Q1", "Q2", "Q3", "Q4"])\n    .series(Series::bar("New", [8.0, 10.0, 12.0, 9.0]))\n    .series(Series::bar("Expansion", [4.0, 5.0, 3.0, 6.0]))\n    .series(Series::bar("Churn", [-3.0, -2.0, -4.0, -2.0]))'],
+      ["bars-horizontal", "Horizontal bars", "cartesian", 'Chart::horizontal_bar_chart(560, 320, ["Rust", "Go", "TypeScript", "Python", "Zig"], [\n    ("2024", [98.0, 120.0, 100.0, 60.0, 34.0]),\n    ("2025", [110.0, 125.0, 104.0, 66.0, 41.0]),\n])'],
+      ["donut", "Donut", "radial", 'Chart::new(560, 320)\n    .categories(["Build", "Test", "Review", "Deploy", "Docs"])\n    .series(Series::donut("hours", [38.0, 24.0, 17.0, 6.0, 2.5]).center_text("87.5", "hours"))'],
+      ["gauge", "Gauge", "radial", 'Chart::new(560, 320)\n    .categories(["Used", "Left"])\n    .series(\n        Series::donut("budget", [62.0, 38.0])\n            .rotation_deg(180.0)\n            .circumference_deg(180.0)\n            .center_text("62%", "of budget"),\n    )'],
+      ["radar", "Radar", "radial", 'Chart::radar_chart(560, 320, ["Speed", "Power", "Range", "Comfort", "Price"], [\n    ("Model A", [65.0, 59.0, 90.0, 81.0, 56.0]),\n    ("Model B", [28.0, 48.0, 40.0, 19.0, 96.0]),\n])'],
+      ["polar-area", "Polar area", "radial", 'Chart::new(560, 320)\n    .categories(["N", "NE", "E", "SE", "S", "SW", "W", "NW"])\n    .series(Series::polar_area("hours", [11.0, 16.0, 7.0, 3.0, 14.0, 9.0, 12.0, 5.0]))'],
+      ["scatter", "Scatter", "points", 'Chart::scatter_chart(560, 320, [\n    ("trial", vec![(1.0, 2.1), (2.0, 3.9), (3.0, 6.2), (4.0, 7.8), (5.0, 10.1), (6.0, 11.7)]),\n    ("control", vec![(1.0, 1.8), (2.0, 2.4), (3.0, 3.1), (4.0, 3.3), (5.0, 4.2), (6.0, 4.4)]),\n])'],
+      ["bubble", "Bubble", "points", 'Chart::new(560, 320)\n    .series(Series::bubble("Services", cost, traffic).with_x(latency))\n    .series(Series::bubble("Jobs", job_cost, job_traffic).with_x(job_latency))'],
+      ["dual-axis", "Dual axes", "axes", 'Chart::new(560, 320)\n    .categories(["Q1", "Q2", "Q3", "Q4"])\n    .y_axis(Axis::new().format(NumberFormat::Currency(\'$\')))\n    .y2_axis(Axis::new().format(NumberFormat::Percent))\n    .series(Series::bar("Revenue", revenue))\n    .series(Series::line("Margin", margin).y_axis(AxisId::Secondary))'],
+      ["time-series", "Time series", "axes", 'Chart::new(560, 320)\n    .x_axis(Axis::timeseries().time_unit(TimeUnit::Milliseconds))\n    .series(Series::line("close", prices).with_x(trading_days))'],
+      ["confidence-band", "Confidence band", "axes", 'Chart::new(560, 320)\n    .y_axis(Axis::new().format(NumberFormat::Custom(Arc::new(|v| format!("{v:.0} ms")))))\n    .series(Series::line("p50", p50).confidence_band(p10, p90))']
+    ];
+
+    var root = document.documentElement;
+    var media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+    function theme() {
+      var t = root.getAttribute("data-theme");
+      if (t === "light" || t === "dark") return t;
+      return media && media.matches ? "dark" : "light";
+    }
+
+    // Minimal Rust highlighting with the playground's colors.
+    function highlight(code) {
+      var esc = code.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return esc.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)')|(\/\/.*)|\b(let|mut|fn|use|move|Some|None)\b|\b([A-Z][A-Za-z0-9_]*)\b|\b(\d[\d_.]*)\b|\b([a-z_][a-z0-9_]*)(?=\()/g,
+        function (m, s, c, k, t, n, f) {
+          if (s) return '<span class="s">' + s + "</span>";
+          if (c) return '<span class="c">' + c + "</span>";
+          if (k) return '<span class="k">' + k + "</span>";
+          if (t) return '<span class="t">' + t + "</span>";
+          if (n) return '<span class="n">' + n + "</span>";
+          if (f) return '<span class="f">' + f + "</span>";
+          return m;
+        });
+    }
+
+    var grid = document.getElementById("charts");
+    var images = [];
+    CHARTS.forEach(function (c) {
+      var card = document.createElement("article");
+      card.className = "chart";
+      card.setAttribute("data-group", c[2]);
+      card.innerHTML =
+        '<figure tabindex="0" aria-label="' + c[1] + ' chart; focus or point to see the hover state">' +
+        '<img loading="lazy" decoding="async" width="560" height="320" alt="' + c[1] + ' chart rendered by chart-flat">' +
+        '<span class="hint">hover me</span></figure>' +
+        '<div class="meta"><h3>' + c[1] + '</h3><span>' + c[0] + '.svg</span></div>' +
+        '<details><summary>Show the code</summary><div class="codebox"><pre><code>' + highlight(c[3]) +
+        '</code></pre><button type="button" class="copy">Copy</button></div></details>';
+      var fig = card.querySelector("figure");
+      var img = card.querySelector("img");
+      var state = { name: c[0], hover: false, img: img };
+      images.push(state);
+      var on = function () { state.hover = true; paint(state); };
+      var off = function () { state.hover = false; paint(state); };
+      fig.addEventListener("mouseenter", on);
+      fig.addEventListener("mouseleave", off);
+      fig.addEventListener("focus", on);
+      fig.addEventListener("blur", off);
+      card.querySelector(".copy").addEventListener("click", function (e) { copy(e.currentTarget, c[3]); });
+      grid.appendChild(card);
+    });
+    function paint(s) {
+      var src = "gallery/" + s.name + "-" + theme() + (s.hover ? "-hover" : "") + ".svg";
+      if (s.img.getAttribute("src") !== src) s.img.setAttribute("src", src);
+    }
+    function repaint() { images.forEach(paint); }
+    repaint();
+    if (media && media.addEventListener) media.addEventListener("change", repaint);
+
+    // Filters.
+    var buttons = document.querySelectorAll(".filters button");
+    buttons.forEach(function (b) {
+      b.addEventListener("click", function () {
+        var f = b.getAttribute("data-filter");
+        buttons.forEach(function (o) { o.setAttribute("aria-pressed", o === b ? "true" : "false"); });
+        document.querySelectorAll(".chart").forEach(function (card) {
+          card.style.display = f === "all" || card.getAttribute("data-group") === f ? "" : "none";
+        });
+      });
+    });
+
+    // Theme toggle (remembered when storage is available).
+    document.getElementById("theme").addEventListener("click", function () {
+      var next = theme() === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem("chart-flat-theme", next); } catch (e) {}
+      repaint();
+    });
+
+    // Copy buttons.
+    function copy(btn, text) {
+      var done = function () {
+        var old = btn.textContent;
+        btn.textContent = "Copied";
+        setTimeout(function () { btn.textContent = old === "Copied" ? "Copy" : old; }, 1400);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () {});
+      }
+    }
+    document.querySelectorAll("button.copy[data-copy]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var el = document.querySelector(b.getAttribute("data-copy"));
+        if (el) copy(b, el.textContent);
+      });
+    });
+  })();
+</script>
+</body>
+</html>
