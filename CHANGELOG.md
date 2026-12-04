@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-04
+
+The first public release. From this version on, breaking changes to the
+public API need a new minor version (while the version starts with 0) and
+a "Changed" entry.
+
 ### Added
 
 - Crate skeleton on `svg-flat = "0.1"` as the only dependency,
@@ -403,3 +409,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   y label thinning, Miri scope and the new test suites.
 - Governance and design documents, and CI (fmt, clippy, tests in debug and
   release, docs, wasm32, Miri, AddressSanitizer).
+
+[Unreleased]: https://github.com/torocruzand/chart-flat/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/torocruzand/chart-flat/releases/tag/v0.1.0

@@ -312,12 +312,10 @@ overlap.
 images (`tests/golden.rs` skips its comparisons when `tests/golden/` is
 absent), the examples, the brand SVGs, the README, changelog, security
 policy and licenses: 48 files, about 230 KiB compressed, under the
-10 MB crates.io cap. Until `svg-flat 0.1.2` is on crates.io the full
-`cargo publish --dry-run` cannot verify (the published svg-flat 0.1.0 lacks
-the text API), so the release check packages with `--no-verify` and
-builds and tests the extracted tarball with
-`--config 'patch.crates-io.svg-flat.git=…'` pointing at the pinned
-commit.
+10 MB crates.io cap. The svg-flat dependency carries both
+`version = "0.1.2"` and the `v0.1.2` git tag: `cargo publish` keeps only the
+version, so the full `cargo publish --dry-run` verifies once svg-flat 0.1.2
+is on crates.io (0.1.0 lacks the text API chart-flat uses).
 
 ## Website
 

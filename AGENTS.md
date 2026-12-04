@@ -89,10 +89,11 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
     whose description says `Closes #<N>`. Never commit directly to
     `main`; `main` moves only by merging a reviewed pull request, and
     only a maintainer merges.
-- **No crates.io release yet.** Do not bump the version, cut a release
-  section in `CHANGELOG.md`, tag or publish until svg-flat has been
-  field-tested under chart-flat and a maintainer decides to release.
-  Changelog entries go under **Unreleased**.
+- **Releases.** Changelog entries go under **Unreleased**. Version bumps,
+  release sections in `CHANGELOG.md`, tags and `cargo publish` happen only
+  when a maintainer asks for a release, following `RELEASING.md`. From
+  0.1.0 on, a breaking change to the public API needs a new minor version
+  (while the version starts with 0) and a "Changed" entry.
 - Never push, tag, publish to crates.io or change GitHub settings unless a
   maintainer explicitly asks in the current conversation. That holds in
   both phases: pushing `main` while private, or an `issue-<N>` branch and
@@ -210,8 +211,8 @@ Also:
   suite passing. Once the repository is public, do not commit to `main`
   at all, or start code changes without an issue and its `issue-<N>`
   branch.
-- Do not release to crates.io (version bump, release changelog section,
-  tag or `cargo publish`) until a maintainer says svg-flat is field-tested.
+- Do not release (version bump, release changelog section, tag or
+  `cargo publish`) unless a maintainer asks for a release.
 - Do not weaken, delete or "fix" tests to make them pass.
 - Do not raise default limits to make a hostile test pass.
 - Do not add telemetry, network access, file-system access, threads or

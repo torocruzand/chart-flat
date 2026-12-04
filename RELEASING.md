@@ -8,16 +8,11 @@ conversation.
 
 1. Make sure `main` is green: every CI job, including Miri and
    AddressSanitizer on the latest push.
-2. Switch svg-flat to crates.io. Right after `svg-flat 0.1.2` is
-   published, replace the git line in `Cargo.toml` with the one-liner the
-   comment there gives:
-
-   ```toml
-   svg-flat = "0.1.2"
-   ```
-
-   then run `cargo update -p svg-flat`. Check that `[dependencies]` is
-   only that line (no path or git dependency) and that
+2. Check the svg-flat dependency. Every dependency needs a version
+   requirement: crates.io rejects one with only a `git` or `path` source.
+   A `git` source next to `version` is fine, because `cargo publish` drops
+   it and keeps `version`, but the svg-flat version it names must already
+   be on crates.io (`cargo search svg-flat`). Check that
    `cargo tree --edges normal,dev,build` lists chart-flat and svg-flat
    only.
 3. Check that the version in `Cargo.toml` matches the newest section of
