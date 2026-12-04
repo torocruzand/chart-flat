@@ -6,3 +6,5 @@ Cargo.lock
 /mutants.out*
 !/tests/golden/*.png
 !/tests/golden/keyframes/*.png
+/docs-site/gallery/
+/docs-site/assets/

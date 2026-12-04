@@ -6,11 +6,33 @@ rust-version = "1.100"
 description = "Renderer-agnostic, 100% safe Rust charts built on svg-flat: statistical layout, animation and hit testing with PNG and SVG export."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/torocruzand/chart-flat"
+homepage = "https://torocruzand.github.io/chart-flat/"
 documentation = "https://docs.rs/chart-flat"
 readme = "README.md"
 keywords = ["chart", "plot", "visualization", "svg", "graphics"]
 categories = ["visualization", "graphics", "rendering"]
-include = ["/src/", "/tests/", "/examples/*.rs", "/examples/support/", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
+# The golden images (tests/golden/, ~31 MB) stay in the repository:
+# crates.io caps a crate at 10 MB, and tests/golden.rs skips its
+# comparisons when the directory is absent.
+include = [
+    "/src/",
+    "/tests/animation.rs",
+    "/tests/api.rs",
+    "/tests/destructive.rs",
+    "/tests/golden.rs",
+    "/tests/parity.rs",
+    "/tests/sanitization.rs",
+    "/tests/support/",
+    "/examples/*.rs",
+    "/examples/support/",
+    "/assets/*.svg",
+    "/Cargo.toml",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/SECURITY.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+]
 
 [package.metadata.docs.rs]
 # chart-flat is platform-independent: document it as built for the major
@@ -27,8 +49,12 @@ targets = [
 # (see AGENTS.md).
 #
 # Pinned to the svg-flat `main` commit that merged its direct text API
-# (svg-flat#25, PR #26) until that API ships on crates.io. Switch back to a
-# crates.io version requirement before chart-flat is released.
+# (svg-flat#25, PR #26) until that API ships on crates.io (svg-flat 0.1.2).
+# Right after `svg-flat 0.1.2` is published, replace the line below with:
+#
+#     svg-flat = "0.1.2"
+#
+# then run `cargo update -p svg-flat` and `cargo publish --dry-run`.
 svg-flat = { git = "https://github.com/torocruzand/svg-flat", rev = "ef28e98d41d1dd590f5453ef3596a7482e9a3025" }
 
 [dev-dependencies]

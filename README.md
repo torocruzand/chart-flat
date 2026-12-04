@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/chart-flat-horizontal-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/chart-flat-horizontal.svg">
-    <img alt="chart-flat" src="assets/chart-flat-horizontal.svg" width="420">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/torocruzand/chart-flat/main/assets/chart-flat-horizontal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/torocruzand/chart-flat/main/assets/chart-flat-horizontal.svg">
+    <img alt="chart-flat" src="https://raw.githubusercontent.com/torocruzand/chart-flat/main/assets/chart-flat-horizontal.svg" width="420">
   </picture>
 </p>
 
@@ -22,6 +22,19 @@ Rust GUI host, or a standalone SVG string.
 - Deterministic layout: the same chart gives the same scene on every
   platform, including `wasm32-unknown-unknown`.
 
+Website and gallery: <https://torocruzand.github.io/chart-flat/>.
+
+<p align="center">
+  <img alt="Grouped horizontal bars" src="https://raw.githubusercontent.com/torocruzand/chart-flat/main/tests/golden/horizontal_bar_grouped.png" width="32%">
+  <img alt="Bars and a line with a budget line" src="https://raw.githubusercontent.com/torocruzand/chart-flat/main/tests/golden/combo_reference_lines.png" width="32%">
+  <img alt="A confidence band around a median line" src="https://raw.githubusercontent.com/torocruzand/chart-flat/main/tests/golden/confidence_band.png" width="32%">
+</p>
+<p align="center">
+  <img alt="A donut with a center callout" src="https://raw.githubusercontent.com/torocruzand/chart-flat/main/tests/golden/donut.png" width="32%">
+  <img alt="Radar chart" src="https://raw.githubusercontent.com/torocruzand/chart-flat/main/tests/golden/radar.png" width="32%">
+  <img alt="Bubble chart" src="https://raw.githubusercontent.com/torocruzand/chart-flat/main/tests/golden/bubble_traffic.png" width="32%">
+</p>
+
 ## Runs everywhere, draws into anything
 
 chart-flat is plain safe Rust with no platform code: no threads, clocks,
@@ -39,7 +52,7 @@ docs.rs documents it for Linux (`x86_64-unknown-linux-gnu`), macOS
 | Web / WASM | a `Pixmap` on a canvas (`putImageData`), or the SVG string in the DOM |
 | Documents and servers | `to_svg` or `to_png` |
 
-The [playground](examples/playground/README.md) runs the same charts on
+The [playground](https://github.com/torocruzand/chart-flat/blob/main/examples/playground/README.md) runs the same charts on
 the CPU, egui and Slint backends.
 
 Status: 0.1.0 in development. The API below works today; see the chart
@@ -69,7 +82,7 @@ Data ──► sanitize ──► scales + ticks ──► ChartLayout ──►
                   ChartState ───┘ (animation frames reuse the scales)
 ```
 
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Details: [docs/ARCHITECTURE.md](https://github.com/torocruzand/chart-flat/blob/main/docs/ARCHITECTURE.md).
 
 ## Quick start
 
@@ -253,7 +266,7 @@ The two animation examples also write frame strips (progress 0, 0.25,
 
 ### Interactive playground
 
-[`examples/playground`](examples/playground/README.md) is a desktop app,
+[`examples/playground`](https://github.com/torocruzand/chart-flat/blob/main/examples/playground/README.md) is a desktop app,
 *chart-flat — Chart Playground*. It has every chart type and feature
 with switchable variants, a search box, a light/dark switch, live hover
 and tooltips, clickable legends, a replay button, a *Live tweak* sandbox
@@ -276,7 +289,7 @@ sans-serif `GlyphOutliner` (stroked Bézier centerlines, no font files)
 written for tests and demos; real apps pass their own font shaper.
 
 The default look (palette, type scale, spacing and mark geometry) is
-documented in [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md).
+documented in [docs/DESIGN_SYSTEM.md](https://github.com/torocruzand/chart-flat/blob/main/docs/DESIGN_SYSTEM.md).
 
 ## Limits
 
@@ -287,14 +300,14 @@ length (200 characters), annotations (256), scene commands (100,000) and
 SVG output (64 MiB), and refuses canvases larger than svg-flat's
 `raster::MAX_PIXELS` (8192 × 8192 pixels; `max_canvas_pixels` lowers it).
 Lower them for constrained hosts. See
-[SECURITY.md](SECURITY.md) for the threat model.
+[SECURITY.md](https://github.com/torocruzand/chart-flat/blob/main/SECURITY.md) for the threat model.
 
 ## License
 
 Dual-licensed under either of
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/torocruzand/chart-flat/blob/main/LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](https://github.com/torocruzand/chart-flat/blob/main/LICENSE-MIT))
 
 at your option. Unless you explicitly state otherwise, any contribution
 you submit for inclusion is dual-licensed as above, without additional
