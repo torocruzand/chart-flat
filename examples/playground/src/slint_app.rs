@@ -16,6 +16,9 @@ use crate::catalog::Section;
 use crate::code::tokens;
 use crate::icons::{self, BRAND_ACCENT, BRAND_LIGHT, Icon};
 
+/// The chart's minimum height in logical pixels (when the window has it).
+const MIN_CHART: f32 = 240.0;
+
 /// `doc` rendered by svg-flat into a Slint image of `w × h` points at
 /// HiDPI `scale`, in `color`.
 fn svg_image(doc: Option<std::sync::Arc<SvgDocument>>, (w, h): (f32, f32), scale: f32, color: Color) -> Image {
@@ -542,8 +545,32 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             20.0,
             32.0,
         ));
-        ui.set_compact(size.height < 640.0);
-        ui.set_short(size.height < 760.0);
+        // Bottom panels: the largest the window allows that leaves the
+        // chart `MIN_CHART` (its height now, with the panels' given back),
+        // so an open sandbox pushes them out.
+        let tallest = if size.height >= 760.0 {
+            230.0
+        } else if size.height >= 640.0 {
+            170.0
+        } else {
+            0.0
+        };
+        let shown = if ui.get_compact() {
+            0.0
+        } else if ui.get_short() {
+            170.0
+        } else {
+            230.0
+        };
+        let chart_h = ui.get_chart_height();
+        let room = chart_h + if shown > 0.0 { shown + 12.0 } else { 0.0 };
+        let bottom = [230.0, 170.0]
+            .into_iter()
+            .filter(|&b| b <= tallest)
+            .find(|&b| chart_h <= 0.0 || room - b - 12.0 >= MIN_CHART)
+            .unwrap_or(0.0);
+        ui.set_compact(bottom == 0.0);
+        ui.set_short(bottom < 230.0);
         if size.width != width {
             // Re-wrap the sandbox pills for the new width.
             width = size.width;

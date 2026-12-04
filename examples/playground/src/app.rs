@@ -621,6 +621,8 @@ pub fn scaled(mut t: Theme, s: f32) -> Theme {
         &mut t.bubble_min_radius,
         &mut t.bubble_max_radius,
         &mut t.bubble_border_width,
+        &mut t.error_bar_width,
+        &mut t.error_bar_cap,
         &mut t.slice_gap,
         &mut t.slice_corner_radius,
         &mut t.sparkline_line_width,

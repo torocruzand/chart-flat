@@ -44,6 +44,9 @@ struct EguiApp {
     frames: u32,
     /// SVG icons and the logo rendered by svg-flat, by (key, color).
     images: HashMap<(ImageKey, [u8; 4]), TextureHandle>,
+    /// The chart's height and the bottom panels' height last frame.
+    chart_h: f32,
+    bottom_h: f32,
 }
 
 impl Default for EguiApp {
@@ -54,9 +57,14 @@ impl Default for EguiApp {
             last: Instant::now(),
             frames: 0,
             images: HashMap::new(),
+            chart_h: 0.0,
+            bottom_h: 0.0,
         }
     }
 }
+
+/// The chart's minimum height in points (when the window has it).
+const MIN_CHART: f32 = 240.0;
 
 /// The chart-flat accent.
 const ACCENT: Color32 = rgb(BRAND_ACCENT);
@@ -132,10 +140,26 @@ impl eframe::App for EguiApp {
                     );
                 });
             });
-        if size.y >= 640.0 {
+        // Bottom panels: the largest the window allows that leaves the
+        // chart `MIN_CHART` (the height it had last frame, with last
+        // frame's panels given back), so an open sandbox pushes them out.
+        let tallest = if size.y >= 760.0 {
+            230.0
+        } else if size.y >= 640.0 {
+            170.0
+        } else {
+            0.0
+        };
+        let room = self.chart_h + if self.bottom_h > 0.0 { self.bottom_h + 8.0 } else { 0.0 };
+        self.bottom_h = [230.0, 170.0]
+            .into_iter()
+            .filter(|&b| b <= tallest)
+            .find(|&b| self.chart_h == 0.0 || room - b - 8.0 >= MIN_CHART)
+            .unwrap_or(0.0);
+        if self.bottom_h > 0.0 {
             egui::Panel::bottom("bottom")
                 .resizable(false)
-                .exact_size(if size.y >= 760.0 { 230.0 } else { 170.0 })
+                .exact_size(self.bottom_h)
                 .frame(
                     Frame::new()
                         .inner_margin(Margin::symmetric(20, 12))
@@ -375,6 +399,7 @@ impl EguiApp {
 
         // The chart: the viewport in physical pixels, events in chart pixels.
         let avail = Vec2::new(ui.available_width(), ui.available_height().max(140.0));
+        self.chart_h = avail.y;
         let ppp = ui.ctx().pixels_per_point();
         let (w, h) = ((avail.x * ppp).max(1.0) as u32, (avail.y * ppp).max(1.0) as u32);
         self.app.resize(w, h, ppp);

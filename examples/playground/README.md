@@ -60,6 +60,9 @@ The layout is responsive down to 640 × 420 (the minimum window size):
 * under 640 px of height they give way to the chart;
 * variant pills wrap onto more rows (CPU and egui), sandbox pills on all
   three backends;
+* the chart keeps at least 240 px of height whenever the window has
+  them: the bottom panels shrink, then give way, as the sandbox rows
+  grow (all three backends);
 * the chart viewport follows every resize.
 
 ## What to try

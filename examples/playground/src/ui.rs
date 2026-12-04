@@ -11,7 +11,8 @@
 //! * the code and about panels shrink under 760 px of height and leave
 //!   room for the chart under 640 px; the about panel goes first when the
 //!   content is narrower than 640 px;
-//! * the chart keeps at least 140 px of height.
+//! * the chart keeps at least 240 px of height while the window has
+//!   room (the bottom panels shrink or go first), 140 px always.
 
 use chart_flat::SharedOutliner;
 use chart_flat::svg_flat::{
@@ -92,6 +93,9 @@ fn palette(dark: bool) -> Palette {
     }
 }
 
+/// The chart's minimum height in logical pixels (when the window has it).
+pub const MIN_CHART: f32 = 240.0;
+
 /// Pill height and the gaps around pills, in logical pixels.
 const PILL_H: f32 = 34.0;
 const PILL_GAP: f32 = 8.0;
@@ -150,27 +154,30 @@ fn layout(w: f32, h: f32, pill_w: &[f32], variants: usize) -> Layout {
     }
     let rows = placed.last().map_or(1, |p| p.1 + 1);
     let pills_h = rows as f32 * PILL_H + (rows as f32 - 1.0) * PILL_GAP;
-    // Bottom panels: full, compact, or none, as the height allows; the
-    // chart keeps at least 140 px.
+    // Bottom panels: full, compact, or none, the largest that leaves the
+    // chart `MIN_CHART` px (more sandbox rows push them out).
     let chrome = card_y + 16.0 + pills_h + 12.0 + 16.0 + 24.0;
-    let bottom_h = if h >= 760.0 {
+    let tallest = if h >= 760.0 {
         230.0
     } else if h >= 640.0 {
         170.0
     } else {
         0.0
     };
-    let bottom_h = if h - chrome - bottom_h - 16.0 < 140.0 {
-        0.0
-    } else {
-        bottom_h
-    };
+    let bottom_h = [230.0, 170.0]
+        .into_iter()
+        .filter(|&b| b <= tallest)
+        .find(|&b| h - chrome - b - 16.0 >= MIN_CHART)
+        .unwrap_or(0.0);
     let card_bottom = if bottom_h > 0.0 {
         h - 24.0 - bottom_h - 16.0
     } else {
         h - 24.0
     };
-    let card_bottom = card_bottom.max(chrome - 24.0 + 140.0);
+    // At least `MIN_CHART` px when the window has them, 140 px always.
+    let card_bottom = card_bottom
+        .max((chrome - 24.0 + MIN_CHART).min(h - 24.0))
+        .max(chrome - 24.0 + 140.0);
     let card = Rect::from_xywh(content_x, card_y, content_w, card_bottom - card_y);
     let pills_y = card.y0 + 16.0;
     let pills = placed
