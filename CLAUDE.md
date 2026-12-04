@@ -18,6 +18,6 @@ before making any change. In short:
   issue, branch or pull request needed. Once it is public: a GitHub issue
   first, an `issue-<N>` branch and a pull request with `Closes #<N>`,
   never a direct commit to `main`.
-- No crates.io release (version bump, release changelog section, tag,
-  publish) until svg-flat is field-tested and a maintainer decides.
+- No release (version bump, release changelog section, tag, publish)
+  unless a maintainer asks for one; then follow `RELEASING.md`.
 - Never push, tag or publish unless a maintainer asks.
