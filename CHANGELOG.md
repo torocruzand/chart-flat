@@ -212,6 +212,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   join the axis domain; labels go to the first free spot inside the plot;
   `ChartLayout::references` (`layout::ReferenceGeometry`). They count with
   annotations against `ChartLimits::max_annotations`.
+- A static website (`docs-site/`, published to
+  <https://torocruzand.github.io/chart-flat/> by
+  `.github/workflows/pages.yml` once the repository is public) with a
+  light and dark theme, a gallery rendered by chart-flat
+  (`examples/generate_site_svgs.rs`) with hover previews and copyable
+  code, the core guarantees, the pipeline and a quickstart.
 - Horizontal bar charts, grouped and stacked: `Chart::horizontal`,
   `Series::horizontal_bar`, `Chart::is_horizontal`,
   `ChartLayout::horizontal`, module `hbar`. Rows down the left, values
@@ -242,6 +248,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `combo_reference_lines`).
 
 ### Changed
+
+- The crate package lists its files explicitly: the golden images stay
+  in the repository (they would exceed the crates.io size cap) and
+  `tests/golden.rs` skips its comparisons without them; the brand SVGs in
+  `assets/` ship. `homepage` points at the website.
+- The README's logo and showcase images use
+  `raw.githubusercontent.com` URLs and its links are absolute, so they
+  render on crates.io too.
 
 - `Series` constructors, `with_values` and `with_x` take any
   `IntoIterator` of `f64` or `&f64` (slices, `Vec`, arrays, iterators),
@@ -318,6 +332,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every line and bar series instead of in series order.
 
 ### Fixed
+
+- Short plots (a 960 × 110 chart, or the playground with the sandbox
+  open): y tick labels keep at least a line height plus 4 px between them
+  (`layout::MIN_Y_LABEL_GAP`; every k-th label is kept, counted from
+  zero) instead of stacking; the largest bubble is capped to 22% of a plot
+  side under 140 px, its whole room to a quarter (`layout::SHORT_PLOT`,
+  `layout::MAX_BUBBLE_SHARE`), so bubble padding no longer turns
+  `5 ..= 80` into `-200 ..= 300`; and `scale::nice_domain` refines a
+  coarse step until the domain is within 1.5 times the data's span.
 
 - Narrow axes no longer repeat tick labels: scientific labels get the
   mantissa digits the step needs (`1.00010e-10` instead of seven

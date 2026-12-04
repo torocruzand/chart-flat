@@ -72,8 +72,12 @@ stages that loop over points poll the chart's cancel flag.
   taken from the raw span divided by the tick count (rounding the span
   up first, as Heckbert does, can double the step on small charts). The y domain
   is expanded to whole steps, the simple case of Wilkinson's extended
-  labeling. Tick loops are capped at `max_ticks` and stop when adding the
-  step no longer changes the value (huge magnitude, tiny span).
+  labeling. When few ticks fit (a short plot) a coarse step can more than
+  double the domain (`-40 ..= 230` → `-200 ..= 400`): `nice_domain` then
+  refines the step (at most six times, 200 → 100 → 50 …) until the
+  rounded domain is within 1.5 times the data's span. Tick loops are
+  capped at `max_ticks` and stop when adding the step no longer changes
+  the value (huge magnitude, tiny span).
 * Labels never repeat on a narrow axis. Plain labels print the decimals
   the step needs (up to `MAX_DECIMALS`, 15), and each axis picks one
   notation for all its ticks: scientific when its largest end is at least
@@ -123,9 +127,18 @@ stages that loop over points poll the chart's cancel flag.
   fits). Rotated labels longer than the bottom margin cap (35% of the
   canvas height) are shortened with an ellipsis, and the left margin
   grows so the first one stays on the canvas.
-* **Y label collisions.** On a plot too short for every y tick label, a
-  label closer than a line height to the previous one is left out; its
-  gridline stays.
+* **Y label collisions.** On a plot too short for every y tick label,
+  only every k-th label is kept, k the smallest stride that puts labels
+  a line height plus `MIN_Y_LABEL_GAP` (4 px) apart, counted from the
+  zero tick when there is one (`-50, 0, 50, …, 250` on an 80 px plot
+  keeps `-50, 100, 250` or the stride's equivalent); a label still closer
+  than its height to the last one kept is left out. Gridlines stay.
+* **Short plots and bubbles.** On a plot side under `SHORT_PLOT` (140 px)
+  the largest bubble radius is capped at `MAX_BUBBLE_SHARE` (22%) of it,
+  and so that the whole bubble room (radius, border, gap) is at most a
+  quarter of it; the capped theme is the layout's, so the marks, hover
+  rings and padding agree. A 28 px plot no longer pads `5 ..= 80` out to
+  `-200 ..= 300`.
 * **Direct labels.** With one to four line or area series, each line's
   last value is drawn beside an end dot (the right margin grows to fit
   it); labels are spread vertically so they never overlap. Bar labels

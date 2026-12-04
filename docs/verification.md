@@ -172,6 +172,11 @@ current output:
     animation; horizontal bars get horizontal whiskers;
   - `NumberFormat::Custom` labels ticks, end labels and tooltips,
     compares by `Arc`, and debugs without its closure.
+* Short canvases: 960 × 110 bubble, line, grouped bar and seven-tick
+  charts keep their y tick labels at least 4 px apart; bubbles stay
+  within 22% of the short plot's side and the bubble domain within three
+  times the data span; a short line's domain stays within 1.5 times its
+  span; a full-size bubble chart keeps the theme's radius.
 * Ergonomics: constructors take slices, references, arrays and
   iterators; every one-call constructor builds the expected chart; every
   getter returns what its setter set.
@@ -295,6 +300,31 @@ that panic, and every hostile value; labels stay under the limits. An
 endless iterator reads exactly `MAX_INPUT_VALUES` values, and an endless
 series list stops at `MAX_HELPER_SERIES` and fails the series limit
 cleanly.
+
+Canvases 960 px wide and 110, 60, 40, 24, 12 and 2 px tall, with a
+title and twelve requested ticks, attack bubble, line (with a gap), bar,
+scatter with error bars and horizontal bar charts; the y labels never
+overlap.
+
+## Packaging
+
+`cargo package --list` ships the sources, the tests without the golden
+images (`tests/golden.rs` skips its comparisons when `tests/golden/` is
+absent), the examples, the brand SVGs, the README, changelog, security
+policy and licenses: 48 files, about 230 KiB compressed, under the
+10 MB crates.io cap. Until `svg-flat 0.1.2` is on crates.io the full
+`cargo publish --dry-run` cannot verify (the published svg-flat 0.1.0 lacks
+the text API), so the release check packages with `--no-verify` and
+builds and tests the extracted tarball with
+`--config 'patch.crates-io.svg-flat.git=…'` pointing at the pinned
+commit.
+
+## Website
+
+`examples/generate_site_svgs.rs` renders the website's gallery with
+chart-flat (14 charts × light and dark × at rest and hovered, through
+`Chart::to_svg`); `.github/workflows/pages.yml` runs it and publishes
+`docs-site/` to GitHub Pages once the repository is public.
 
 Add a case here for every new loop, allocation or input.
 

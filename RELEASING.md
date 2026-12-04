@@ -8,9 +8,18 @@ conversation.
 
 1. Make sure `main` is green: every CI job, including Miri and
    AddressSanitizer on the latest push.
-2. Check that `[dependencies]` is still only `svg-flat = "0.1"` (no path
-   dependency) and that `cargo tree --edges normal,dev,build` lists
-   chart-flat and svg-flat only.
+2. Switch svg-flat to crates.io. Right after `svg-flat 0.1.2` is
+   published, replace the git line in `Cargo.toml` with the one-liner the
+   comment there gives:
+
+   ```toml
+   svg-flat = "0.1.2"
+   ```
+
+   then run `cargo update -p svg-flat`. Check that `[dependencies]` is
+   only that line (no path or git dependency) and that
+   `cargo tree --edges normal,dev,build` lists chart-flat and svg-flat
+   only.
 3. Check that the version in `Cargo.toml` matches the newest section of
    `CHANGELOG.md`. Rename **Unreleased** to `[0.1.0] - YYYY-MM-DD`, add a
    new empty **Unreleased**, and add the link references:
@@ -24,8 +33,9 @@ conversation.
    `main`, then inspect the package:
 
    ```sh
-   cargo package --list   # src/, tests/, Cargo.toml, README, CHANGELOG, SECURITY.md, licenses
+   cargo package --list   # src/, tests/*.rs (no golden images), examples, assets/*.svg, README, CHANGELOG, SECURITY.md, licenses
    cargo package          # builds the crate from the packaged tarball
+   cargo publish --dry-run
    ```
 6. Freeze the public API: from 0.1.0 on, breaking changes need a minor
    version bump (while the version is 0.x) and a "Changed" entry. Consider
@@ -63,6 +73,12 @@ Run these in order; each one is hard or impossible to undo.
 
 5. Check that docs.rs built the documentation
    (<https://docs.rs/chart-flat>).
+6. Turn on GitHub Pages (Settings → Pages → Source: GitHub Actions) and
+   run the **Pages** workflow once; later pushes to `main` that touch the
+   site, the assets or the library redeploy it. Check
+   <https://torocruzand.github.io/chart-flat/> and that the README's
+   images render on GitHub and crates.io (they use
+   `raw.githubusercontent.com` URLs, so they need the public repository).
 
 ## Versioning against svg-flat
 

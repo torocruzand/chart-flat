@@ -145,7 +145,7 @@ are labeled. The y axis has gridlines and the x axis does not, unless
 | Bar labels | `Chart::bar_label_mode` / `Series::bar_label_mode`: `PeakOnly` (tallest grouped bar), `All` (every bar at its tip, negative values below the bar; inside each stacked segment tall enough, in white or near-black for contrast), `None`; overlapping labels are left out |
 | Stacked bars | positive and negative stacks kept apart on either side of zero; 2 px surface gap between segments; only the outer end of each stack rounded |
 | Scatter | circles of radius 4 (8 px across) with a 2 px surface ring; an icon marker fits a 10 px box with the same ring |
-| Bubble | `r = r_max · √(size / size_max)` clamped to 4..=28 px, so area is proportional to size; 70% fill opacity and a 1.5 px border in the series color (no surface ring), so overlapping bubbles blend and stay readable; drawn largest first, ties by series then point; auto domains leave the largest radius, the full border and 2 px on every side, so nothing is clipped; fixed axes are kept exactly (the zero line at the plot's edge) and edge bubbles are drawn whole into the margin, under the tick labels and below the header |
+| Bubble | `r = r_max · √(size / size_max)` clamped to 4..=28 px, so area is proportional to size; 70% fill opacity and a 1.5 px border in the series color (no surface ring), so overlapping bubbles blend and stay readable; drawn largest first, ties by series then point; auto domains leave the largest radius, the full border and 2 px on every side, so nothing is clipped; on a plot side under 140 px the largest radius is at most 22% of it (and its whole room a quarter), so short charts keep their scale; fixed axes are kept exactly (the zero line at the plot's edge) and edge bubbles are drawn whole into the margin, under the tick labels and below the header |
 | Pie / donut | a full circle from 12 o'clock, clockwise in data order; `Series::rotation_deg` and `circumference_deg` give half donuts and gauges (a partial arc is sized by its own bounds); 2 px straight gap between slices (constant width, not an angle); 3 px corner radius; donut inner radius 60% |
 | Gridlines | 1 px, snapped to pixel centers so they render crisp |
 | Axis line | 1 px in the axis tone, at zero when the domain spans it, else along the bottom |
@@ -157,6 +157,8 @@ marks are left out (there is no surface color to cut with).
 
 ### Axes, titles and legends
 
+- **Y label spacing:** y tick labels keep at least 4 px between them;
+  on a short plot every k-th one is labelled (gridlines stay).
 - **Ticks and labels:** tick labels sit 8 px from the plot
   (`Axis::tick_padding`), plus any tick marks (6 × 1 px by default when
   `Axis::tick_marks` is on). Multiline labels stack at the tick line
