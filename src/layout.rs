@@ -43,8 +43,12 @@
 //! * **Pies are polar.** A chart with a pie series is laid out by the
 //!   polar layout: see [`PieGeometry`].
 //! * **Y labels never overlap.** On a plot too short for every y tick
-//!   label, a label closer than a line height to the previous one is left
-//!   out; its gridline stays.
+//!   label, only every k-th label is kept (counted from zero), so labels
+//!   are at least a line height plus [`MIN_Y_LABEL_GAP`] apart; their
+//!   gridlines stay.
+//! * **Short plots stay readable.** On a plot side under [`SHORT_PLOT`],
+//!   the largest bubble is at most [`MAX_BUBBLE_SHARE`] of it (and its
+//!   whole room at most a quarter), so its room never inflates the domain.
 //! * **Bubbles fit.** Linear and time domains that the caller did not fix
 //!   are widened so the largest bubble, its full border and
 //!   [`BUBBLE_EDGE_GAP`] fit inside the plot on all four sides. At an end
@@ -642,7 +646,7 @@ pub(crate) fn compute(
             limit: limits.max_annotations,
         });
     }
-    let theme = chart.theme.sanitized();
+    let mut theme = chart.theme.sanitized();
     let reports = clean.iter().map(|c| c.report).collect();
     let (w, h) = (width as f32, height as f32);
     let outliner = chart.outliner_ref();
@@ -996,6 +1000,19 @@ pub(crate) fn compute(
     // Bubbles at a fixed axis end overflow the plot there: keep at least
     // the bubble room between that plot edge and the canvas edge (below
     // the header at the top).
+    // On a short (or narrow) plot the largest bubble shrinks to
+    // `MAX_BUBBLE_SHARE` of its height (width), so the room it needs never
+    // crushes the data or inflates the domain (`-200 ..= 300` for data in
+    // `5 ..= 80` on a 28 px plot).
+    if chart.series.iter().any(|s| s.mark() == Mark::Bubble) && plot.height().min(plot.width()) < SHORT_PLOT {
+        // Also short enough that the whole bubble room (border and gap
+        // included) stays within a quarter of the side.
+        let side = plot.height().min(plot.width());
+        let room_cap = side * 0.25 - theme.bubble_border_width - BUBBLE_EDGE_GAP;
+        let cap = (side * MAX_BUBBLE_SHARE).min(room_cap).max(1.0);
+        theme.bubble_max_radius = theme.bubble_max_radius.min(cap);
+        theme.bubble_min_radius = theme.bubble_min_radius.min(theme.bubble_max_radius);
+    }
     let plot = if chart.series.iter().any(|s| s.mark() == Mark::Bubble) && !spark {
         let room = bubble_room(&theme);
         let (fx, fy) = (chart.x_axis.fixed_bounds(), chart.y_axis.fixed_bounds());
@@ -1135,14 +1152,38 @@ pub(crate) fn compute(
         let dir = if right_side { 1.0 } else { -1.0 };
         let grid_from = grid.len();
         let mut tick_segs = Vec::new();
-        // On a plot too short for every tick label, labels closer than
-        // their height to the last one kept are left out (their gridlines
-        // stay).
+        // On a plot too short for every tick label, only every
+        // `stride`-th label is kept, counted from zero when it is a tick,
+        // so neighbours are at least a label height plus
+        // `MIN_Y_LABEL_GAP` apart; a label still closer than its height
+        // to the last one kept is left out. Gridlines stay.
+        let placed: Vec<(f64, String, f32, f32)> = ticks
+            .into_iter()
+            .filter_map(|(value, s, tw)| {
+                scale
+                    .map(value)
+                    .filter(|&py| on_plot_y(py))
+                    .map(|py| (value, s, tw, py))
+            })
+            .collect();
+        let max_lines = placed.iter().map(|t| line_count(&t.1)).max().unwrap_or(1) as f32;
+        let spacing = placed
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some((a.3 - b.3).abs()),
+                _ => None,
+            })
+            .fold(f32::INFINITY, f32::min);
+        let need = tick_h * max_lines + MIN_Y_LABEL_GAP;
+        let stride = if spacing.is_finite() && spacing > 0.0 && spacing < need {
+            crate::num::to_count((need / spacing).ceil(), placed.len()).max(1)
+        } else {
+            1
+        };
+        let origin = placed.iter().position(|t| t.0 == 0.0).unwrap_or(0) % stride;
         let mut last_y_label: Option<(f32, f32)> = None;
-        for (value, s, tw) in ticks {
-            let Some(py) = scale.map(value).filter(|&py| on_plot_y(py)) else {
-                continue;
-            };
+        for (k, (_, s, tw, py)) in placed.into_iter().enumerate() {
+            let s = if k % stride == origin { s } else { String::new() };
             if axis.grid_setting().unwrap_or(grid_default) {
                 let y = snap(py);
                 grid.push((Point::new(plot.x0, y), Point::new(plot.x1, y)));
@@ -2283,6 +2324,9 @@ fn relabel(ticks: &mut [Tick], format: &NumberFormat, kind: ScaleKind) {
     }
 }
 
+/// Clear space kept between two y tick labels, in pixels.
+pub const MIN_Y_LABEL_GAP: f32 = 4.0;
+
 /// Narrowest bar, in pixels (unless the theme's maximum is narrower).
 pub const MIN_BAR_WIDTH: f32 = 1.0;
 
@@ -2497,6 +2541,12 @@ fn pad_domain(kind: ScaleKind, domain: (f64, f64), r: f32, len: f32, fixed: (Opt
     let hi = if fixed.1.is_some() { hi } else { hi + pad };
     (clamp_f64(lo, -limit, limit), clamp_f64(hi, -limit, limit))
 }
+
+/// A plot side shorter than this (in pixels) caps the bubble radius.
+pub const SHORT_PLOT: f32 = 140.0;
+
+/// Largest bubble radius as a share of a short plot's shorter side.
+pub const MAX_BUBBLE_SHARE: f32 = 0.22;
 
 /// Gap kept between the largest bubble's border and the plot edge, in
 /// pixels.

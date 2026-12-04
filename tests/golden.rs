@@ -45,10 +45,16 @@ fn check(name: &str, chart: &Chart) {
 /// Compares `png` with `tests/golden/<name>.png` (or writes it when
 /// blessing).
 fn compare(name: &str, png: &[u8]) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden")
-        .join(format!("{name}.png"));
-    if std::env::var_os("CHART_FLAT_BLESS").is_some() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let path = dir.join(format!("{name}.png"));
+    let bless = std::env::var_os("CHART_FLAT_BLESS").is_some();
+    // The published crate leaves the images out (crates.io caps a crate
+    // at 10 MB): without the directory there is nothing to compare. In the
+    // repository a single missing image still fails below.
+    if !bless && !dir.is_dir() {
+        return;
+    }
+    if bless {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, png).unwrap();
         return;

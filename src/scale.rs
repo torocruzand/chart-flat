@@ -920,14 +920,29 @@ pub fn nice_number(x: f64, round: bool) -> f64 {
     if v.is_finite() && v > 0.0 { v } else { 1.0 }
 }
 
-/// The nice domain covering `lo..=hi` with about `hint` steps:
+/// Most times [`nice_domain`] refines a coarse step.
+const MAX_STEP_REFINES: usize = 6;
+
+/// The nice domain covering `lo..=hi` with about `hint` steps (finer
+/// when the rounded domain would exceed 1.5 times the span):
 /// `(nice_lo, nice_hi, step)`.
 #[must_use]
 pub fn nice_domain(lo: f64, hi: f64, hint: usize) -> (f64, f64, f64) {
     // The step comes from the raw span: rounding the span up first (as in
     // Heckbert's original) can double the step on small charts.
     let span = (hi / 2.0 - lo / 2.0) * 2.0;
-    let step = nice_number(span / (hint.max(2) - 1) as f64, true);
+    let mut step = nice_number(span / (hint.max(2) - 1) as f64, true);
+    // A coarse step on few ticks can more than double the domain
+    // (`-40 ..= 230` → `-200 ..= 400`): finer nice steps keep the rounded
+    // domain within 1.5 times the data's span.
+    for _ in 0..MAX_STEP_REFINES {
+        let (nlo, nhi) = ((lo / step).floor() * step, (hi / step).ceil() * step);
+        let finer = nice_number(step * 0.45, true);
+        if !(span > 0.0 && nhi - nlo > span * 1.5 && finer < step) {
+            break;
+        }
+        step = finer;
+    }
     let nlo = (lo / step).floor() * step;
     let nhi = (hi / step).ceil() * step;
     if nlo.is_finite() && nhi.is_finite() && nhi > nlo {

@@ -2374,3 +2374,67 @@ fn getters_mirror_every_builder() {
     assert!(chart.glyph_outliner_setting().is_none() && chart.cancel_flag_setting().is_none());
     assert!(chart.annotations_list().is_empty());
 }
+
+// ------------------------------------------------------ short canvases
+
+/// The vertical boxes of the y tick labels of `l` (left of the plot).
+fn y_label_boxes(l: &chart_flat::ChartLayout) -> Vec<Rect> {
+    l.labels
+        .iter()
+        .filter(|t| t.bounds.x1 <= l.plot.x0 + 0.5 && t.rotation == 0.0 && t.bounds.y0 >= l.plot.y0 - 20.0)
+        .map(|t| t.bounds)
+        .collect()
+}
+
+#[test]
+fn short_canvases_thin_y_labels_and_keep_bubbles_small() {
+    use chart_flat::layout::{MAX_BUBBLE_SHARE, MIN_Y_LABEL_GAP};
+    let font = Arc::new(vector_font::VectorFont::new());
+    let bubbles = Chart::new(960, 110)
+        .glyph_outliner(font.clone())
+        .series(Series::bubble("a", [10.0, 50.0, 30.0, 80.0], [5.0, 40.0, 10.0, 90.0]).with_x([1.0, 2.0, 3.0, 4.0]))
+        .series(Series::bubble("b", [60.0, 20.0, 70.0], [20.0, 60.0, 30.0]).with_x([1.5, 2.5, 3.5]));
+    let line = Chart::new(960, 110)
+        .glyph_outliner(font.clone())
+        .series(Series::line("a", [-40.0, 10.0, 230.0, 120.0]));
+    let bars = Chart::new(960, 110)
+        .glyph_outliner(font.clone())
+        .title("Deploys")
+        .categories(["a", "b", "c"])
+        .series(Series::bar("a", [3.0, 9.0, 5.0]))
+        .series(Series::bar("b", [4.0, 2.0, 7.0]));
+    // Seven ticks on an 80 px plot: thinned to keep labels apart.
+    let many = Chart::new(960, 110)
+        .glyph_outliner(font)
+        .y_axis(Axis::new().ticks(7))
+        .series(Series::line("a", [-50.0, 250.0]));
+    for chart in [&bubbles, &line, &bars, &many] {
+        let l = chart.layout().unwrap();
+        let mut boxes = y_label_boxes(&l);
+        boxes.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        for w in boxes.windows(2) {
+            assert!(w[1].y0 - w[0].y1 >= MIN_Y_LABEL_GAP - 0.5, "{boxes:?}");
+        }
+    }
+    // Bubbles shrink with the plot and do not blow the domain up.
+    let l = bubbles.layout().unwrap();
+    let side = l.plot.height().min(l.plot.width());
+    let r_max = l
+        .series
+        .iter()
+        .flat_map(|g| g.radii.iter().copied())
+        .fold(0.0, f32::max);
+    assert!(r_max <= side * MAX_BUBBLE_SHARE + 1e-3, "{r_max} on {side}");
+    let (lo, hi) = l.y_scale.domain();
+    assert!(hi - lo <= 3.0 * 70.0, "{lo}..{hi}");
+    // A coarse step no longer doubles a short line's domain.
+    let (lo, hi) = line.layout().unwrap().y_scale.domain();
+    assert!(hi - lo <= 1.5 * 270.0 && lo <= -40.0 && hi >= 230.0, "{lo}..{hi}");
+    // A full-size bubble chart keeps the theme's radius.
+    let big = Chart::new(720, 480)
+        .series(Series::bubble("a", [1.0, 2.0], [1.0, 100.0]))
+        .layout()
+        .unwrap();
+    let r = big.series[0].radii.iter().copied().fold(0.0, f32::max);
+    assert_eq!(r, Theme::light().bubble_max_radius);
+}

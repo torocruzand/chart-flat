@@ -1221,3 +1221,36 @@ fn endless_iterators_are_bounded() {
     assert_eq!(chart.series_list().len(), chart_flat::MAX_HELPER_SERIES);
     assert!(matches!(chart.layout(), Err(ChartError::LimitExceeded { .. })));
 }
+
+#[test]
+fn short_and_flat_canvases() {
+    let marks = || {
+        vec![
+            Series::bubble("b", [10.0, 50.0, 80.0], [5.0, 40.0, 90.0]),
+            Series::line("l", [-40.0, 10.0, 230.0, f64::NAN, 120.0]),
+            Series::bar("r", [3.0, -9.0, 5.0]),
+            Series::scatter("s", [1.0, 2.0, 3.0]).error_margins([0.5, 0.5, 0.5]),
+            Series::horizontal_bar("h", [3.0, 9.0, 5.0]),
+        ]
+    };
+    for h in [110, 60, 40, 24, 12, 2] {
+        for s in marks() {
+            let chart = Chart::new(960, h)
+                .title("A title")
+                .y_axis(Axis::new().ticks(12))
+                .series(s.clone())
+                .series(s);
+            attack(&chart);
+            if let Ok(l) = chart.layout() {
+                let mut ys: Vec<Rect> = l
+                    .labels
+                    .iter()
+                    .filter(|t| t.bounds.x1 <= l.plot.x0 + 0.5 && t.bounds.y0 >= l.plot.y0 - 20.0)
+                    .map(|t| t.bounds)
+                    .collect();
+                ys.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+                assert!(ys.windows(2).all(|w| w[1].y0 >= w[0].y1 - 1e-3), "{h}: {ys:?}");
+            }
+        }
+    }
+}
