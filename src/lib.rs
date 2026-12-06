@@ -46,7 +46,10 @@
 //! [`Chart::entry_state`] (rise, marker growth, pie sweep, plus a
 //! left-to-right reveal with [`ChartState::with_reveal`]) and data updates
 //! and legend toggles from [`Chart::transition_from`], drawn per frame with
-//! [`Chart::render_state_into`].
+//! [`Chart::render_state_into`]. A host redrawing on every pointer move
+//! can draw a frame as a cached base ([`Chart::render_base_into`]) and a
+//! small hover overlay ([`Chart::render_overlay_into`], inside
+//! [`Chart::overlay_bounds`]).
 //!
 //! ## Guarantees
 //!
@@ -84,7 +87,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
 pub use svg_flat;
-use svg_flat::{GlyphOutliner, Pixmap, RasterOptions, Rasterizer, RenderLimits, SvgDocument, SvgError, VectorScene};
+use svg_flat::{
+    GlyphOutliner, Pixmap, RasterOptions, Rasterizer, Rect, RenderLimits, SvgDocument, SvgError, VectorScene,
+};
 
 pub use anim::{AnimationState, ChartState, Easing, Hover};
 pub use data::{AxisId, BarLabelMode, IntervalStyle, Mark, Series, SliceLabels};
@@ -1832,6 +1837,105 @@ impl Chart {
             focus: self.focus_ring(&layout),
         };
         scene::emit(&layout, scene, self.outliner_ref(), self.cancel.as_deref(), overlay)
+    }
+
+    /// Writes the part of the frame drawn with `state` that does not depend
+    /// on hover into `scene`: [`render_state_into`](Self::render_state_into)
+    /// with no hover emphasis, focus ring or tooltip. A host that redraws
+    /// on every pointer move can rasterize it once, keep it while the
+    /// chart and the state's data, domains and visibility stay the same,
+    /// and draw only [`render_overlay_into`](Self::render_overlay_into)'s
+    /// overlay over it.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    /// use chart_flat::svg_flat::{Pixmap, RasterOptions, Rasterizer, VectorScene};
+    ///
+    /// let chart = Chart::new(320, 200)
+    ///     .categories(["a", "b", "c"])
+    ///     .series(Series::bar("x", vec![3.0, 5.0, 4.0]));
+    /// let state = chart.state()?;
+    /// let (mut scene, mut raster) = (VectorScene::new(0, 0, Vec::new()), Rasterizer::new());
+    /// let mut base = Pixmap::empty();
+    /// chart.render_base_into(&state, &mut scene)?;
+    /// raster.render_into(&scene, &mut base, &RasterOptions::default())?;
+    ///
+    /// // On a pointer move: only the overlay, over the cached base.
+    /// let bar = chart.layout()?.series[0].bars[1];
+    /// let hovered = chart.clone().hover_at(Some(((bar.x0 + bar.x1) / 2.0, bar.y0 + 2.0)));
+    /// let state = hovered.state()?;
+    /// let mut overlay = Pixmap::empty();
+    /// hovered.render_overlay_into(&state, &mut scene)?;
+    /// raster.render_into(&scene, &mut overlay, &RasterOptions::default())?;
+    /// let dirty = hovered.overlay_bounds(&state)?.unwrap();
+    /// assert!(dirty.width() < 320.0 && dirty.height() < 200.0);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As for [`render_into`](Self::render_into).
+    pub fn render_base_into(&self, state: &ChartState, scene: &mut VectorScene) -> Result<(), ChartError> {
+        let layout = self.layout_with_state(state)?;
+        scene::emit(
+            &layout,
+            scene,
+            self.outliner_ref(),
+            self.cancel.as_deref(),
+            scene::Overlay::default(),
+        )
+    }
+
+    /// Writes only what hover adds to the frame drawn with `state` into
+    /// `scene`, to draw over [`render_base_into`](Self::render_base_into)'s
+    /// base: the marks emphasized in place (a lighter bar, a grown pie or
+    /// polar area slice) redrawn with everything under and over them,
+    /// clipped to pixel-aligned rectangles around them, then the
+    /// crosshair, the halos of hovered points, the focus ring and the
+    /// tooltip. The rest of the scene is transparent; it paints only
+    /// inside [`overlay_bounds`](Self::overlay_bounds).
+    ///
+    /// Composited over the base (source-over), the overlay gives
+    /// [`render_state_into`](Self::render_state_into)'s frame, up to
+    /// rounding, when the theme's background is opaque. With a
+    /// translucent or no background (a sparkline) the redrawn marks are
+    /// blended over their base copy and look stronger: draw such charts
+    /// whole.
+    ///
+    /// # Errors
+    ///
+    /// As for [`render_into`](Self::render_into).
+    pub fn render_overlay_into(&self, state: &ChartState, scene: &mut VectorScene) -> Result<(), ChartError> {
+        self.overlay_into(state, scene).map(|_| ())
+    }
+
+    /// The pixels [`render_overlay_into`](Self::render_overlay_into)'s
+    /// overlay for `state` can paint: a rectangle with whole-pixel edges
+    /// inside the canvas, grown by a pixel for anti-aliasing; `None` when
+    /// the overlay paints nothing (nothing hovered, focused or showing a
+    /// tooltip). To redraw a frame, repaint the union of this frame's and
+    /// the previous frame's bounds. Costs one overlay emission, into a
+    /// scene limited to [`ChartLimits::max_scene_commands`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`render_into`](Self::render_into).
+    pub fn overlay_bounds(&self, state: &ChartState) -> Result<Option<Rect>, ChartError> {
+        let limits = RenderLimits::default().max_scene_commands(self.limits.max_scene_commands);
+        let mut scene = VectorScene::new(self.width, self.height, Vec::new()).with_limits(limits);
+        self.overlay_into(state, &mut scene)
+    }
+
+    /// Emits the overlay for `state` into `scene` and returns its bounds.
+    fn overlay_into(&self, state: &ChartState, scene: &mut VectorScene) -> Result<Option<Rect>, ChartError> {
+        let layout = self.layout_with_state(state)?;
+        let tip = self.frame_tooltip(&layout, state);
+        let overlay = scene::Overlay {
+            tooltip: tip.as_ref(),
+            hover: &state.hover,
+            focus: self.focus_ring(&layout),
+        };
+        scene::emit_overlay(&layout, scene, self.outliner_ref(), self.cancel.as_deref(), overlay)
     }
 
     /// The tooltip of an animation frame drawn with `state` over its

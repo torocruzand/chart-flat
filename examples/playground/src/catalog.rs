@@ -492,7 +492,8 @@ pub fn catalog() -> Vec<Example> {
                     name: "Labels Inside",
                     build: || {
                         storage().series(
-                            Series::donut("storage", vec![46.0, 27.0, 14.0, 9.0, 4.0]).slice_labels(SliceLabels::Inside),
+                            Series::donut("storage", vec![46.0, 27.0, 14.0, 9.0, 4.0])
+                                .slice_labels(SliceLabels::Inside),
                         )
                     },
                     entry: Entry::Rise(Easing::CubicOut),

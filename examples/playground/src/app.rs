@@ -1,7 +1,9 @@
 //! The playground's state machine, shared by every backend: which example
 //! and variant are shown, the theme, the search filter, hidden series, the
 //! pointer, and the running animation; and the chart frame, rendered into
-//! a reused scene, rasterizer and pixmap.
+//! a reused scene, rasterizer and pixmap. Hover-only frames reuse the
+//! rasterized base (`Chart::render_base_into`) and draw just the hover
+//! overlay (`Chart::render_overlay_into`) over it.
 //!
 //! Backends only forward events (pointer moves and clicks in chart
 //! pixels, resizes with the HiDPI scale, selections) and present
@@ -210,6 +212,11 @@ pub struct App {
     scene: VectorScene,
     raster: Rasterizer,
     frame: Pixmap,
+    /// The scene of the cached base, and the base rasterized.
+    base_scene: VectorScene,
+    base: Pixmap,
+    /// The hover overlay, rasterized.
+    overlay: Pixmap,
     dirty: bool,
 }
 
@@ -246,6 +253,9 @@ impl App {
             scene: VectorScene::default(),
             raster: Rasterizer::new(),
             frame: Pixmap::empty(),
+            base_scene: VectorScene::default(),
+            base: Pixmap::empty(),
+            overlay: Pixmap::empty(),
             dirty: true,
         };
         app.restart();
@@ -526,7 +536,7 @@ impl App {
     pub fn frame(&mut self) -> &Pixmap {
         if self.dirty {
             self.dirty = false;
-            if let Some(chart) = self.chart.as_ref() {
+            if let Some(chart) = self.chart.take() {
                 let state = self
                     .anim
                     .as_ref()
@@ -534,15 +544,69 @@ impl App {
                     .map(|a| a.state().clone())
                     .or_else(|| chart.state().ok())
                     .unwrap_or_default();
-                if chart.render_state_into(&state, &mut self.scene).is_ok() {
-                    let opts = RasterOptions::default().limits(self.scene.limits());
-                    if self.raster.render_into(&self.scene, &mut self.frame, &opts).is_err() {
-                        self.frame = Pixmap::empty();
-                    }
+                // The overlay composites exactly over an opaque surface.
+                let split = chart
+                    .layout()
+                    .is_ok_and(|l| l.theme.background.a == 255 && !l.sparkline);
+                if !(split && self.render_split(&chart, &state)) {
+                    self.render_whole(&chart, &state);
                 }
+                self.chart = Some(chart);
             }
         }
         &self.frame
+    }
+
+    /// Renders the whole frame.
+    fn render_whole(&mut self, chart: &Chart, state: &ChartState) {
+        if chart.render_state_into(state, &mut self.scene).is_ok() {
+            let opts = RasterOptions::default().limits(self.scene.limits());
+            if self.raster.render_into(&self.scene, &mut self.frame, &opts).is_err() {
+                self.frame = Pixmap::empty();
+            }
+        }
+    }
+
+    /// Renders the frame as the base (rasterized again only when its scene
+    /// changed) with the hover overlay over it; `false` on any error.
+    fn render_split(&mut self, chart: &Chart, state: &ChartState) -> bool {
+        if chart.render_base_into(state, &mut self.scene).is_err() {
+            return false;
+        }
+        let opts = RasterOptions::default().limits(self.scene.limits());
+        let same = (self.scene.width, self.scene.height) == (self.base_scene.width, self.base_scene.height)
+            && self.scene.commands() == self.base_scene.commands()
+            && self.base.width() == self.scene.width;
+        if !same {
+            std::mem::swap(&mut self.scene, &mut self.base_scene);
+            if self
+                .raster
+                .render_into(&self.base_scene, &mut self.base, &opts)
+                .is_err()
+            {
+                self.base_scene.clear();
+                return false;
+            }
+        }
+        let Ok(bounds) = chart.overlay_bounds(state) else {
+            return false;
+        };
+        if bounds.is_some()
+            && (chart.render_overlay_into(state, &mut self.scene).is_err()
+                || self.raster.render_into(&self.scene, &mut self.overlay, &opts).is_err())
+        {
+            return false;
+        }
+        // The frame's buffer is reused: the base, then the overlay over it.
+        let mut data = std::mem::replace(&mut self.frame, Pixmap::empty()).into_data();
+        data.clear();
+        data.extend_from_slice(self.base.data());
+        if let Some(b) = bounds {
+            let rect = (b.x0 as u32, b.y0 as u32, b.x1 as u32, b.y1 as u32);
+            over_opaque(&mut data, self.base.width(), &self.overlay, rect);
+        }
+        self.frame = Pixmap::from_rgba(self.base.width(), self.base.height(), data).unwrap_or_else(Pixmap::empty);
+        true
     }
 
     /// Resets hidden series to the variant's own, rebuilds and plays the
@@ -677,6 +741,30 @@ pub fn scaled(mut t: Theme, s: f32) -> Theme {
     t
 }
 
+/// Draws straight-alpha `top` over `dst`, opaque RGBA8 rows of `width`
+/// pixels the size of `top`, inside the pixel rectangle
+/// `(x0, y0, x1, y1)`.
+fn over_opaque(dst: &mut [u8], width: u32, top: &Pixmap, (x0, y0, x1, y1): (u32, u32, u32, u32)) {
+    if top.width() != width || top.data().len() != dst.len() {
+        return;
+    }
+    let w = width as usize;
+    let (x1, y1) = (x1.min(width) as usize, y1.min(top.height()) as usize);
+    let src = top.data();
+    for y in y0 as usize..y1 {
+        for x in x0 as usize..x1 {
+            let i = (y * w + x) * 4;
+            let (Some(s), Some(d)) = (src.get(i..i + 4), dst.get_mut(i..i + 4)) else {
+                continue;
+            };
+            let a = u32::from(s[3]);
+            for k in 0..3 {
+                d[k] = ((u32::from(s[k]) * a + u32::from(d[k]) * (255 - a) + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -712,5 +800,43 @@ mod tests {
         app.tweak(Tweak::Reset);
         assert_eq!(setting(&app), Some(BarLabelMode::PeakOnly));
         assert!(app.tweaks.on);
+    }
+
+    #[test]
+    fn hover_frames_over_the_cached_base_match_whole_frames() {
+        let mut app = App::new();
+        let mut hovered = 0;
+        for example in 0..app.examples.len().min(12) {
+            app.select(example);
+            app.tick(Duration::from_secs(5));
+            for step in [0, 1, 1, -1] {
+                if step != 0 {
+                    app.focus_step(step);
+                }
+                app.tick(Duration::from_secs(5));
+                let frame = app.frame().clone();
+                let chart = app.chart.clone().unwrap();
+                hovered += usize::from(!chart.state().unwrap().hover.is_empty());
+                let mut whole = App::new();
+                whole.chart = Some(chart.clone());
+                whole.anim = None;
+                whole.render_whole(&chart, &chart.state().unwrap());
+                assert_eq!(
+                    (frame.width(), frame.height()),
+                    (whole.frame.width(), whole.frame.height())
+                );
+                let worst = frame
+                    .data()
+                    .iter()
+                    .zip(whole.frame.data())
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap_or(0);
+                assert!(worst <= 2, "example {example}, step {step}: off by {worst}");
+            }
+        }
+        // Hover frames were drawn, over a cached base.
+        assert!(hovered > 12, "{hovered}");
+        assert!(app.base.width() > 0);
     }
 }
