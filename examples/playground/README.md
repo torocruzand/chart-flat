@@ -44,6 +44,13 @@ Window: eframe (winit)`, `Renderer: Slint (femtovg) · Window: winit`),
 and a footer with the copyright sits in the bottom-right corner, under
 the about panel.
 
+`App::frame` draws hover and focus frames over a cached base: the base
+(`Chart::render_base_into`) is rasterized again only when its scene
+changes, and each pointer move rasterizes only the hover overlay
+(`Chart::render_overlay_into`) and blends it inside
+`Chart::overlay_bounds`. Charts without an opaque background are drawn
+whole.
+
 ## Branding, icons and layout
 
 The chart-flat logo (`assets/chart-flat-horizontal-dark.svg`, and the

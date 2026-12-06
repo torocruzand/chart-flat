@@ -48,6 +48,13 @@
 //!      keyboard focus ring ([`Theme::focus`](crate::Theme::focus));
 //!   9. the [`Tooltip`] card (rounded translucent fill, border inside its
 //!      edge, swatches, text), over everything.
+//! * **Hover is an overlay.** The hover emphasis changes layers 1–7
+//!   only for marks emphasized in place (a lighter bar, a grown pie or
+//!   polar area slice); everything else it adds is in layers 8 and 9. So
+//!   a frame splits into a base drawn with no overlay and an overlay that
+//!   redraws layers 1–7 clipped to pixel-aligned rectangles around those
+//!   marks, then layers 8 and 9: over an opaque surface the two
+//!   composite to the whole frame.
 //! * **Hidden series stay in the legend.** Their swatch (or icon) is drawn
 //!   at [`HIDDEN_LEGEND_OPACITY`] and, when labels are drawn, a 1 px line
 //!   strikes through their text.
@@ -101,7 +108,6 @@ const FOCUS_GAP: f32 = 1.0;
 
 /// Writes `layout` into `scene`, replacing its contents, in a fixed order
 /// (see the module docs, "Layers").
-#[expect(clippy::too_many_lines, reason = "the layers, in order")]
 pub(crate) fn emit(
     layout: &ChartLayout,
     scene: &mut VectorScene,
@@ -109,9 +115,152 @@ pub(crate) fn emit(
     cancel: Option<&AtomicBool>,
     overlay: Overlay<'_>,
 ) -> Result<(), ChartError> {
+    begin(layout, scene);
+    let (emphasis, crosshair) = crate::hover::emphasis(layout, overlay.hover);
+    body(layout, scene, outliner, cancel, overlay.hover, &emphasis)?;
+    top(layout, scene, outliner, overlay, &emphasis, crosshair)
+}
+
+/// Writes into `scene` only what `overlay` adds to the frame [`emit`] draws
+/// with no overlay (the base): layers 1–7 again with the hover emphasis,
+/// clipped to pixel-aligned rectangles around the marks emphasized in
+/// place (lighter bars, grown pie and polar area slices), then layers 8
+/// and 9. Composited over the base it gives [`emit`]'s frame when the
+/// surface is opaque.
+///
+/// Returns the pixel-aligned bounds of everything it can paint (the
+/// clip rectangles and the top layers' draws, grown by a pixel for
+/// anti-aliasing, clamped to the canvas), `None` when it paints nothing.
+pub(crate) fn emit_overlay(
+    layout: &ChartLayout,
+    scene: &mut VectorScene,
+    outliner: Option<&dyn GlyphOutliner>,
+    cancel: Option<&AtomicBool>,
+    overlay: Overlay<'_>,
+) -> Result<Option<Rect>, ChartError> {
+    begin(layout, scene);
+    let (emphasis, crosshair) = crate::hover::emphasis(layout, overlay.hover);
+    let repaint = repaint_rects(layout, overlay.hover, &emphasis);
+    let mut bounds: Option<Rect> = None;
+    if !repaint.is_empty() {
+        let mut area = Path::new();
+        for r in &repaint {
+            area.extend(&Path::rect(r.x0, r.y0, r.width(), r.height(), 0.0, 0.0));
+            bounds = Some(bounds.map_or(*r, |b| b.union(r)));
+        }
+        let mut clip = LayerCommand::new(1.0);
+        clip.clip = Some(ClipPath::new(vec![ClipShape::new(
+            area,
+            Transform::IDENTITY,
+            FillRule::NonZero,
+        )]));
+        scene.push_layer(clip)?;
+        body(layout, scene, outliner, cancel, overlay.hover, &emphasis)?;
+        scene.pop_layer()?;
+    }
+    let start = scene.commands().len();
+    top(layout, scene, outliner, overlay, &emphasis, crosshair)?;
+    for c in scene.commands().get(start..).unwrap_or(&[]) {
+        if let Some(r) = c.device_bounds().and_then(|b| pixel_rect(b, layout)) {
+            bounds = Some(bounds.map_or(r, |b| b.union(&r)));
+        }
+    }
+    Ok(bounds)
+}
+
+/// Clears `scene` and sizes it to `layout`.
+fn begin(layout: &ChartLayout, scene: &mut VectorScene) {
     scene.clear();
     scene.width = layout.width;
     scene.height = layout.height;
+}
+
+/// `r` grown by a pixel (anti-aliasing), rounded out to whole pixels and
+/// clamped to the canvas; `None` when nothing of it is on the canvas.
+fn pixel_rect(r: Rect, layout: &ChartLayout) -> Option<Rect> {
+    let r = r.outset(1.0);
+    let (w, h) = (layout.width as f32, layout.height as f32);
+    let x0 = r.x0.floor().max(0.0);
+    let y0 = r.y0.floor().max(0.0);
+    let x1 = r.x1.ceil().min(w);
+    let y1 = r.y1.ceil().min(h);
+    // Written so NaN fails.
+    (x1 > x0 && y1 > y0).then(|| Rect::from_xywh(x0, y0, x1 - x0, y1 - y0))
+}
+
+/// The pixel-aligned rectangles where the hover emphasis changes layers
+/// 1–7: hovered bars (redrawn lighter) and hovered pie and polar area
+/// slices (grown outward), each covering the mark both as the base draws
+/// it and as emphasized. At most one rectangle per hovered mark.
+fn repaint_rects(layout: &ChartLayout, hover: &[Hover], emphasis: &[Emphasis]) -> Vec<Rect> {
+    let theme = &layout.theme;
+    let mut out = Vec::new();
+    for e in emphasis {
+        if let Emphasis::Bar { series, bar, .. } = *e
+            && let Some(r) = layout.series.get(series).and_then(|g| g.bars.get(bar))
+        {
+            out.extend(pixel_rect(*r, layout));
+        }
+    }
+    // A slice's bounds at its larger radius, base or emphasized.
+    let mut slice = |c: Point, inner: f32, outer: f32, pop: f32, s: (f32, f32), pad: f32, corner: f32| {
+        if pop != 0.0
+            && let Some(b) =
+                polar::slice_outline(c, inner, outer + pop.max(0.0), s.0, s.1, pad, corner).and_then(|p| p.bounds())
+        {
+            out.extend(pixel_rect(b, layout));
+        }
+    };
+    if let Some(pie) = &layout.pie {
+        let full = pie.slices.iter().filter(|s| s.end > s.start).count() == 1;
+        for s in &pie.slices {
+            // A lone full slice is drawn as a ring and never grows.
+            if full && s.end - s.start >= std::f32::consts::TAU - 1e-3 {
+                continue;
+            }
+            let pop = crate::hover::amount(hover, pie.series, s.index) * theme.hover.slice_offset;
+            let pad = if full { 0.0 } else { pie.pad };
+            slice(
+                pie.center,
+                pie.inner,
+                pie.outer,
+                pop,
+                (s.start, s.end),
+                pad,
+                pie.corner_radius,
+            );
+        }
+    }
+    if let Some(r) = &layout.radial
+        && let Some(series) = r.polar_series
+    {
+        for s in &r.slices {
+            let pop = crate::hover::amount(hover, series, s.index) * theme.hover.slice_offset;
+            slice(
+                r.center,
+                0.0,
+                s.outer,
+                pop,
+                (s.start, s.end),
+                theme.slice_gap / 2.0,
+                theme.slice_corner_radius,
+            );
+        }
+    }
+    out
+}
+
+/// Layers 1–7: everything the hover overlay does not add, with the hover
+/// emphasis that changes marks in place (bars, pie and polar area slices).
+#[expect(clippy::too_many_lines, reason = "the layers, in order")]
+fn body(
+    layout: &ChartLayout,
+    scene: &mut VectorScene,
+    outliner: Option<&dyn GlyphOutliner>,
+    cancel: Option<&AtomicBool>,
+    hover: &[Hover],
+    emphasis: &[Emphasis],
+) -> Result<(), ChartError> {
     let theme = &layout.theme;
     let opts = RenderOptions::default()
         .glyph_outliner(outliner)
@@ -119,7 +268,6 @@ pub(crate) fn emit(
         .cancel(cancel);
     let (w, h) = (layout.width as f32, layout.height as f32);
     let cartesian = layout.pie.is_none() && layout.radial.is_none() && !layout.sparkline;
-    let (emphasis, crosshair) = crate::hover::emphasis(layout, overlay.hover);
 
     // 1. The surface.
     if theme.background.a > 0 && !layout.sparkline {
@@ -201,7 +349,7 @@ pub(crate) fn emit(
             series(scene, g, layout, &opts)?;
         }
     }
-    for e in &emphasis {
+    for e in emphasis {
         if let Emphasis::Bar { series, bar, color } = *e
             && let Some(g) = layout.series.get(series)
             && let (Some(r), Some(&neg), Some(&round)) =
@@ -229,10 +377,10 @@ pub(crate) fn emit(
     bubbles(scene, layout)?;
     scene.pop_layer()?;
     if let Some(pie) = &layout.pie {
-        pie_chart(scene, pie, layout, overlay.hover)?;
+        pie_chart(scene, pie, layout, hover)?;
     }
     if let Some(r) = &layout.radial {
-        radial_marks(scene, r, layout, overlay.hover)?;
+        radial_marks(scene, r, layout, hover)?;
     }
 
     // Reference lines, over the marks (their labels follow with the
@@ -296,7 +444,21 @@ pub(crate) fn emit(
             cancel,
         )?;
     }
+    Ok(())
+}
 
+/// Layers 8 and 9: the crosshair, the halos of hovered points, the focus
+/// ring and the tooltip.
+fn top(
+    layout: &ChartLayout,
+    scene: &mut VectorScene,
+    outliner: Option<&dyn GlyphOutliner>,
+    overlay: Overlay<'_>,
+    emphasis: &[Emphasis],
+    crosshair: Option<(f32, f32)>,
+) -> Result<(), ChartError> {
+    let theme = &layout.theme;
+    let cartesian = layout.pie.is_none() && layout.radial.is_none() && !layout.sparkline;
     // 8. The crosshair and hovered points.
     if let (Some(color), Some((x, strength)), true) = (theme.crosshair, crosshair, cartesian)
         && let Some(r) = crate::hover::crosshair_rect(layout.plot, x, theme.hover.crosshair_width)
@@ -307,7 +469,7 @@ pub(crate) fn emit(
             color.with_opacity(strength).into(),
         )?;
     }
-    for e in &emphasis {
+    for e in emphasis {
         match *e {
             Emphasis::Point {
                 center,

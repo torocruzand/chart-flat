@@ -28,6 +28,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   layout; `Chart::focused_mark` reads it back. `Chart::mark_order` lists
   the visible marks in a deterministic reading order to step through.
   `Theme::focus` draws a 2 px focus ring (none by default).
+- Base and hover overlay rendering ([#17](https://github.com/torocruzand/chart-flat/issues/17)):
+  `Chart::render_base_into` draws a frame without hover emphasis, focus
+  ring or tooltip, to cache; `Chart::render_overlay_into` draws only
+  what hover adds (marks emphasized in place, redrawn inside a
+  pixel-aligned clip around them, then the crosshair, halos, focus ring
+  and tooltip); `Chart::overlay_bounds` gives the pixels it can paint.
+  Over an opaque background, overlay over base equals
+  `render_state_into`'s frame. The playground caches the base.
 
 ### Changed
 

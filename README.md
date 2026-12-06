@@ -159,6 +159,17 @@ let next = chart.clone().series(Series::line("extra", vec![1.0, 2.0]));
 let anim = AnimationState::new(next.transition_from(&chart)?, next.state()?, 0.3, Easing::CubicInOut);
 ```
 
+Hover-only frames need not redraw the chart: draw the base once and
+only the hover overlay (emphasized marks, crosshair, focus ring and
+tooltip) over it. Over an opaque background the composite equals the
+whole frame.
+
+```rust
+chart.render_base_into(&state, &mut base_scene)?; // when the data or state change
+chart.render_overlay_into(&state, &mut overlay_scene)?; // on every pointer move
+let dirty = chart.overlay_bounds(&state)?; // the pixels it can paint
+```
+
 | Chart | Entry | Update |
 |---|---|---|
 | Line, area | rise from the baseline; left-to-right reveal | points morph, resampled along x |
