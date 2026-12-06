@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
 ### Added
 
 - Pie and donut slice options ([#11](https://github.com/torocruzand/chart-flat/issues/11)):
@@ -44,8 +46,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- chart-flat depends on svg-flat 0.1.3 (for `RasterOptions::scale`),
-  resolved from the `v0.1.3` tag until it is on crates.io
+- chart-flat depends on svg-flat 0.1.3 (for `RasterOptions::scale`)
   ([#19](https://github.com/torocruzand/chart-flat/issues/19)).
 - `Theme` has a new public field, `focus` ([#14](https://github.com/torocruzand/chart-flat/issues/14)).
   Code that builds a `Theme` with a struct literal listing every field
@@ -456,5 +457,6 @@ a "Changed" entry.
 - Governance and design documents, and CI (fmt, clippy, tests in debug and
   release, docs, wasm32, Miri, AddressSanitizer).
 
-[Unreleased]: https://github.com/torocruzand/chart-flat/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/torocruzand/chart-flat/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/torocruzand/chart-flat/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/torocruzand/chart-flat/releases/tag/v0.1.0

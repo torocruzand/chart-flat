@@ -36,7 +36,7 @@ A nicer API or a faster frame that weakens 1 or 2 is rejected.
 
 ## Hard rules
 
-- **One runtime dependency.** `[dependencies]` is `svg-flat = "0.1"` and
+- **One runtime dependency.** `[dependencies]` is `svg-flat = "0.1.3"` and
   nothing else; `[dev-dependencies]` stays empty. Do not add crates, build
   scripts, proc macros or git submodules without a maintainer's approval
   in the current conversation.

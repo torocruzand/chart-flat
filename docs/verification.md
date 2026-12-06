@@ -312,11 +312,9 @@ overlap.
 images (`tests/golden.rs` skips its comparisons when `tests/golden/` is
 absent), the examples, the brand SVGs, the README, changelog, security
 policy and licenses: 48 files, about 230 KiB compressed, under the
-10 MB crates.io cap. The svg-flat dependency carries both
-`version = "0.1.3"` and the `v0.1.3` git tag: `cargo publish` keeps only the
-version, so the full `cargo publish --dry-run` verifies once svg-flat 0.1.3
-is on crates.io (0.1.0 lacks the text API chart-flat uses, 0.1.2
-`RasterOptions::scale`).
+10 MB crates.io cap. The svg-flat dependency is `svg-flat = "0.1.3"` from
+crates.io (0.1.0 lacks the text API chart-flat uses, 0.1.2
+`RasterOptions::scale`), and `cargo publish --dry-run` passes.
 
 ## Website
 
