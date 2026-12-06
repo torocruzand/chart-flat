@@ -513,3 +513,144 @@ fn live_edits_rebuild_the_layout() {
     let _ = tuned.y2_axis_settings();
     assert!(tuned.y_axis(axis).state().is_ok());
 }
+
+// ----- slice label modes, unlabeled slices, slice colors ---------------------
+
+/// A half donut over the top (9 to 3 o'clock) with an unlabeled remainder.
+fn gauge(labels: chart_flat::SliceLabels) -> Chart {
+    Chart::new(320, 200).categories(["used", "free"]).series(
+        Series::donut("disk", vec![72.0, 28.0])
+            .rotation_deg(-180.0)
+            .circumference_deg(180.0)
+            .unlabeled_slices(&[1])
+            .slice_labels(labels),
+    )
+}
+
+#[test]
+fn slice_labels_none_reclaims_the_label_margin() {
+    use chart_flat::SliceLabels;
+    let labeled = gauge(SliceLabels::Auto);
+    let bare = gauge(SliceLabels::None);
+    let (l, b) = (labeled.layout().unwrap(), bare.layout().unwrap());
+    let (lp, bp) = (l.pie.as_ref().unwrap(), b.pie.as_ref().unwrap());
+    // No labels, no leaders, no legend.
+    assert!(
+        bp.slices
+            .iter()
+            .all(|s| s.label.is_none() && s.outside_label.is_none() && s.leader.is_none())
+    );
+    assert!(b.legend.is_empty());
+    // The arc's unit box is [-1, 1] × [-1, 0] (the inner radius is inside
+    // it), so the whole plot fits a radius of min(w / 2, h), less 1 px.
+    let plot = b.plot;
+    let want = (plot.width() / 2.0).min(plot.height()) - 1.0;
+    assert!((bp.outer - want).abs() < 1e-3, "{} vs {want}", bp.outer);
+    assert!(bp.outer > lp.outer + 10.0, "{} vs {}", bp.outer, lp.outer);
+    // Centered in the plot: the arc's chord sits on its bottom edge region.
+    assert!((bp.center.x - (plot.x0 + plot.x1) / 2.0).abs() < 1e-3);
+    assert!((bp.inner - bp.outer * chart_flat::data::DONUT_INNER_RADIUS).abs() < 1e-3);
+}
+
+#[test]
+fn unlabeled_slices_are_drawn_but_never_named_hit_or_listed() {
+    use chart_flat::SliceLabels;
+    let chart = gauge(SliceLabels::Auto).legend(LegendMode::Show);
+    let layout = chart.layout().unwrap();
+    let pie = layout.pie.as_ref().unwrap();
+    let (used, free) = (&pie.slices[0], &pie.slices[1]);
+    // Drawn: its share of the arc, in the grid color.
+    assert!(((free.end - free.start) - 0.28 * std::f32::consts::PI).abs() < 1e-4);
+    assert_eq!(free.color, chart.theme_setting().grid);
+    // Never labelled; the labelled slice's percentage is of the total.
+    assert!(free.label.is_none() && free.outside_label.is_none());
+    let text = |i: Option<usize>| i.map(|i| layout.labels[i].text.clone());
+    assert!(
+        text(used.outside_label).is_some_and(|t| t.contains("72%")),
+        "{:?}",
+        text(used.outside_label)
+    );
+    // Not in the legend.
+    assert_eq!(layout.legend.len(), 1);
+    assert_eq!(layout.legend[0].slice, Some(0));
+    // Not hit-tested, so never hovered or given a tooltip.
+    let mid = (free.start + free.end) / 2.0;
+    let r = (pie.inner + pie.outer) / 2.0;
+    let (x, y) = (pie.center.x + r * mid.cos(), pie.center.y + r * mid.sin());
+    assert_eq!(chart.hit_test(x, y), None);
+    assert!(chart.clone().pointer_at(Some((x, y))).state().unwrap().hover.is_empty());
+    assert!(chart.clone().tooltip_at(Some((x, y))).tooltip().unwrap().is_none());
+    let mid = (used.start + used.end) / 2.0;
+    let hit = chart.hit_test(pie.center.x + r * mid.cos(), pie.center.y + r * mid.sin());
+    assert_eq!(hit.map(|h| h.index), Some(0));
+}
+
+#[test]
+fn slice_label_modes_place_labels_where_asked() {
+    use chart_flat::SliceLabels;
+    let pie = |labels| {
+        Chart::new(400, 300)
+            .categories(["a", "b", "c", "d"])
+            .series(Series::pie("p", vec![50.0, 30.0, 19.0, 1.0]).slice_labels(labels))
+    };
+    // Outside: every labeled slice (≥ 2%) named outside with its share,
+    // nothing inside.
+    let c = pie(SliceLabels::Outside);
+    let l = c.layout().unwrap();
+    let p = l.pie.as_ref().unwrap();
+    for (s, want) in p.slices.iter().zip(["a 50%", "b 30%", "c 19%"]) {
+        assert!(s.label.is_none());
+        assert_eq!(l.labels[s.outside_label.unwrap()].text, want);
+    }
+    assert!(p.slices[3].outside_label.is_none() && p.slices[3].label.is_none());
+    // Inside: percentages inside, no outside labels, a larger pie than Auto.
+    let auto = pie(SliceLabels::Auto).layout().unwrap().pie.clone().unwrap();
+    let c = pie(SliceLabels::Inside);
+    let l = c.layout().unwrap();
+    let p = l.pie.as_ref().unwrap();
+    assert!(p.slices.iter().all(|s| s.outside_label.is_none() && s.leader.is_none()));
+    assert_eq!(l.labels[p.slices[0].label.unwrap()].text, "50%");
+    assert!(p.outer > auto.outer);
+    // Inside on a donut puts the percentage in the middle of the ring.
+    let c = Chart::new(400, 300)
+        .categories(["a", "b"])
+        .series(Series::donut("d", vec![60.0, 40.0]).slice_labels(SliceLabels::Inside));
+    let l = c.layout().unwrap();
+    let p = l.pie.as_ref().unwrap();
+    let s = &p.slices[0];
+    let label = &l.labels[s.label.unwrap()];
+    assert_eq!(label.text, "60%");
+    let mid = (s.start + s.end) / 2.0;
+    let rm = (p.inner + p.outer) / 2.0;
+    assert!((label.x - (p.center.x + rm * mid.cos())).abs() < 1e-3);
+    // Default Auto is unchanged: no setting equals Auto.
+    let plain = Chart::new(400, 300)
+        .categories(["a", "b", "c", "d"])
+        .series(Series::pie("p", vec![50.0, 30.0, 19.0, 1.0]));
+    assert_eq!(
+        plain.layout().unwrap().labels,
+        pie(SliceLabels::Auto).layout().unwrap().labels
+    );
+}
+
+#[test]
+fn slice_colors_override_ring_legend_and_tooltip() {
+    let red = Color::rgb(220, 40, 40);
+    let chart = Chart::new(400, 300)
+        .categories(["a", "b", "c"])
+        .legend(LegendMode::Show)
+        .series(
+            Series::pie("p", vec![2.0, 1.0, 1.0])
+                .unlabeled_slices(&[2])
+                .slice_colors(&[None, Some(red), Some(Color::BLACK), Some(Color::WHITE)]),
+        );
+    let layout = chart.layout().unwrap();
+    let pie = layout.pie.as_ref().unwrap();
+    let theme = chart.theme_setting();
+    assert_eq!(pie.slices[0].color, theme.series_color(0));
+    assert_eq!(pie.slices[1].color, red);
+    // An override wins over the unlabeled grid color.
+    assert_eq!(pie.slices[2].color, Color::BLACK);
+    assert_eq!(layout.legend.len(), 2);
+    assert_eq!(layout.legend[1].color, red);
+}

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::icons::Icon;
 use chart_flat::{
     Align, Axis, AxisId, AxisPosition, BarLabelMode, Chart, Easing, Highlights, LegendMode, LegendPosition,
-    NumberFormat, ScaleKind, Series, TimeUnit, TooltipMode,
+    NumberFormat, ScaleKind, Series, SliceLabels, TimeUnit, TooltipMode,
 };
 
 /// Sidebar section of an example.
@@ -452,6 +452,7 @@ pub fn catalog() -> Vec<Example> {
             features: &[
                 "Pie and donut",
                 "Half donut gauge",
+                "Slice label modes",
                 "Partial arcs",
                 "Slice pop-out on hover",
             ],
@@ -479,11 +480,23 @@ pub fn catalog() -> Vec<Example> {
                             Series::donut("disk", vec![72.0, 28.0])
                                 .rotation_deg(-180.0)
                                 .circumference_deg(180.0)
+                                .unlabeled_slices(&[1])
+                                .slice_labels(SliceLabels::None)
                                 .center_text("72%", "of 2 TB"),
                         )
                     },
                     entry: Entry::Rise(Easing::CubicOut),
-                    code: "Series::donut(\"disk\", vec![72.0, 28.0])\n    .rotation_deg(-180.0)\n    .circumference_deg(180.0)\n    .center_text(\"72%\", \"of 2 TB\")",
+                    code: "Series::donut(\"disk\", vec![72.0, 28.0])\n    .rotation_deg(-180.0)\n    .circumference_deg(180.0)\n    .unlabeled_slices(&[1]) // the free part: no label, hover or legend\n    .slice_labels(SliceLabels::None) // the ring fills the plot\n    .center_text(\"72%\", \"of 2 TB\")",
+                },
+                Variant {
+                    name: "Labels Inside",
+                    build: || {
+                        storage().series(
+                            Series::donut("storage", vec![46.0, 27.0, 14.0, 9.0, 4.0]).slice_labels(SliceLabels::Inside),
+                        )
+                    },
+                    entry: Entry::Rise(Easing::CubicOut),
+                    code: "Series::donut(\"storage\", values).slice_labels(SliceLabels::Inside)",
                 },
                 Variant {
                     name: "270° Arc",

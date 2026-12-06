@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Pie and donut slice options ([#11](https://github.com/torocruzand/chart-flat/issues/11)):
+  `SliceLabels` (`Auto`, the previous behaviour and default; `Inside`;
+  `Outside`; `None`) with `Series::slice_labels`; with `Inside` and `None`
+  no margin is kept for outside labels, so the ring fills the plot.
+  `Series::unlabeled_slices` draws slices (in `Theme::grid` by default)
+  that get no label, legend entry, hover or hit, such as the free part of
+  a gauge. `Series::slice_colors` overrides slice colors in the ring,
+  legend and tooltip.
+
 ## [0.1.0] - 2026-12-04
 
 The first public release. From this version on, breaking changes to the
