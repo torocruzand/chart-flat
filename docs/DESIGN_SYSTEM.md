@@ -234,6 +234,7 @@ the marks the pointer selects, in the same mode as the tooltip:
 | Bar | redrawn 8% lighter in OKLCH (`theme::lighten`), hue and chroma kept |
 | Pie / donut slice | its outer radius grows 4 px, so the gaps to its neighbours keep their even width |
 | Crosshair | a hovered line or area point: 1 px vertical line at its x, the full plot tall, in `Theme::crosshair` (`rgba(25, 25, 25, 0.22)` light, `rgba(239, 239, 239, 0.22)` dark); none for bars, scatter points and bubbles unless `Axis::crosshair(true)` (and `Axis::crosshair(false)` turns it off for lines) |
+| Focus ring | the mark set with `Chart::focus_mark` (keyboard focus): a 2 px ring 1 px outside the mark and its hover emphasis (a circle around points and bubbles, a rectangle around bars, the grown outline of a slice), in `Theme::focus`; `None` (no ring) by default in both themes |
 
 Every emphasis scales with its `ChartState::hover` amount, so retargeting
 an animation to the new pointer's state fades the old mark out while the
@@ -255,7 +256,7 @@ titles or the legend, and the tooltip is always on top:
    direct labels, slice labels and a donut's callout (pies draw their
    slices just before);
 7. the legend and the title;
-8. the hover crosshair and halos;
+8. the hover crosshair, halos and the focus ring;
 9. the tooltip card.
 
 ### Slice geometry

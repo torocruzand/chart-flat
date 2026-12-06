@@ -85,6 +85,10 @@ The layout is responsive down to 640 × 420 (the minimum window size):
   mode on lines and bars, nearest mode elsewhere), the halo, the crosshair
   on lines, lighter bars and growing slices. The emphasis is animated by
   retargeting an `AnimationState`.
+* **Keyboard focus:** the arrow keys step through `Chart::mark_order`
+  with `Chart::focus_mark` (emphasis and tooltip as for hover, plus a
+  `Theme::focus` ring); Escape clears it. In the Slint backend, click
+  the chart first to give it keyboard focus.
 * **Legend clicks:** `Chart::hit_target` and `Chart::toggled` hide or show
   a series or slice, animated with `Chart::transition_from`.
 * **Replay:** reruns the variant's entry animation (rise, left-to-right

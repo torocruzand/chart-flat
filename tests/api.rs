@@ -754,3 +754,181 @@ fn describe_resolves_pie_slices_by_data_index() {
     assert!(two.describe(&stale).is_some());
     assert_eq!(two.hidden_series(&[1]).describe(&stale), None);
 }
+
+// ----- keyboard focus: focus_mark and mark_order -----------------------------
+
+/// A grouped bar chart with labels drawn through `BoxFont`.
+fn focus_bars() -> Chart {
+    Chart::new(360, 240)
+        .categories(["a", "b", "c"])
+        .glyph_outliner(Arc::new(BoxFont))
+        .series(Series::bar("x", vec![3.0, 5.0, 4.0]))
+        .series(Series::bar("y", vec![2.0, 6.0, 1.0]))
+}
+
+#[test]
+fn focus_matches_pointer_hover() {
+    let pie = Chart::new(360, 240)
+        .categories(["a", "b", "c"])
+        .glyph_outliner(Arc::new(BoxFont))
+        .series(Series::pie("p", vec![3.0, 2.0, 1.0]));
+    for chart in [focus_bars(), pie] {
+        for (series, index) in chart.mark_order().unwrap() {
+            // The focused mark's anchor, which hit-tests to it.
+            let probe = chart.clone().focus_mark(Some((series, index)));
+            let hit = probe.tooltip().unwrap().unwrap().target;
+            let at = Some((hit.anchor.x, hit.anchor.y));
+            assert_eq!(
+                chart.hit_test(hit.anchor.x, hit.anchor.y).map(|h| (h.series, h.index)),
+                Some((series, index))
+            );
+            let pointer = chart.clone().pointer_at(at);
+            let focused = chart.clone().focus_mark(Some((series, index)));
+            // Same hover entries (index mode included), same tooltip, same
+            // pixels.
+            assert_eq!(focused.state().unwrap().hover, pointer.state().unwrap().hover);
+            assert_eq!(focused.tooltip().unwrap(), pointer.tooltip().unwrap());
+            assert_eq!(focused.render_pixmap().unwrap(), pointer.render_pixmap().unwrap());
+            // And in an animation frame.
+            let state = focused.state().unwrap();
+            let (mut a, mut b) = (VectorScene::default(), VectorScene::default());
+            focused.render_state_into(&state, &mut a).unwrap();
+            pointer.render_state_into(&state, &mut b).unwrap();
+            assert_eq!(a.commands(), b.commands());
+        }
+    }
+}
+
+#[test]
+fn focus_animates_like_hover_and_skips_hidden_marks() {
+    let chart = focus_bars();
+    let focused = chart.clone().focus_mark(Some((1, 1)));
+    let mut anim = AnimationState::new(chart.state().unwrap(), focused.state().unwrap(), 0.2, Easing::Linear);
+    anim.advance(0.1);
+    let h = anim
+        .state()
+        .hover
+        .iter()
+        .find(|h| (h.series, h.index) == (1, 1))
+        .unwrap();
+    assert!((h.amount - 0.5).abs() < 1e-4, "{}", h.amount);
+    // Focus wins over the pointer while it resolves.
+    let b0 = chart.layout().unwrap().series[0].bars[0];
+    let both = focused.clone().pointer_at(Some(((b0.x0 + b0.x1) / 2.0, b0.y1 - 1.0)));
+    assert_eq!(both.state().unwrap().hover, focused.state().unwrap().hover);
+    // A hidden series, a forged index or a missing series: ignored.
+    for (mark, chart) in [
+        ((1, 1), chart.clone().hidden_series(&[1])),
+        ((0, 3), chart.clone()),
+        ((0, usize::MAX), chart.clone()),
+        ((usize::MAX, 0), chart),
+    ] {
+        let focused = chart.clone().focus_mark(Some(mark));
+        assert!(focused.state().unwrap().hover.is_empty(), "{mark:?}");
+        assert!(focused.tooltip().unwrap().is_none(), "{mark:?}");
+        assert_eq!(focused.render_pixmap().unwrap(), chart.render_pixmap().unwrap());
+    }
+    // Hidden pie slices are skipped too.
+    let pie = Chart::new(300, 200)
+        .series(Series::pie("p", vec![1.0, 2.0]))
+        .hidden_slices(&[0]);
+    assert!(pie.clone().focus_mark(Some((0, 0))).state().unwrap().hover.is_empty());
+    assert_eq!(pie.clone().focus_mark(Some((0, 1))).state().unwrap().hover.len(), 1);
+    assert_eq!(pie.focused_mark(), None);
+}
+
+#[test]
+fn theme_focus_draws_a_ring_around_the_mark() {
+    let ring = Color::rgb(255, 0, 255);
+    let theme = Theme {
+        focus: Some(ring),
+        ..Theme::default()
+    };
+    let chart = focus_bars().theme(theme).tooltip_mode(chart_flat::TooltipMode::Nearest);
+    let bar = chart.layout().unwrap().series[0].bars[1];
+    let focused = chart.focus_mark(Some((0, 1)));
+    let pm = focused.render_pixmap().unwrap();
+    // The 2 px ring is centred 2 px outside the bar edge, half-way up.
+    let y = ((bar.y0 + bar.y1) / 2.0) as u32;
+    let x = (bar.x0 - 2.0).floor() as u32;
+    let px = pm.pixel(x, y).unwrap();
+    assert!(px.r > 200 && px.g < 120 && px.b > 200, "{px:?}");
+    // Without the theme color, no ring.
+    let plain = focus_bars()
+        .tooltip_mode(chart_flat::TooltipMode::Nearest)
+        .focus_mark(Some((0, 1)));
+    let px = plain.render_pixmap().unwrap().pixel(x, y).unwrap();
+    assert!(!(px.r > 200 && px.g < 120 && px.b > 200), "{px:?}");
+    // A point and a slice get one too, and rendering stays clean.
+    let theme = Theme {
+        focus: Some(ring),
+        ..Theme::default()
+    };
+    for chart in [
+        Chart::new(300, 200).series(Series::line("l", vec![1.0, 3.0, 2.0])),
+        Chart::new(300, 200).series(Series::donut("d", vec![1.0, 3.0])),
+        Chart::new(300, 200).series(Series::bubble("b", vec![1.0, 2.0], vec![1.0, 9.0])),
+    ] {
+        let chart = chart.theme(theme.clone());
+        let order = chart.mark_order().unwrap();
+        let focused = chart.clone().focus_mark(order.last().copied());
+        let a = focused.render_pixmap().unwrap();
+        let count = |pm: &Pixmap| {
+            pm.data()
+                .chunks(4)
+                .filter(|p| p[0] > 200 && p[1] < 100 && p[2] > 200)
+                .count()
+        };
+        assert!(count(&a) > 10, "ring pixels: {}", count(&a));
+        assert_eq!(count(&chart.render_pixmap().unwrap()), 0);
+    }
+}
+
+#[test]
+fn mark_order_is_reading_order() {
+    let chart = focus_bars();
+    assert_eq!(
+        chart.mark_order().unwrap(),
+        vec![(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]
+    );
+    assert_eq!(
+        chart.hidden_series(&[0]).mark_order().unwrap(),
+        vec![(1, 0), (1, 1), (1, 2)]
+    );
+    // Unsorted x: left to right; NaN points are not marks.
+    let line = Chart::new(300, 200)
+        .series(Series::scatter("s", vec![1.0, 2.0, f64::NAN, 4.0]).with_x(vec![3.0, -1.0, 0.0, 2.0]));
+    assert_eq!(line.mark_order().unwrap(), vec![(0, 1), (0, 3), (0, 0)]);
+    // A pie in data order, without hidden slices.
+    let pie = Chart::new(300, 200)
+        .series(Series::pie("p", vec![1.0, 2.0, 3.0, 4.0]))
+        .hidden_slices(&[1]);
+    assert_eq!(pie.mark_order().unwrap(), vec![(0, 0), (0, 2), (0, 3)]);
+    // Unlabeled slices are not in the order and cannot take focus.
+    let gauge = Chart::new(300, 200)
+        .categories(["used", "free"])
+        .series(Series::pie("g", vec![70.0, 30.0]).unlabeled_slices(&[1]));
+    assert_eq!(gauge.mark_order().unwrap(), vec![(0, 0)]);
+    assert!(gauge.focus_mark(Some((0, 1))).state().unwrap().hover.is_empty());
+    // Horizontal bars: top to bottom (category order).
+    let h = Chart::horizontal_bar_chart(300, 200, ["n", "s", "e"], [("v", [3.0, 1.0, 2.0])]);
+    let order = h.mark_order().unwrap();
+    assert_eq!(order, vec![(0, 0), (0, 1), (0, 2)]);
+    let layout = h.layout().unwrap();
+    let ys: Vec<f32> = layout.series[0].bars.iter().map(|b| b.y0).collect();
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
+    // Every mark in the order can be focused, in turn.
+    for chart in [focus_bars(), line, pie, h] {
+        for mark in chart.mark_order().unwrap() {
+            let hover = chart.clone().focus_mark(Some(mark)).state().unwrap().hover;
+            assert_eq!(hover.first().map(|h| (h.series, h.index)), Some(mark));
+        }
+    }
+    // Errors surface.
+    assert!(
+        Chart::new(0, 0)
+            .series(Series::line("l", vec![1.0]))
+            .mark_order()
+            .is_err()
+    );
+}

@@ -1326,3 +1326,37 @@ fn describe_survives_forged_hits_and_broken_charts() {
         }
     }
 }
+
+#[test]
+fn hostile_focus_and_mark_order() {
+    let charts = [
+        Chart::new(240, 160).series(Series::line("l", vec![f64::NAN; 100])),
+        Chart::new(240, 160).series(Series::scatter("s", vec![1.0; 20_000]).with_x(vec![f64::MAX; 20_000])),
+        Chart::new(240, 160).series(Series::pie("p", vec![f64::MAX, 1e-300, 1.0])),
+        Chart::new(240, 160).series(Series::radar("r", vec![1.0, 2.0, 3.0])),
+        Chart::new(240, 160),
+    ];
+    let theme = Theme {
+        focus: Some(Color::rgba(255, 0, 0, 128)),
+        ..Theme::default()
+    };
+    for chart in charts {
+        let order = chart.mark_order().unwrap_or_default();
+        let mut sorted = order.clone();
+        sorted.dedup();
+        assert_eq!(sorted.len(), order.len(), "no duplicates");
+        for mark in order
+            .iter()
+            .take(50)
+            .copied()
+            .chain([(usize::MAX, usize::MAX), (0, usize::MAX)])
+        {
+            let focused = chart.clone().theme(theme.clone()).focus_mark(Some(mark));
+            let _ = focused.render_pixmap();
+            if let Ok(state) = focused.entry_state() {
+                let mut scene = VectorScene::default();
+                let _ = focused.render_state_into(&state, &mut scene);
+            }
+        }
+    }
+}

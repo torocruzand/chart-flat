@@ -99,15 +99,21 @@ pub(crate) fn tooltip(chart: &Chart, layout: &ChartLayout, at: (f32, f32)) -> Op
     card(chart, layout, hit, 1.0)
 }
 
+/// The card for the mark `hit` (a focused mark), at full strength.
+pub(crate) fn hit_tooltip(chart: &Chart, layout: &ChartLayout, hit: HitResult) -> Option<Tooltip> {
+    card(chart, layout, hit, 1.0)
+}
+
 /// The card for an animation frame: it follows the frame's most strongly
 /// hovered mark ([`ChartState::hover`](crate::ChartState::hover)) and fades
 /// with its emphasis, so a hover moving between marks moves the card with
 /// it instead of showing the destination from the first frame. Without
-/// hover entries it is the pointer's card.
+/// hover entries it is the card of `fallback` (the focused mark, or the
+/// mark under the pointer).
 pub(crate) fn frame_tooltip(
     chart: &Chart,
     layout: &ChartLayout,
-    at: (f32, f32),
+    fallback: Option<HitResult>,
     hover: &[crate::anim::Hover],
 ) -> Option<Tooltip> {
     let strongest = hover
@@ -120,7 +126,7 @@ pub(crate) fn frame_tooltip(
             _ => Some((h, a)),
         });
     let Some((h, amount)) = strongest else {
-        return tooltip(chart, layout, at);
+        return fallback.and_then(|hit| card(chart, layout, hit, 1.0));
     };
     let item = layout
         .hit

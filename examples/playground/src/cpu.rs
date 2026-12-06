@@ -146,6 +146,17 @@ impl ApplicationHandler for Host {
             } => self.click(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if !self.ui.search_focused {
+                    // Arrow keys move keyboard focus through the marks.
+                    let step = match &event.logical_key {
+                        Key::Named(NamedKey::ArrowRight | NamedKey::ArrowDown) => Some(1),
+                        Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp) => Some(-1),
+                        Key::Named(NamedKey::Escape) => Some(0),
+                        _ => None,
+                    };
+                    if let Some(step) = step {
+                        self.app.focus_step(step);
+                        self.request_redraw();
+                    }
                     return;
                 }
                 let mut search = self.app.search.clone();

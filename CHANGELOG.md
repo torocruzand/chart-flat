@@ -21,6 +21,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and bubble points and non-categorical x axes) and data value of a
   `HitResult`, resolved by data index against the current layout, so
   hidden slices do not shift it and hidden or forged marks give `None`.
+- Keyboard focus ([#14](https://github.com/torocruzand/chart-flat/issues/14)):
+  `Chart::focus_mark` emphasizes a mark and shows its tooltip exactly as
+  a pointer over it would (carried in `ChartState::hover`, so it
+  animates like hover), skipping hidden marks and keeping the cached
+  layout; `Chart::focused_mark` reads it back. `Chart::mark_order` lists
+  the visible marks in a deterministic reading order to step through.
+  `Theme::focus` draws a 2 px focus ring (none by default).
+
+### Changed
+
+- `Theme` has a new public field, `focus` ([#14](https://github.com/torocruzand/chart-flat/issues/14)).
+  Code that builds a `Theme` with a struct literal listing every field
+  must add it (`..Theme::default()` keeps working), so the next release
+  needs a new minor version.
 
 ## [0.1.0] - 2026-12-04
 

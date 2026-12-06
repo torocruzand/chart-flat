@@ -496,6 +496,9 @@ pub struct Chart {
     pub(crate) hover_at: Option<(f32, f32)>,
     /// Which marks a pointer selects.
     pub(crate) tooltip_mode: TooltipMode,
+    /// The keyboard-focused mark, `(series, data index)` (not part of the
+    /// layout).
+    pub(crate) focus: Option<(usize, usize)>,
     cache: OnceLock<Result<Arc<ChartLayout>, ChartError>>,
     clean: OnceLock<Result<Arc<[data::CleanSeries]>, ChartError>>,
     /// Label widths, shared by the layout, animation frames and tooltips.
@@ -520,6 +523,7 @@ impl fmt::Debug for Chart {
             .field("tooltip_at", &self.tooltip_at)
             .field("hover_at", &self.hover_at)
             .field("tooltip_mode", &self.tooltip_mode)
+            .field("focus", &self.focus)
             .field("limits", &self.limits)
             .field("glyph_outliner", &self.outliner.is_some())
             .finish_non_exhaustive()
@@ -713,6 +717,7 @@ impl Chart {
             tooltip_at: None,
             hover_at: None,
             tooltip_mode: TooltipMode::Auto,
+            focus: None,
             cache: OnceLock::new(),
             clean: OnceLock::new(),
             widths: Arc::default(),
@@ -990,12 +995,133 @@ impl Chart {
         self
     }
 
-    /// The hover entries for the [`hover_at`](Self::hover_at) pointer over
-    /// `layout`, at full strength.
+    /// Focuses mark `(series, index)` (`index` in the caller's data, as in
+    /// [`HitResult::index`]) for keyboard navigation, or nothing for
+    /// `None` (the default). The mark is emphasized, and its tooltip
+    /// shown, exactly as for a pointer over it ([`pointer_at`](Self::pointer_at)),
+    /// including the other marks [index mode](TooltipMode::Index) selects:
+    /// [`state`](Self::state) carries it in [`ChartState::hover`], so
+    /// [`AnimationState::retarget`] animates focus moves like pointer
+    /// moves. A [`Theme::focus`] color also draws a ring around it. Focus
+    /// takes precedence over the pointer while it resolves.
+    ///
+    /// A mark that is not drawn and hittable (a hidden series or slice, an
+    /// [unlabeled slice](Series::unlabeled_slices), an index past the data)
+    /// is ignored, as if no mark were focused. Step through
+    /// [`mark_order`](Self::mark_order) to move focus with the keyboard.
+    /// Like [`hover_at`](Self::hover_at) this keeps the cached layout.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(320, 200)
+    ///     .categories(["a", "b", "c"])
+    ///     .series(Series::bar("x", vec![3.0, 5.0, 4.0]));
+    /// let order = chart.mark_order()?;
+    /// let focused = chart.clone().focus_mark(Some(order[1]));
+    /// let hover = &focused.state()?.hover;
+    /// assert_eq!((hover[0].series, hover[0].index), (0, 1));
+    /// assert!(focused.tooltip()?.is_some());
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn focus_mark(mut self, mark: Option<(usize, usize)>) -> Self {
+        self.focus = mark;
+        self
+    }
+
+    /// The focused mark set with [`focus_mark`](Self::focus_mark).
+    #[must_use]
+    pub fn focused_mark(&self) -> Option<(usize, usize)> {
+        self.focus
+    }
+
+    /// The visible marks, `(series, data index)`, in reading order for
+    /// keyboard navigation: series in order; within a series, pie, donut,
+    /// radar and polar area marks in data order (their drawing order
+    /// around the circle), other marks by data x (left to right, or top
+    /// to bottom for horizontal bars), ties by data index. Hidden series
+    /// and slices are left out, as are
+    /// [unlabeled slices](Series::unlabeled_slices) and points dropped by
+    /// sanitization or downsampling: exactly the marks [`hit_test`](Self::hit_test) can return.
+    /// Deterministic; linear in the drawn marks plus one sort.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(320, 200)
+    ///     .series(Series::scatter("s", vec![1.0, 2.0, 3.0]).with_x(vec![9.0, 1.0, 5.0]))
+    ///     .series(Series::scatter("t", vec![f64::NAN, 4.0]))
+    ///     .hidden_series(&[]);
+    /// assert_eq!(chart.mark_order()?, vec![(0, 1), (0, 2), (0, 0), (1, 1)]);
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As for [`layout`](Self::layout).
+    pub fn mark_order(&self) -> Result<Vec<(usize, usize)>, ChartError> {
+        let layout = self.layout()?;
+        let circular = |series: usize| {
+            self.series
+                .get(series)
+                .is_some_and(|s| matches!(s.mark(), Mark::Pie | Mark::PolarArea | Mark::Radar))
+        };
+        let mut marks: Vec<(usize, f64, usize)> = layout
+            .hit
+            .items()
+            .map(|i| (i.series, if circular(i.series) { 0.0 } else { i.x }, i.index))
+            .collect();
+        marks.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        marks.dedup_by_key(|m| (m.0, m.2));
+        Ok(marks.into_iter().map(|(s, _, i)| (s, i)).collect())
+    }
+
+    /// The focused mark as a hit on `layout`, when it is a drawn,
+    /// hittable mark there.
+    fn focus_hit(&self, layout: &ChartLayout) -> Option<HitResult> {
+        let (series, index) = self.focus?;
+        let item = layout.hit.items().find(|i| (i.series, i.index) == (series, index))?;
+        Some(HitResult {
+            series,
+            index,
+            x: item.x,
+            y: item.y,
+            anchor: item.anchor,
+            distance: 0.0,
+        })
+    }
+
+    /// The hover entries for the focused mark, else the
+    /// [`hover_at`](Self::hover_at) pointer, over `layout`, at full
+    /// strength.
     fn pointer_hover(&self, layout: &ChartLayout) -> Vec<Hover> {
+        if let Some(hit) = self.focus_hit(layout) {
+            return hover::entries(&hover::targets_around(self, layout, hit));
+        }
         self.hover_at
             .map(|at| hover::entries(&hover::targets(self, layout, at)))
             .unwrap_or_default()
+    }
+
+    /// The tooltip card of the focused mark, else of the
+    /// [`tooltip_at`](Self::tooltip_at) pointer, over `layout`.
+    fn pointer_tooltip(&self, layout: &ChartLayout) -> Option<Tooltip> {
+        match self.focus_hit(layout) {
+            Some(hit) => tooltip::hit_tooltip(self, layout, hit),
+            None => self.tooltip_at.and_then(|at| tooltip::tooltip(self, layout, at)),
+        }
+    }
+
+    /// The focus ring for `layout`, when the theme draws one.
+    fn focus_ring(&self, layout: &ChartLayout) -> Option<scene::FocusRing> {
+        let color = layout.theme.focus?;
+        let hit = self.focus_hit(layout)?;
+        let item = layout
+            .hit
+            .items()
+            .find(|i| (i.series, i.index) == (hit.series, hit.index))?;
+        Some(scene::FocusRing { item: *item, color })
     }
 
     /// The tooltip card for the pointer set with
@@ -1008,7 +1134,7 @@ impl Chart {
     /// As for [`layout`](Self::layout).
     pub fn tooltip(&self) -> Result<Option<Tooltip>, ChartError> {
         let layout = self.layout()?;
-        Ok(self.tooltip_at.and_then(|at| tooltip::tooltip(self, &layout, at)))
+        Ok(self.pointer_tooltip(&layout))
     }
 
     /// Resets the cached layout, sanitized data and label widths (called by
@@ -1678,11 +1804,12 @@ impl Chart {
     /// scene's own limits are exceeded.
     pub fn render_into(&self, scene: &mut VectorScene) -> Result<(), ChartError> {
         let layout = self.layout()?;
-        let tip = self.tooltip_at.and_then(|at| tooltip::tooltip(self, &layout, at));
+        let tip = self.pointer_tooltip(&layout);
         let hover = self.pointer_hover(&layout);
         let overlay = scene::Overlay {
             tooltip: tip.as_ref(),
             hover: &hover,
+            focus: self.focus_ring(&layout),
         };
         scene::emit(&layout, scene, self.outliner_ref(), self.cancel.as_deref(), overlay)
     }
@@ -1698,14 +1825,24 @@ impl Chart {
     /// As for [`render_into`](Self::render_into).
     pub fn render_state_into(&self, state: &ChartState, scene: &mut VectorScene) -> Result<(), ChartError> {
         let layout = self.layout_with_state(state)?;
-        let tip = self
-            .tooltip_at
-            .and_then(|at| tooltip::frame_tooltip(self, &layout, at, &state.hover));
+        let tip = self.frame_tooltip(&layout, state);
         let overlay = scene::Overlay {
             tooltip: tip.as_ref(),
             hover: &state.hover,
+            focus: self.focus_ring(&layout),
         };
         scene::emit(&layout, scene, self.outliner_ref(), self.cancel.as_deref(), overlay)
+    }
+
+    /// The tooltip of an animation frame drawn with `state` over its
+    /// `layout`, when a mark is focused or a tooltip pointer is set.
+    fn frame_tooltip(&self, layout: &ChartLayout, state: &ChartState) -> Option<Tooltip> {
+        let focus = self.focus_hit(layout);
+        if focus.is_none() && self.tooltip_at.is_none() {
+            return None;
+        }
+        let fallback = focus.or_else(|| self.tooltip_at.and_then(|at| layout.hit_test(at.0, at.1)));
+        tooltip::frame_tooltip(self, layout, fallback, &state.hover)
     }
 
     /// A new scene holding the chart, limited to
