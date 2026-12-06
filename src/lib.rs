@@ -88,7 +88,7 @@ use svg_flat::{GlyphOutliner, Pixmap, RasterOptions, Rasterizer, RenderLimits, S
 
 pub use anim::{AnimationState, ChartState, Easing, Hover};
 pub use data::{AxisId, BarLabelMode, IntervalStyle, Mark, Series, SliceLabels};
-pub use hit::{HitResult, HitTarget};
+pub use hit::{HitInfo, HitResult, HitTarget};
 pub use layout::ChartLayout;
 pub use scale::{Axis, AxisPosition, NumberFormat, ScaleKind, TimeUnit};
 pub use theme::{HoverStyle, Theme, TooltipStyle};
@@ -1614,6 +1614,59 @@ impl Chart {
     #[must_use]
     pub fn hit_test(&self, x: f32, y: f32) -> Option<HitResult> {
         self.layout().ok()?.hit_test(x, y)
+    }
+
+    /// Describes the mark `hit` refers to: its series' name, its category
+    /// (or pie slice, or radar / polar area spoke) name and its value.
+    ///
+    /// `hit` is resolved against this chart's current layout by series and
+    /// point index, so it may come from [`hit_test`](Self::hit_test), a
+    /// [`Tooltip`] or an earlier frame:
+    /// indices are in the caller's data, so hidden pie slices before a
+    /// slice do not shift it. `None` when the mark is not a visible,
+    /// hittable mark here (a hidden series or slice, an
+    /// [unlabeled slice](Series::unlabeled_slices), an index past the
+    /// data) or when the chart cannot be laid out. The lookup is linear in
+    /// the drawn marks.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    ///
+    /// let chart = Chart::new(320, 200)
+    ///     .categories(["Mon", "Tue", "Wed"])
+    ///     .series(Series::bar("visits", vec![3.0, 5.0, 4.0]));
+    /// let bar = chart.layout()?.series[0].bars[1];
+    /// let hit = chart.hit_test((bar.x0 + bar.x1) / 2.0, bar.y0 + 2.0).unwrap();
+    /// let info = chart.describe(&hit).unwrap();
+    /// assert_eq!((info.series_name, info.label, info.value), ("visits", Some("Tue"), 5.0));
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn describe(&self, hit: &HitResult) -> Option<HitInfo<'_>> {
+        let layout = self.layout().ok()?;
+        let item = layout
+            .hit
+            .items()
+            .find(|i| (i.series, i.index) == (hit.series, hit.index))?;
+        let series = self.series.get(item.series)?;
+        let category = |slot: f64| {
+            (slot >= 0.0 && slot < self.categories.len() as f64)
+                .then(|| self.categories.get(slot.floor() as usize))
+                .flatten()
+                .map(String::as_str)
+        };
+        let label = match series.mark() {
+            Mark::Scatter | Mark::Bubble => None,
+            // Slices and spokes are named by their index in the data.
+            Mark::Pie | Mark::PolarArea | Mark::Radar => category(item.index as f64),
+            _ if layout.x_scale.kind() == ScaleKind::Categorical => category(item.x),
+            _ => None,
+        };
+        Some(HitInfo {
+            series_name: series.name(),
+            label,
+            value: item.y,
+        })
     }
 
     /// Writes the chart into `scene`, replacing its contents and reusing

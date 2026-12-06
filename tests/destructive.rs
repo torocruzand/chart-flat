@@ -12,7 +12,7 @@ mod vector_font;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use chart_flat::svg_flat::{Color, PathSegment, Pixmap, Rasterizer, Rect, SceneCommand, VectorScene};
+use chart_flat::svg_flat::{Color, PathSegment, Pixmap, Point, Rasterizer, Rect, SceneCommand, VectorScene};
 use chart_flat::{
     AnimationState, Annotation, Axis, Chart, ChartError, ChartLimits, ChartState, Easing, Highlights, HitTarget,
     LegendMode, ScaleKind, Series, Theme, TooltipMode,
@@ -1296,4 +1296,33 @@ fn hostile_slice_options_are_safe() {
     let layout = chart.layout().unwrap();
     assert!(layout.legend.is_empty());
     assert_eq!(chart.hit_test(120.0, 80.0), None);
+}
+
+#[test]
+fn describe_survives_forged_hits_and_broken_charts() {
+    let charts = [
+        Chart::new(240, 160).series(Series::line("l", vec![f64::NAN, f64::INFINITY])),
+        Chart::new(0, 0).series(Series::bar("b", vec![1.0])),
+        Chart::new(240, 160)
+            .categories(["x"; 3])
+            .series(Series::pie("p", vec![1.0, -1.0, f64::MAX])),
+        Chart::new(240, 160),
+    ];
+    for chart in &charts {
+        for (series, index) in [(0, 0), (0, 1), (0, 2), (usize::MAX, usize::MAX), (1, 0)] {
+            for (x, y) in [(0.0, 0.0), (f64::NAN, f64::INFINITY)] {
+                let hit = chart_flat::HitResult {
+                    series,
+                    index,
+                    x,
+                    y,
+                    anchor: Point::new(f32::NAN, 0.0),
+                    distance: f32::NAN,
+                };
+                if let Some(info) = chart.describe(&hit) {
+                    assert!(info.value.is_finite());
+                }
+            }
+        }
+    }
 }

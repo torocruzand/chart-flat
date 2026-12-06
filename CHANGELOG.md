@@ -16,6 +16,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that get no label, legend entry, hover or hit, such as the free part of
   a gauge. `Series::slice_colors` overrides slice colors in the ring,
   legend and tooltip.
+- `Chart::describe` and `HitInfo` ([#12](https://github.com/torocruzand/chart-flat/issues/12)):
+  the series name, category, slice or spoke name (`None` for scatter
+  and bubble points and non-categorical x axes) and data value of a
+  `HitResult`, resolved by data index against the current layout, so
+  hidden slices do not shift it and hidden or forged marks give `None`.
 
 ## [0.1.0] - 2026-12-04
 

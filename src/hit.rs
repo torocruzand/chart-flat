@@ -55,6 +55,21 @@ pub struct HitResult {
     pub distance: f32,
 }
 
+/// A description of a hit mark, from [`Chart::describe`](crate::Chart::describe):
+/// what a tooltip, a status bar or a screen reader would say about it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct HitInfo<'a> {
+    /// The series' name (as given, not truncated).
+    pub series_name: &'a str,
+    /// The mark's category, slice or spoke name, as given; `None` for
+    /// scatter points and bubbles, on a non-categorical x axis, and when
+    /// the chart has no category at that position.
+    pub label: Option<&'a str>,
+    /// The mark's data value (a bar's own value, not its stacked top).
+    pub value: f64,
+}
+
 /// What a pointer position is over: a legend item or a mark (see
 /// [`Chart::hit_target`](crate::Chart::hit_target)).
 #[derive(Clone, Copy, Debug, PartialEq)]

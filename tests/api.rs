@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use chart_flat::svg_flat::{
-    Color, GlyphOutliner, Path, PathSegment, Pixmap, Rasterizer, SceneCommand, SvgDocument, TextOutline, TextRequest,
-    VectorScene,
+    Color, GlyphOutliner, Path, PathSegment, Pixmap, Point, Rasterizer, SceneCommand, SvgDocument, TextOutline,
+    TextRequest, VectorScene,
 };
 use chart_flat::{
     AnimationState, Annotation, Axis, Chart, ChartError, ChartLimits, Easing, LegendMode, Mark, ScaleKind, Series,
@@ -653,4 +653,104 @@ fn slice_colors_override_ring_legend_and_tooltip() {
     assert_eq!(pie.slices[2].color, Color::BLACK);
     assert_eq!(layout.legend.len(), 2);
     assert_eq!(layout.legend[1].color, red);
+}
+
+// ----- Chart::describe -------------------------------------------------------
+
+/// A hit on mark `(series, index)`: `describe` looks marks up by these
+/// two indices only (checked against a real `hit_test` where it matters).
+fn hit_at_mark(series: usize, index: usize) -> chart_flat::HitResult {
+    chart_flat::HitResult {
+        series,
+        index,
+        x: 0.0,
+        y: 0.0,
+        anchor: Point::new(0.0, 0.0),
+        distance: 0.0,
+    }
+}
+
+#[test]
+fn describe_names_categories_slices_and_values() {
+    // Bars and a line on a categorical axis: the category of the slot.
+    let combo = Chart::new(400, 260)
+        .categories(["Mon", "Tue", "Wed"])
+        .series(Series::bar("visits", vec![3.0, 5.0, 4.0]))
+        .series(Series::line("goal", vec![4.0, 4.5, 5.0]));
+    let bar = combo.layout().unwrap().series[0].bars[2];
+    let real = combo.hit_test((bar.x0 + bar.x1) / 2.0, bar.y1 - 1.0).unwrap();
+    assert_eq!((real.series, real.index), (0, 2));
+    let info = combo.describe(&real).unwrap();
+    assert_eq!((info.series_name, info.label, info.value), ("visits", Some("Wed"), 4.0));
+    let info = combo.describe(&hit_at_mark(1, 1)).unwrap();
+    assert_eq!((info.series_name, info.label, info.value), ("goal", Some("Tue"), 4.5));
+    // Stacked bars report their own value, not the stacked top.
+    let stacked = Chart::new(400, 260)
+        .categories(["a", "b"])
+        .stacked(true)
+        .series(Series::bar("x", vec![1.0, 2.0]))
+        .series(Series::bar("y", vec![3.0, 4.0]));
+    let info = stacked.describe(&hit_at_mark(1, 0)).unwrap();
+    assert_eq!((info.label, info.value), (Some("a"), 3.0));
+    // Horizontal bars: categories run down the y axis.
+    let h = Chart::horizontal_bar_chart(400, 260, ["north", "south"], [("sales", [7.0, 9.0])]);
+    let info = h.describe(&hit_at_mark(0, 1)).unwrap();
+    assert_eq!(
+        (info.series_name, info.label, info.value),
+        ("sales", Some("south"), 9.0)
+    );
+    // Scatter and bubble: no label.
+    let scatter = Chart::new(400, 260).series(Series::scatter("s", vec![1.0, 9.0]).with_x(vec![2.0, 8.0]));
+    let info = scatter.describe(&hit_at_mark(0, 1)).unwrap();
+    assert_eq!((info.series_name, info.label, info.value), ("s", None, 9.0));
+    // A line on a linear x axis: no category.
+    let linear = Chart::new(400, 260).series(Series::line("l", vec![1.0, 2.0]).with_x(vec![0.5, 1.5]));
+    assert_eq!(linear.describe(&hit_at_mark(0, 0)).unwrap().label, None);
+    // Radar and polar area: the spoke.
+    let radar = Chart::radar_chart(360, 300, ["speed", "range", "cost"], [("car", [3.0, 4.0, 2.0])]);
+    let info = radar.describe(&hit_at_mark(0, 1)).unwrap();
+    assert_eq!((info.label, info.value), (Some("range"), 4.0));
+    let polar = Chart::new(360, 300)
+        .categories(["n", "e", "s"])
+        .series(Series::polar_area("wind", vec![3.0, 5.0, 2.0]));
+    let info = polar.describe(&hit_at_mark(0, 2)).unwrap();
+    assert_eq!((info.label, info.value), (Some("s"), 2.0));
+}
+
+#[test]
+fn describe_resolves_pie_slices_by_data_index() {
+    let pie = Chart::new(400, 300)
+        .categories(["a", "b", "c", "d"])
+        .series(Series::pie("p", vec![10.0, 20.0, 30.0, 40.0]))
+        .hidden_slices(&[0]);
+    // Slice "c" is the second drawn slice but keeps data index 2.
+    let hit = hit_at_mark(0, 2);
+    let info = pie.describe(&hit).unwrap();
+    assert_eq!((info.series_name, info.label, info.value), ("p", Some("c"), 30.0));
+    // Hidden, out-of-range and wrong-series hits: None.
+    for (series, index) in [(0, 0), (0, 4), (0, usize::MAX), (1, 2), (usize::MAX, 0)] {
+        let forged = chart_flat::HitResult { series, index, ..hit };
+        assert_eq!(pie.describe(&forged), None, "({series}, {index})");
+    }
+    // An unlabeled slice (no hover, no hit) is not described either.
+    let gauge = Chart::new(400, 300)
+        .categories(["used", "free"])
+        .series(Series::pie("g", vec![70.0, 30.0]).unlabeled_slices(&[1]));
+    assert!(gauge.describe(&hit_at_mark(0, 0)).is_some());
+    assert_eq!(gauge.describe(&hit_at_mark(0, 1)), None);
+    // A slice without a category has no label.
+    let short = Chart::new(400, 300)
+        .categories(["only"])
+        .series(Series::pie("p", vec![1.0, 2.0]));
+    let info = short.describe(&hit_at_mark(0, 1)).unwrap();
+    assert_eq!((info.label, info.value), (None, 2.0));
+    // A hidden series is not described, and a stale hit from before the
+    // toggle no longer resolves.
+    let two = Chart::new(400, 260)
+        .categories(["a", "b"])
+        .series(Series::bar("x", vec![1.0, 2.0]))
+        .series(Series::bar("y", vec![3.0, 4.0]));
+    let stale = hit_at_mark(1, 0);
+    assert!(two.describe(&stale).is_some());
+    assert_eq!(two.hidden_series(&[1]).describe(&stale), None);
 }
