@@ -1360,3 +1360,36 @@ fn hostile_focus_and_mark_order() {
         }
     }
 }
+
+#[test]
+fn hostile_scales_are_errors() {
+    use chart_flat::svg_flat::SvgError;
+    let chart = Chart::new(200, 120).series(Series::line("l", vec![1.0, 2.0]));
+    let state = chart.state().unwrap();
+    let mut target = Pixmap::empty();
+    for scale in [0.0, -1.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(
+            matches!(
+                chart.render_pixmap_scaled_into(&state, scale, &mut target),
+                Err(ChartError::Render(SvgError::InvalidScale))
+            ),
+            "{scale}"
+        );
+    }
+    // Past the pixel limit: an error, not an allocation.
+    for scale in [1e4, f32::MAX] {
+        assert!(
+            chart.render_pixmap_scaled_into(&state, scale, &mut target).is_err(),
+            "{scale}"
+        );
+    }
+    // A tiny scale still gives at least one pixel.
+    chart.render_pixmap_scaled_into(&state, 1e-30, &mut target).unwrap();
+    assert_eq!((target.width(), target.height()), (1, 1));
+    // A broken chart or a cancelled render errors.
+    let broken = Chart::new(0, 0).series(Series::line("l", vec![1.0]));
+    assert!(broken.render_pixmap_scaled_into(&state, 2.0, &mut target).is_err());
+    let cancel = Arc::new(AtomicBool::new(true));
+    let cancelled = chart.clone().cancel_flag(cancel);
+    assert!(cancelled.render_pixmap_scaled_into(&state, 2.0, &mut target).is_err());
+}

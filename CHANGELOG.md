@@ -36,9 +36,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and tooltip); `Chart::overlay_bounds` gives the pixels it can paint.
   Over an opaque background, overlay over base equals
   `render_state_into`'s frame. The playground caches the base.
+- `Chart::render_pixmap_scaled_into` ([#19](https://github.com/torocruzand/chart-flat/issues/19)):
+  renders a frame at a HiDPI scale, laid out at the chart's logical size
+  and rasterized with svg-flat's `RasterOptions::scale` into a
+  `ceil(width × scale) × ceil(height × scale)` pixmap; invalid scales are
+  errors.
 
 ### Changed
 
+- chart-flat depends on svg-flat 0.1.3 (for `RasterOptions::scale`),
+  resolved from the `v0.1.3` tag until it is on crates.io
+  ([#19](https://github.com/torocruzand/chart-flat/issues/19)).
 - `Theme` has a new public field, `focus` ([#14](https://github.com/torocruzand/chart-flat/issues/14)).
   Code that builds a `Theme` with a struct literal listing every field
   must add it (`..Theme::default()` keeps working), so the next release
