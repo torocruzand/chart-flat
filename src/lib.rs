@@ -87,7 +87,7 @@ pub use svg_flat;
 use svg_flat::{GlyphOutliner, Pixmap, RasterOptions, Rasterizer, RenderLimits, SvgDocument, SvgError, VectorScene};
 
 pub use anim::{AnimationState, ChartState, Easing, Hover};
-pub use data::{AxisId, BarLabelMode, IntervalStyle, Mark, Series};
+pub use data::{AxisId, BarLabelMode, IntervalStyle, Mark, Series, SliceLabels};
 pub use hit::{HitResult, HitTarget};
 pub use layout::ChartLayout;
 pub use scale::{Axis, AxisPosition, NumberFormat, ScaleKind, TimeUnit};

@@ -1254,3 +1254,46 @@ fn short_and_flat_canvases() {
         }
     }
 }
+
+#[test]
+fn hostile_slice_options_are_safe() {
+    use chart_flat::SliceLabels;
+    let many: Vec<usize> = (0..200_000).chain([usize::MAX, usize::MAX - 1]).collect();
+    let colors: Vec<Option<Color>> = (0..100_000).map(|i| (i % 2 == 0).then_some(Color::BLACK)).collect();
+    for labels in [
+        SliceLabels::Auto,
+        SliceLabels::Inside,
+        SliceLabels::Outside,
+        SliceLabels::None,
+    ] {
+        for values in [
+            vec![],
+            vec![f64::NAN, f64::INFINITY],
+            vec![1.0; 5000],
+            vec![f64::MAX, f64::MIN_POSITIVE],
+        ] {
+            for (rot, circ) in [(0.0, 360.0), (-180.0, 180.0), (f64::NAN, 0.0), (1e300, -1e-300)] {
+                let chart = Chart::new(240, 160).series(
+                    Series::donut("d", values.clone())
+                        .slice_labels(labels)
+                        .unlabeled_slices(&many)
+                        .slice_colors(&colors)
+                        .rotation_deg(rot)
+                        .circumference_deg(circ),
+                );
+                let _ = chart
+                    .layout()
+                    .map(|l| assert!(l.legend.is_empty() || l.legend.len() <= 5000));
+                let _ = chart.hit_test(120.0, 80.0);
+                let _ = chart.pointer_at(Some((120.0, 80.0))).render_pixmap();
+            }
+        }
+    }
+    // Every slice unlabeled: nothing to hit, nothing in the legend.
+    let chart = Chart::new(240, 160)
+        .legend(LegendMode::Show)
+        .series(Series::pie("p", vec![1.0, 2.0, 3.0]).unlabeled_slices(&[0, 1, 2]));
+    let layout = chart.layout().unwrap();
+    assert!(layout.legend.is_empty());
+    assert_eq!(chart.hit_test(120.0, 80.0), None);
+}

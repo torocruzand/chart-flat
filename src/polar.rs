@@ -21,7 +21,10 @@
 //!   Every slice keeps `start <= end` whichever way the arc runs. A
 //!   partial arc is sized and centered by its own bounding box, so a half
 //!   donut fills the plot instead of leaving half of it empty.
-//! * **Slices are named outside.** Every slice with at least
+//! * **Slices are named outside** by default ([`SliceLabels::Auto`];
+//!   [`Series::slice_labels`] picks `Inside`, `Outside` or `None`, and
+//!   the margin for outside labels is kept only when a slice uses it, so
+//!   without them the ring fills the plot). Every slice with at least
 //!   [`MIN_LABEL_FRACTION`] of the total gets a label outside the pie on a
 //!   leader line: on a pie, its category, with the percentage drawn
 //!   inside the slice when it fits with [`INSIDE_PAD`] on either side and
@@ -32,6 +35,10 @@
 //!   top and bottom of the plot are dropped. With [`LegendMode::Auto`] the
 //!   legend is shown only when a labeled slice ended up without a name
 //!   (the layout then runs once more with the legend).
+//! * **Unlabeled slices** ([`Series::unlabeled_slices`]) are drawn
+//!   (in [`Theme::grid`] unless [`Series::slice_colors`] overrides it)
+//!   and keep their share of the arc, but get no label, legend entry or
+//!   hit item, so they are never hovered either.
 //! * **Exact slice outlines.** Gaps keep a constant straight width and
 //!   corners are true circular arcs, computed per corner (see
 //!   `slice_outline`); near the center the corner radius shrinks with
@@ -41,6 +48,10 @@
 //!   one sort per side, and the layout runs at most twice.
 //!
 //! [`Series::center_text`]: crate::Series::center_text
+//! [`Series::slice_labels`]: crate::Series::slice_labels
+//! [`Series::unlabeled_slices`]: crate::Series::unlabeled_slices
+//! [`Series::slice_colors`]: crate::Series::slice_colors
+//! [`Theme::grid`]: crate::Theme::grid
 //! [`Series::rotation_deg`]: crate::Series::rotation_deg
 //! [`Series::circumference_deg`]: crate::Series::circumference_deg
 
@@ -59,6 +70,8 @@ use crate::num::clamp_f32;
 use crate::scale::{Scale, ScaleKind};
 use crate::theme::Theme;
 use crate::{Chart, ChartError, LegendMode};
+
+pub use crate::data::SliceLabels;
 
 /// Slices with a smaller share of the total get no label.
 pub const MIN_LABEL_FRACTION: f64 = 0.02;
@@ -172,6 +185,18 @@ fn pie_pass(
     // Hidden slices (or a hidden pie series) count as 0: no angle, no
     // label, no hit, still in the legend.
     let slice_hidden = |index: usize| chart.is_slice_hidden(index) || chart.is_series_hidden(pie);
+    // Unlabeled slices are drawn but never named, listed, hit or hovered.
+    let unlabeled = |index: usize| series.is_some_and(|s| s.is_slice_unlabeled(index));
+    let mode = series.map_or(SliceLabels::Auto, crate::Series::slice_labels_mode);
+    let slice_color = |index: usize| {
+        series.and_then(|s| s.slice_color(index)).unwrap_or_else(|| {
+            if unlabeled(index) {
+                theme.grid
+            } else {
+                theme.series_color(index)
+            }
+        })
+    };
     let data_value = |p: &crate::data::DataPoint| if slice_hidden(p.index) { 0.0 } else { p.y };
     let name_of = |index: usize| -> String {
         chart
@@ -188,11 +213,12 @@ fn pie_pass(
         c.points
             .iter()
             .zip(&names)
+            .filter(|(p, _)| !unlabeled(p.index))
             .map(|(p, name)| LegendItem {
                 series: pie,
                 slice: Some(p.index),
                 name,
-                color: theme.series_color(p.index),
+                color: slice_color(p.index),
                 shape: SwatchShape::Square,
                 icon: None,
                 hidden: slice_hidden(p.index),
@@ -263,7 +289,7 @@ fn pie_pass(
             },
             start: from.min(angle) as f32,
             end: from.max(angle) as f32,
-            color: theme.series_color(p.index),
+            color: slice_color(p.index),
             label: None,
             outside_label: None,
             leader: None,
@@ -282,7 +308,8 @@ fn pie_pass(
         .map(|(s, name)| {
             // From the data's share, so the room for labels (and the
             // radius) does not change while slices animate.
-            (s.fraction >= MIN_LABEL_FRACTION).then(|| {
+            let labeled = mode != SliceLabels::None && !unlabeled(s.index);
+            (labeled && s.fraction >= MIN_LABEL_FRACTION).then(|| {
                 let pct = percent(s.fraction);
                 let pct_w = text.width(&pct, in_size, 600);
                 let full = format!("{name} {pct}");
@@ -299,8 +326,15 @@ fn pie_pass(
             })
         })
         .collect();
+    // Whether a slice's percentage fits inside it: on a pie in `Auto` and
+    // `Inside` modes, on a donut (in its ring) only in `Inside` mode.
     let fits = |r: f32, s: &SliceGeometry, tw: f32| {
-        if donut {
+        let inside_ok = match mode {
+            SliceLabels::Inside => true,
+            SliceLabels::Auto => !donut,
+            _ => false,
+        };
+        if !inside_ok || (donut && r * (1.0 - ratio) < in_lh + 2.0) {
             return false;
         }
         let rm = label_radius(r * ratio, r);
@@ -323,7 +357,11 @@ fn pie_pass(
     let h_room = widest + LEADER + LEADER_RUN + 4.0;
     let v_room = LEADER + lh / 2.0;
     let r_both = fit_radius(room_rect(h_room, h_room, v_room), bb);
-    let wants_outside = |s: &SliceGeometry, t: &LabelTexts, r: f32| !with_legend || !fits(r, s, t.pct_w);
+    let wants_outside = |s: &SliceGeometry, t: &LabelTexts, r: f32| match mode {
+        SliceLabels::Auto => !with_legend || !fits(r, s, t.pct_w),
+        SliceLabels::Outside => true,
+        _ => false,
+    };
     let mut sides = [false; 2];
     for (s, t) in slices.iter().zip(&texts) {
         if let Some(t) = t
@@ -374,6 +412,12 @@ fn pie_pass(
                 on_color(s.color, &theme).with_opacity(opacity),
             ));
             s.label = Some(labels.len() - 1);
+        }
+        if mode == SliceLabels::Inside {
+            // Never outside: a slice too narrow for its percentage is
+            // named by the legend.
+            unnamed |= !inside;
+            continue;
         }
         if inside && with_legend {
             continue;
@@ -496,7 +540,7 @@ fn pie_pass(
     let items = slices
         .iter()
         .zip(&c.points)
-        .filter(|(s, _)| s.end > s.start && !slice_hidden(s.index))
+        .filter(|(s, _)| s.end > s.start && !slice_hidden(s.index) && !unlabeled(s.index))
         .map(|(s, p)| {
             let mid = (s.start + s.end) / 2.0;
             let rm = label_radius(inner, outer);

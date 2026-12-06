@@ -167,6 +167,32 @@ pub enum IntervalStyle {
     Band,
 }
 
+/// How a pie or donut labels its slices (see [`Series::slice_labels`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SliceLabels {
+    /// The default: on a pie, the percentage inside a slice where it fits
+    /// and the name outside on a leader line (with the percentage when it
+    /// did not fit inside); on a donut, name and percentage outside. With
+    /// a legend, only slices whose percentage does not fit inside get an
+    /// outside label.
+    #[default]
+    Auto,
+    /// Only the percentage, inside each slice where it fits (in the ring
+    /// of a donut). No outside labels, so no margin is kept for them; a
+    /// slice whose percentage does not fit is named by the legend
+    /// ([`LegendMode::Auto`](crate::LegendMode::Auto) shows it then).
+    Inside,
+    /// Name and percentage outside every slice on a leader line, never
+    /// inside.
+    Outside,
+    /// No slice labels, and no margin kept for them: the ring fills the
+    /// plot. [`LegendMode::Auto`](crate::LegendMode::Auto) shows no
+    /// legend; use [`LegendMode::Show`](crate::LegendMode::Show) to name
+    /// the slices.
+    None,
+}
+
 /// Inner radius ratio of [`Series::donut`].
 pub const DONUT_INNER_RADIUS: f32 = 0.60;
 
@@ -198,6 +224,10 @@ pub struct Series {
     highs: Option<Vec<f64>>,
     interval_style: IntervalStyle,
     horizontal: bool,
+    slice_labels: SliceLabels,
+    /// Unlabeled slice indices, sorted and deduplicated.
+    unlabeled: Vec<usize>,
+    slice_colors: Vec<Option<Color>>,
 }
 
 /// A shared icon compared by identity (an `SvgDocument` has no structural
@@ -238,6 +268,9 @@ impl Series {
             highs: None,
             interval_style: IntervalStyle::ErrorBars,
             horizontal: false,
+            slice_labels: SliceLabels::Auto,
+            unlabeled: Vec::new(),
+            slice_colors: Vec::new(),
         }
     }
 
@@ -700,6 +733,102 @@ impl Series {
     #[must_use]
     pub fn center_labels(&self) -> (Option<&str>, Option<&str>) {
         (self.center_title.as_deref(), self.center_subtitle.as_deref())
+    }
+
+    /// How a pie or donut labels its slices ([`SliceLabels::Auto`] by
+    /// default). Independent of [`Chart::direct_labels`](crate::Chart::direct_labels),
+    /// which applies to cartesian charts. With [`SliceLabels::None`] (and
+    /// [`SliceLabels::Inside`]) no margin is kept for outside labels, so
+    /// the ring grows to fill the plot: with
+    /// [`unlabeled_slices`](Self::unlabeled_slices) this draws a gauge.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series, SliceLabels};
+    ///
+    /// let gauge = |labels| {
+    ///     Chart::new(320, 200).categories(["used", "free"]).series(
+    ///         Series::donut("disk", vec![72.0, 28.0])
+    ///             .rotation_deg(-180.0)
+    ///             .circumference_deg(180.0)
+    ///             .unlabeled_slices(&[1])
+    ///             .slice_labels(labels),
+    ///     )
+    /// };
+    /// let labeled = gauge(SliceLabels::Auto).layout()?.pie.clone().unwrap();
+    /// let bare = gauge(SliceLabels::None).layout()?.pie.clone().unwrap();
+    /// assert!(bare.outer > labeled.outer);
+    /// assert!(bare.slices.iter().all(|s| s.label.is_none() && s.outside_label.is_none()));
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn slice_labels(mut self, labels: SliceLabels) -> Self {
+        self.slice_labels = labels;
+        self
+    }
+
+    /// The slice label mode (see [`slice_labels`](Self::slice_labels)).
+    #[must_use]
+    pub fn slice_labels_mode(&self) -> SliceLabels {
+        self.slice_labels
+    }
+
+    /// Pie or donut slices, by index in the values, that are drawn in the
+    /// ring but never labelled, listed in the legend, hovered, hit-tested,
+    /// described or focused: the empty part of a gauge or a progress ring.
+    /// They keep their share of the arc (other slices' percentages are of
+    /// the whole total) and are drawn in [`Theme::grid`](crate::Theme::grid)
+    /// unless [`slice_colors`](Self::slice_colors) overrides it. Replaces
+    /// the previous set (sorted once here; the layout looks each drawn
+    /// slice up by binary search).
+    #[must_use]
+    pub fn unlabeled_slices(mut self, indices: &[usize]) -> Self {
+        self.unlabeled = indices.to_vec();
+        self.unlabeled.sort_unstable();
+        self.unlabeled.dedup();
+        self
+    }
+
+    /// Whether slice `index` is unlabeled (see
+    /// [`unlabeled_slices`](Self::unlabeled_slices)).
+    #[must_use]
+    pub fn is_slice_unlabeled(&self, index: usize) -> bool {
+        self.unlabeled.binary_search(&index).is_ok()
+    }
+
+    /// The unlabeled slice indices, sorted.
+    #[must_use]
+    pub fn unlabeled_slice_list(&self) -> &[usize] {
+        &self.unlabeled
+    }
+
+    /// Per-slice colors of a pie or donut, by index in the values: `Some`
+    /// replaces the palette color (or the grid color of an
+    /// [unlabeled](Self::unlabeled_slices) slice) in the ring, the legend
+    /// and the tooltip; `None` and slices past the end keep the default.
+    /// Replaces the previous overrides.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    /// use chart_flat::svg_flat::Color;
+    ///
+    /// let red = Color::rgb(220, 40, 40);
+    /// let chart = Chart::new(320, 200).series(Series::pie("p", vec![2.0, 1.0]).slice_colors(&[None, Some(red)]));
+    /// let pie = chart.layout()?.pie.clone().unwrap();
+    /// assert_eq!(pie.slices[1].color, red);
+    /// assert_eq!(pie.slices[0].color, chart.theme_setting().series_color(0));
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    #[must_use]
+    pub fn slice_colors(mut self, colors: &[Option<Color>]) -> Self {
+        self.slice_colors = colors.to_vec();
+        self
+    }
+
+    /// The color override of slice `index`, if any (see
+    /// [`slice_colors`](Self::slice_colors)).
+    #[must_use]
+    pub fn slice_color(&self, index: usize) -> Option<Color> {
+        self.slice_colors.get(index).copied().flatten()
     }
 }
 

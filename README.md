@@ -179,7 +179,7 @@ default) and a damped spring.
 | Bar, grouped and stacked, rounded caps | `Series::bar`, `Chart::stacked` | separate positive and negative stacks |
 | Scatter (circles or SVG icon markers) | `Series::scatter` | |
 | Bubble (size channel) | `Series::bubble(name, ys, sizes)` | area proportional to size, radius bounded by the theme; translucent fill and a series-colored border, so overlaps stay readable |
-| Pie and donut | `Series::pie`, `Series::donut` | full circle by default; half donuts and gauges with `.rotation_deg()` / `.circumference_deg()`; inner radius, pad angle, rounded corners, labels inside or outside without overlap, sweep and weight-morph animation, polar hit testing |
+| Pie and donut | `Series::pie`, `Series::donut` | full circle by default; half donuts and gauges with `.rotation_deg()` / `.circumference_deg()`; inner radius, pad angle, rounded corners, labels inside or outside without overlap (`SliceLabels`), unlabeled slices for gauges and per-slice colors, sweep and weight-morph animation, polar hit testing |
 | Radar | `Series::radar` | radial linear scale, polygon rings, spokes and spoke names; grows from the center; vertex hover |
 | Polar area | `Series::polar_area` | equal-angle slices, radius by value from zero; slice growth on hover, slice toggles |
 | Sparklines | `Chart::sparkline(w, h)` | no chrome; min / max / last highlight dots (`Highlights`) |
