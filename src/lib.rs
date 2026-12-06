@@ -1981,6 +1981,58 @@ impl Chart {
         Ok(())
     }
 
+    /// Renders the frame drawn with `state` into `target` at a HiDPI
+    /// `scale`: the chart is laid out at its logical size (so hit testing,
+    /// pointer coordinates and theme sizes stay in logical pixels), its
+    /// scene is drawn as by [`render_state_into`](Self::render_state_into)
+    /// and rasterized with [`RasterOptions::scale`] into a
+    /// `ceil(width × scale) × ceil(height × scale)` pixmap.
+    ///
+    /// Builds its scene (limited to [`ChartLimits::max_scene_commands`])
+    /// and rasterizer on each call; a host drawing every frame can keep
+    /// both and pass `RasterOptions::default().scale(scale)` to
+    /// [`Rasterizer::render_into`] itself.
+    ///
+    /// ```
+    /// use chart_flat::{Chart, Series};
+    /// use chart_flat::svg_flat::Pixmap;
+    ///
+    /// let chart = Chart::new(320, 200).series(Series::line("l", vec![1.0, 3.0, 2.0]));
+    /// let mut target = Pixmap::empty();
+    /// chart.render_pixmap_scaled_into(&chart.state()?, 1.5, &mut target)?;
+    /// assert_eq!((target.width(), target.height()), (480, 300));
+    /// // Hit testing stays logical.
+    /// assert!(chart.hit_test(0.0, 0.0).is_none());
+    /// # Ok::<(), chart_flat::ChartError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As for [`render_state_into`](Self::render_state_into), plus
+    /// [`ChartError::Render`] with [`SvgError::InvalidScale`] when `scale`
+    /// is not finite and positive and with [`SvgError::InvalidSize`] when
+    /// the scaled pixmap would exceed svg-flat's pixel limit.
+    pub fn render_pixmap_scaled_into(
+        &self,
+        state: &ChartState,
+        scale: f32,
+        target: &mut Pixmap,
+    ) -> Result<(), ChartError> {
+        // Checked before any work, so a hostile scale costs nothing.
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(SvgError::InvalidScale.into());
+        }
+        let limits = RenderLimits::default().max_scene_commands(self.limits.max_scene_commands);
+        let mut scene = VectorScene::new(self.width, self.height, Vec::new()).with_limits(limits);
+        self.render_state_into(state, &mut scene)?;
+        let opts = RasterOptions::default()
+            .limits(scene.limits())
+            .cancel(self.cancel.as_deref())
+            .scale(scale);
+        Rasterizer::new().render_into(&scene, target, &opts)?;
+        Ok(())
+    }
+
     /// Renders the chart to a straight-alpha RGBA8 pixmap.
     ///
     /// # Errors

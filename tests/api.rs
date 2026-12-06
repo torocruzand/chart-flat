@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use chart_flat::svg_flat::{
-    Color, GlyphOutliner, Path, PathSegment, Pixmap, Point, Rasterizer, SceneCommand, SvgDocument, TextOutline,
-    TextRequest, VectorScene,
+    Color, GlyphOutliner, Path, PathSegment, Pixmap, Point, RasterOptions, Rasterizer, SceneCommand, SvgDocument,
+    TextOutline, TextRequest, VectorScene,
 };
 use chart_flat::{
     AnimationState, Annotation, Axis, Chart, ChartError, ChartLimits, Easing, LegendMode, Mark, ScaleKind, Series,
@@ -931,4 +931,54 @@ fn mark_order_is_reading_order() {
             .mark_order()
             .is_err()
     );
+}
+
+// ----- Chart::render_pixmap_scaled_into ---------------------------------------
+
+#[test]
+fn scaled_pixmaps_keep_the_logical_layout() {
+    let chart = Chart::new(160, 100)
+        .categories(["a", "b", "c"])
+        .series(Series::bar("x", vec![3.0, 5.0, 4.0]))
+        .series(Series::line("y", vec![2.0, 4.0, 1.0]));
+    let state = chart.state().unwrap();
+    // Scale 1 is the plain frame.
+    let mut one = Pixmap::empty();
+    chart.render_pixmap_scaled_into(&state, 1.0, &mut one).unwrap();
+    assert_eq!(one.data(), chart.render_pixmap().unwrap().data());
+    // Scale 2 doubles the size; averaging 2×2 blocks gives the 1× frame
+    // up to anti-aliasing.
+    let mut two = Pixmap::empty();
+    chart.render_pixmap_scaled_into(&state, 2.0, &mut two).unwrap();
+    assert_eq!((two.width(), two.height()), (320, 200));
+    let (w, d2, d1) = (two.width() as usize, two.data(), one.data());
+    let mut total = 0u64;
+    for y in 0..100 {
+        for x in 0..160 {
+            for k in 0..4 {
+                let at = |dx: usize, dy: usize| u32::from(d2[((2 * y + dy) * w + 2 * x + dx) * 4 + k]);
+                let mean = (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4;
+                total += u64::from(mean.abs_diff(u32::from(d1[(y * 160 + x) * 4 + k])));
+            }
+        }
+    }
+    let average = total as f64 / (160.0 * 100.0 * 4.0);
+    assert!(average < 2.0, "{average}");
+    // Fractional scales round the size up; the layout (and hit testing)
+    // is unchanged.
+    let mut frac = Pixmap::empty();
+    chart.render_pixmap_scaled_into(&state, 1.25, &mut frac).unwrap();
+    assert_eq!((frac.width(), frac.height()), (200, 125));
+    assert_eq!(chart.layout().unwrap().width, 160);
+    // An animation frame is drawn as `render_state_into` draws it.
+    let entry = chart.entry_state().unwrap();
+    let mut a = Pixmap::empty();
+    chart.render_pixmap_scaled_into(&entry, 1.0, &mut a).unwrap();
+    let mut scene = VectorScene::new(0, 0, Vec::new());
+    chart.render_state_into(&entry, &mut scene).unwrap();
+    let mut b = Pixmap::empty();
+    Rasterizer::new()
+        .render_into(&scene, &mut b, &RasterOptions::default())
+        .unwrap();
+    assert_eq!(a.data(), b.data());
 }

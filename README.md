@@ -170,6 +170,13 @@ chart.render_overlay_into(&state, &mut overlay_scene)?; // on every pointer move
 let dirty = chart.overlay_bounds(&state)?; // the pixels it can paint
 ```
 
+On HiDPI screens keep the chart in logical pixels (pointer coordinates,
+hit testing and theme sizes) and rasterize at the device scale:
+
+```rust
+chart.render_pixmap_scaled_into(&state, 2.0, &mut pixmap)?; // 2× the logical size
+```
+
 | Chart | Entry | Update |
 |---|---|---|
 | Line, area | rise from the baseline; left-to-right reveal | points morph, resampled along x |
