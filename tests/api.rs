@@ -627,10 +627,40 @@ fn slice_label_modes_place_labels_where_asked() {
     let plain = Chart::new(400, 300)
         .categories(["a", "b", "c", "d"])
         .series(Series::pie("p", vec![50.0, 30.0, 19.0, 1.0]));
-    assert_eq!(
-        plain.layout().unwrap().labels,
-        pie(SliceLabels::Auto).layout().unwrap().labels
+    assert_same_labels(
+        &plain.layout().unwrap().labels,
+        &pie(SliceLabels::Auto).layout().unwrap().labels,
     );
+}
+
+/// Asserts that two independently laid out label lists are the same:
+/// bit for bit natively, where layout is deterministic. Miri deliberately
+/// adds a few ulps of error to float functions such as `sin` and `cos`,
+/// so under Miri positions and bounds may differ by up to 1e-3 px; every
+/// other field must still match exactly.
+fn assert_same_labels(a: &[chart_flat::layout::PlacedLabel], b: &[chart_flat::layout::PlacedLabel]) {
+    if !cfg!(miri) {
+        assert_eq!(a, b);
+        return;
+    }
+    assert_eq!(a.len(), b.len());
+    let near = |p: f32, q: f32| (p - q).abs() <= 1e-3;
+    for (p, q) in a.iter().zip(b) {
+        assert_eq!(
+            (&p.text, p.size, p.weight, p.rotation, p.anchor, p.color, p.width),
+            (&q.text, q.size, q.weight, q.rotation, q.anchor, q.color, q.width),
+        );
+        let (r, t) = (p.bounds, q.bounds);
+        assert!(
+            near(p.x, q.x)
+                && near(p.y, q.y)
+                && near(r.x0, t.x0)
+                && near(r.y0, t.y0)
+                && near(r.x1, t.x1)
+                && near(r.y1, t.y1),
+            "{p:?} != {q:?}"
+        );
+    }
 }
 
 #[test]
