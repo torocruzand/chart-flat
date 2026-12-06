@@ -413,6 +413,24 @@ impl EguiApp {
             let response = ui.add(egui::Image::new(texture).fit_to_exact_size(avail).sense(Sense::click()));
             let local = |p: egui::Pos2| ((p.x - response.rect.min.x) * ppp, (p.y - response.rect.min.y) * ppp);
             self.app.pointer(response.hover_pos().map(local));
+            // Arrow keys move keyboard focus through the marks (unless a
+            // text field has the keyboard).
+            if !ui.ctx().egui_wants_keyboard_input() {
+                let step = ui.input(|i| {
+                    if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowDown) {
+                        Some(1)
+                    } else if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowUp) {
+                        Some(-1)
+                    } else if i.key_pressed(egui::Key::Escape) {
+                        Some(0)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(step) = step {
+                    self.app.focus_step(step);
+                }
+            }
             if response.clicked()
                 && let Some(p) = response.interact_pointer_pos()
             {

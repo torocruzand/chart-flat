@@ -44,7 +44,8 @@
 //!      (ticks, axis titles, direct labels, slice labels, a donut's
 //!      callout); pies are drawn just before this layer;
 //!   7. the legend and the title;
-//!   8. the hover crosshair and the halos of hovered points;
+//!   8. the hover crosshair, the halos of hovered points and the
+//!      keyboard focus ring ([`Theme::focus`](crate::Theme::focus));
 //!   9. the [`Tooltip`] card (rounded translucent fill, border inside its
 //!      edge, swatches, text), over everything.
 //! * **Hidden series stay in the legend.** Their swatch (or icon) is drawn
@@ -81,7 +82,22 @@ use crate::tooltip::Tooltip;
 pub(crate) struct Overlay<'a> {
     pub(crate) tooltip: Option<&'a Tooltip>,
     pub(crate) hover: &'a [Hover],
+    pub(crate) focus: Option<FocusRing>,
 }
+
+/// The keyboard focus ring: the focused mark's hit item and the ring color
+/// ([`Theme::focus`](crate::Theme::focus)).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FocusRing {
+    pub(crate) item: crate::hit::HitItem,
+    pub(crate) color: Color,
+}
+
+/// Width of the focus ring, in pixels.
+const FOCUS_WIDTH: f32 = 2.0;
+
+/// Gap between a mark (with its hover emphasis) and its focus ring.
+const FOCUS_GAP: f32 = 1.0;
 
 /// Writes `layout` into `scene`, replacing its contents, in a fixed order
 /// (see the module docs, "Layers").
@@ -315,11 +331,65 @@ pub(crate) fn emit(
         }
     }
 
+    if let Some(ring) = overlay.focus {
+        focus_ring(scene, layout, ring, overlay.hover)?;
+    }
+
     // 9. The tooltip, over everything.
     if let Some(t) = overlay.tooltip {
         tooltip_card(scene, t, &layout.theme, outliner)?;
     }
     Ok(())
+}
+
+/// Draws the focus ring around the focused mark, outside its hover
+/// emphasis: a circle around points and bubbles, a rectangle around bars,
+/// the grown outline of a slice.
+fn focus_ring(
+    scene: &mut VectorScene,
+    layout: &ChartLayout,
+    ring: FocusRing,
+    hover: &[Hover],
+) -> Result<(), ChartError> {
+    let item = ring.item;
+    let style = layout.theme.hover;
+    let amount = crate::hover::amount(hover, item.series, item.index);
+    let mark = layout.series.get(item.series).map(|g| g.mark);
+    match item.shape {
+        crate::hit::HitShape::Circle { center, radius } => {
+            let r = radius + layout.theme.bubble_border_width / 2.0 + style.halo * amount + FOCUS_GAP;
+            halo_ring(scene, center, r, r + FOCUS_WIDTH, ring.color)
+        }
+        crate::hit::HitShape::Sector {
+            center,
+            inner,
+            outer,
+            start,
+            end,
+        } => {
+            let outer = outer + style.slice_offset * amount + FOCUS_GAP + FOCUS_WIDTH / 2.0;
+            let inner = (inner - FOCUS_GAP - FOCUS_WIDTH / 2.0).max(0.0);
+            match polar::slice_outline(center, inner, outer, start, end, 0.0, 0.0) {
+                Some(path) => stroke(
+                    scene,
+                    path,
+                    ring.color,
+                    StrokeStyle::new(FOCUS_WIDTH).join(LineJoin::Round),
+                ),
+                None => Ok(()),
+            }
+        }
+        crate::hit::HitShape::Rect if mark == Some(Mark::Bar) => {
+            let r = item.rect;
+            let d = FOCUS_GAP + FOCUS_WIDTH / 2.0;
+            let path = Path::rect(r.x0 - d, r.y0 - d, r.width() + 2.0 * d, r.height() + 2.0 * d, 2.0, 2.0);
+            stroke(scene, path, ring.color, StrokeStyle::new(FOCUS_WIDTH))
+        }
+        crate::hit::HitShape::Rect => {
+            let r = layout.theme.point_radius + (style.point_grow + style.halo) * amount + FOCUS_GAP;
+            halo_ring(scene, item.anchor, r, r + FOCUS_WIDTH, ring.color)
+        }
+    }
 }
 
 /// A ring between radii `inner` and `outer` around `c` (even-odd), so a

@@ -329,6 +329,10 @@ pub struct Theme {
     /// Color of the 1 px vertical crosshair drawn at the hovered x on
     /// cartesian charts; `None` for none.
     pub crosshair: Option<Color>,
+    /// Color of the 2 px ring drawn around the mark set with
+    /// [`Chart::focus_mark`](crate::Chart::focus_mark) (keyboard focus);
+    /// `None`, the default, for none.
+    pub focus: Option<Color>,
     /// Suggested easing for data-update transitions
     /// (`docs/DESIGN_SYSTEM.md`, "Motion"). chart-flat does not apply it by
     /// itself: pass it to [`AnimationState::new`](crate::AnimationState::new).
@@ -392,6 +396,7 @@ impl Theme {
             tooltip: TooltipStyle::light(),
             hover: HoverStyle::default(),
             crosshair: Some(Color::rgba(25, 25, 25, 56)),
+            focus: None,
             easing: Easing::CubicInOut,
         }
     }

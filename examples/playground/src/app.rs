@@ -200,6 +200,9 @@ pub struct App {
     hidden: Vec<usize>,
     hidden_slices: Vec<usize>,
     pointer: Option<(f32, f32)>,
+    /// The keyboard-focused mark (arrow keys step through
+    /// `Chart::mark_order`).
+    focus: Option<(usize, usize)>,
     /// The sandbox's live tweaks.
     pub tweaks: Tweaks,
     chart: Option<Chart>,
@@ -231,6 +234,7 @@ impl App {
             hidden: Vec::new(),
             hidden_slices: Vec::new(),
             pointer: None,
+            focus: None,
             // `PLAYGROUND_SANDBOX=1` opens with the sandbox on (for
             // screenshots).
             tweaks: Tweaks {
@@ -458,6 +462,29 @@ impl App {
         self.dirty = true;
     }
 
+    /// Moves keyboard focus `step` marks along the chart's reading order
+    /// (`Chart::mark_order`, wrapping around), or clears it for 0. The
+    /// focused mark is emphasized with its tooltip, like a hovered one,
+    /// and ringed in the theme's focus color.
+    pub fn focus_step(&mut self, step: i32) {
+        let Some(chart) = self.chart.take() else { return };
+        let order = chart.mark_order().unwrap_or_default();
+        let at = self.focus.and_then(|m| order.iter().position(|&o| o == m));
+        self.focus = match (step, order.len(), at) {
+            (0, ..) | (_, 0, _) => None,
+            (s, n, Some(i)) => order
+                .get((i as i64 + i64::from(s)).rem_euclid(n as i64) as usize)
+                .copied(),
+            (s, n, None) => order.get(if s > 0 { 0 } else { n - 1 }).copied(),
+        };
+        let chart = chart.focus_mark(self.focus);
+        if let Ok(target) = chart.state() {
+            self.animate_to(target, HOVER, Easing::CubicOut);
+        }
+        self.chart = Some(chart);
+        self.dirty = true;
+    }
+
     /// A click at `(x, y)` in chart pixels: a legend entry toggles its
     /// series (or slice), animated. Returns whether anything changed.
     pub fn click(&mut self, x: f32, y: f32) -> bool {
@@ -536,6 +563,7 @@ impl App {
 
     /// Rebuilds the chart and starts its entry animation.
     fn restart(&mut self) {
+        self.focus = None;
         let chart = self.build();
         let entry = self.current().variants.get(self.variant).map(|v| v.entry);
         let to = chart.state().unwrap_or_default();
@@ -582,11 +610,13 @@ impl App {
             .hidden_series(&self.hidden)
             .hidden_slices(&self.hidden_slices)
             .pointer_at(self.pointer)
+            .focus_mark(self.focus)
     }
 
     /// `chart` at the viewport size with the scaled theme and the font.
     fn decorate(&self, chart: Chart) -> Chart {
-        let theme = if self.dark { Theme::dark() } else { Theme::light() };
+        let mut theme = if self.dark { Theme::dark() } else { Theme::light() };
+        theme.focus = Some(theme.text);
         chart
             .size(self.size.0, self.size.1)
             .theme(scaled(theme, self.scale))

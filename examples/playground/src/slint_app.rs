@@ -186,6 +186,7 @@ slint::slint! {
         callback pointer(length, length);
         callback pointer-left();
         callback chart-clicked(length, length);
+        callback focus-step(int);
 
         property <color> bg: dark ? #111216 : #f4f5f9;
         property <color> card: dark ? #191919 : #ffffff;
@@ -346,14 +347,38 @@ slint::slint! {
                                     source: chart-image;
                                     image-fit: fill;
                                 }
-                                touch := TouchArea {
-                                    moved => { root.pointer(self.mouse-x, self.mouse-y); }
-                                    clicked => { root.chart-clicked(self.mouse-x, self.mouse-y); }
-                                    changed has-hover => {
-                                        if self.has-hover {
-                                            root.pointer(self.mouse-x, self.mouse-y);
-                                        } else {
-                                            root.pointer-left();
+                                // Arrow keys move keyboard focus through
+                                // the marks once the chart has focus.
+                                keys := FocusScope {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    key-pressed(event) => {
+                                        if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                                            root.focus-step(1);
+                                            return accept;
+                                        }
+                                        if event.text == Key.LeftArrow || event.text == Key.UpArrow {
+                                            root.focus-step(-1);
+                                            return accept;
+                                        }
+                                        if event.text == Key.Escape {
+                                            root.focus-step(0);
+                                            return accept;
+                                        }
+                                        reject
+                                    }
+                                    touch := TouchArea {
+                                        moved => { root.pointer(self.mouse-x, self.mouse-y); }
+                                        clicked => {
+                                            keys.focus();
+                                            root.chart-clicked(self.mouse-x, self.mouse-y);
+                                        }
+                                        changed has-hover => {
+                                            if self.has-hover {
+                                                root.pointer(self.mouse-x, self.mouse-y);
+                                            } else {
+                                                root.pointer-left();
+                                            }
                                         }
                                     }
                                 }
@@ -519,6 +544,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let s = weak.upgrade().map_or(1.0, |ui| ui.window().scale_factor());
             app.borrow_mut().click(x * s, y * s);
         });
+    }
+
+    {
+        let app = app.clone();
+        ui.on_focus_step(move |step| app.borrow_mut().focus_step(step));
     }
 
     // Animation, resizes and frames: one tick per display frame.
