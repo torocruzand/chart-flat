@@ -2711,7 +2711,9 @@ fn legend_flow<'a>(
     max_h: f32,
 ) -> Option<FlowBlock<'a>> {
     let show = match chart.legend {
-        LegendMode::Auto => items.len() > 1,
+        // A hidden entry is the only way to show its series (or slice)
+        // again, so it is never dropped.
+        LegendMode::Auto => items.len() > 1 || items.iter().any(|i| i.hidden),
         LegendMode::Show => !items.is_empty(),
         LegendMode::Hide => false,
     };

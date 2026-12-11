@@ -188,8 +188,8 @@ pub enum SliceLabels {
     Outside,
     /// No slice labels, and no margin kept for them: the ring fills the
     /// plot. [`LegendMode::Auto`](crate::LegendMode::Auto) shows no
-    /// legend; use [`LegendMode::Show`](crate::LegendMode::Show) to name
-    /// the slices.
+    /// legend unless a slice is hidden; use
+    /// [`LegendMode::Show`](crate::LegendMode::Show) to name the slices.
     None,
 }
 

@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Hidden pie and donut slices always keep a clickable legend entry
+  ([#25](https://github.com/torocruzand/chart-flat/issues/25)). With
+  `LegendMode::Auto` a pie whose slices are named by their labels showed
+  no legend, so a hidden slice (no angle, no label) left nothing to click,
+  and hiding every slice left no way back. `Auto` now shows the legend
+  whenever a listed slice, or a series, is hidden, even when only one
+  entry is listed; hidden entries stay muted and struck through, and a
+  click shows the slice again. Unlabeled slices are still never listed,
+  `LegendMode::Hide` still hides the legend, and charts with nothing
+  hidden lay out exactly as before.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
