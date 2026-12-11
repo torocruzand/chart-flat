@@ -1,6 +1,6 @@
 # Releasing chart-flat
 
-The steps a maintainer follows to cut a release, with 0.2.0 as the
+The steps a maintainer follows to cut a release, with 0.2.1 as the
 example (0.1.0 was the first). Agents
 do not run any of these steps unless a maintainer asks in the current
 conversation.
@@ -17,12 +17,12 @@ conversation.
    `cargo tree --edges normal,dev,build` lists chart-flat and svg-flat
    only.
 3. Check that the version in `Cargo.toml` matches the newest section of
-   `CHANGELOG.md`. Rename **Unreleased** to `[0.2.0] - YYYY-MM-DD`, add a
+   `CHANGELOG.md`. Rename **Unreleased** to `[0.2.1] - YYYY-MM-DD`, add a
    new empty **Unreleased**, and update the link references:
 
    ```text
-   [Unreleased]: https://github.com/torocruzand/chart-flat/compare/v0.2.0...HEAD
-   [0.2.0]: https://github.com/torocruzand/chart-flat/compare/v0.1.0...v0.2.0
+   [Unreleased]: https://github.com/torocruzand/chart-flat/compare/v0.2.1...HEAD
+   [0.2.1]: https://github.com/torocruzand/chart-flat/compare/v0.2.0...v0.2.1
    ```
 4. Check the name is still free: `cargo search chart-flat`.
 5. Run the definition of done from `AGENTS.md` on a clean checkout of
@@ -48,8 +48,8 @@ Run these in order; each one is hard or impossible to undo.
 2. **Tag the release** on the final commit of `main`:
 
    ```sh
-   git tag -a v0.2.0 -m "chart-flat 0.2.0"
-   git push origin v0.2.0
+   git tag -a v0.2.1 -m "chart-flat 0.2.1"
+   git push origin v0.2.1
    ```
 
 3. **Publish to crates.io** (a published version can be yanked but never
@@ -64,7 +64,7 @@ Run these in order; each one is hard or impossible to undo.
    as its notes:
 
    ```sh
-   gh release create v0.2.0 --title "chart-flat 0.2.0" --notes-file <notes.md>
+   gh release create v0.2.1 --title "chart-flat 0.2.1" --notes-file <notes.md>
    ```
 
 5. Check that docs.rs built the documentation

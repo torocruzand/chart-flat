@@ -55,7 +55,7 @@ docs.rs documents it for Linux (`x86_64-unknown-linux-gnu`), macOS
 The [playground](https://github.com/torocruzand/chart-flat/blob/main/examples/playground/README.md) runs the same charts on
 the CPU, egui and Slint backends.
 
-Status: 0.2.0. The API below works today; see the chart type table for
+Status: 0.2.1. The API below works today; see the chart type table for
 what is implemented.
 
 ## What it does / what it does not
