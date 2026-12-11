@@ -1,6 +1,6 @@
 [package]
 name = "chart-flat"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.100"
 description = "Renderer-agnostic, 100% safe Rust charts built on svg-flat: statistical layout, animation and hit testing with PNG and SVG export."

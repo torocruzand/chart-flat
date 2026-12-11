@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
 ### Fixed
 
 - Hidden pie and donut slices always keep a clickable legend entry
@@ -18,6 +20,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   click shows the slice again. Unlabeled slices are still never listed,
   `LegendMode::Hide` still hides the legend, and charts with nothing
   hidden lay out exactly as before.
+- CI: the Miri job finishes well inside its 60-minute timeout
+  ([#26](https://github.com/torocruzand/chart-flat/issues/26)). Tests
+  that only need "same output" compare scenes instead of rasterized
+  pixmaps, and tests that take a minute or more under Miri are ignored
+  there with a stated reason; they still run natively and under
+  AddressSanitizer.
+- CI: the Pages workflow builds and deploys in separate jobs and retries
+  the deploy, which failed when `deploy-pages` listed the artifact before
+  the listing caught up with the upload
+  ([#29](https://github.com/torocruzand/chart-flat/issues/29)).
 
 ## [0.2.0] - 2026-12-06
 
@@ -470,6 +482,7 @@ a "Changed" entry.
 - Governance and design documents, and CI (fmt, clippy, tests in debug and
   release, docs, wasm32, Miri, AddressSanitizer).
 
-[Unreleased]: https://github.com/torocruzand/chart-flat/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/torocruzand/chart-flat/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/torocruzand/chart-flat/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/torocruzand/chart-flat/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/torocruzand/chart-flat/releases/tag/v0.1.0
