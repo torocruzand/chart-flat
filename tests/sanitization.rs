@@ -163,6 +163,7 @@ fn hostile_labels() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "many hostile pies (56 min under local Miri); too slow under Miri")]
 fn hostile_pies() {
     for values in [
         vec![],

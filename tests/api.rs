@@ -797,6 +797,10 @@ fn focus_bars() -> Chart {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "compares many independently laid out frames, whose floats Miri perturbs by a few ulps (19 min under local Miri)"
+)]
 fn focus_matches_pointer_hover() {
     let pie = Chart::new(360, 240)
         .categories(["a", "b", "c"])
@@ -815,10 +819,13 @@ fn focus_matches_pointer_hover() {
             let pointer = chart.clone().pointer_at(at);
             let focused = chart.clone().focus_mark(Some((series, index)));
             // Same hover entries (index mode included), same tooltip, same
-            // pixels.
+            // scene (so the same pixels).
             assert_eq!(focused.state().unwrap().hover, pointer.state().unwrap().hover);
             assert_eq!(focused.tooltip().unwrap(), pointer.tooltip().unwrap());
-            assert_eq!(focused.render_pixmap().unwrap(), pointer.render_pixmap().unwrap());
+            assert_eq!(
+                focused.to_scene().unwrap().commands(),
+                pointer.to_scene().unwrap().commands(),
+            );
             // And in an animation frame.
             let state = focused.state().unwrap();
             let (mut a, mut b) = (VectorScene::default(), VectorScene::default());
@@ -856,7 +863,11 @@ fn focus_animates_like_hover_and_skips_hidden_marks() {
         let focused = chart.clone().focus_mark(Some(mark));
         assert!(focused.state().unwrap().hover.is_empty(), "{mark:?}");
         assert!(focused.tooltip().unwrap().is_none(), "{mark:?}");
-        assert_eq!(focused.render_pixmap().unwrap(), chart.render_pixmap().unwrap());
+        // The same scene, so the same pixels.
+        assert_eq!(
+            focused.to_scene().unwrap().commands(),
+            chart.to_scene().unwrap().commands(),
+        );
     }
     // Hidden pie slices are skipped too.
     let pie = Chart::new(300, 200)
@@ -868,6 +879,7 @@ fn focus_animates_like_hover_and_skips_hidden_marks() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn theme_focus_draws_a_ring_around_the_mark() {
     let ring = Color::rgb(255, 0, 255);
     let theme = Theme {
@@ -966,6 +978,7 @@ fn mark_order_is_reading_order() {
 // ----- Chart::render_pixmap_scaled_into ---------------------------------------
 
 #[test]
+#[cfg_attr(miri, ignore = "full-canvas rasterization is too slow under Miri")]
 fn scaled_pixmaps_keep_the_logical_layout() {
     let chart = Chart::new(160, 100)
         .categories(["a", "b", "c"])

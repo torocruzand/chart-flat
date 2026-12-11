@@ -310,6 +310,10 @@ fn a_million_points_per_mark() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many hostile layouts and renders (3 min under local Miri); too slow under Miri"
+)]
 fn huge_labels() {
     let long = "W".repeat(50_000);
     let chart = Chart::new(300, 200)
@@ -332,6 +336,10 @@ fn huge_labels() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many hostile layouts and renders (98 s under local Miri); too slow under Miri"
+)]
 fn mismatched_lengths() {
     let a: Vec<f64> = (0..100).map(f64::from).collect();
     for s in [
@@ -938,6 +946,10 @@ fn thousands_of_bars_never_vanish_below_a_pixel() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many hostile layouts and renders (3 min under local Miri); too slow under Miri"
+)]
 fn stacked_columns_mixing_signs_zero_and_nan() {
     let chart = Chart::new(480, 300)
         .categories(["a", "b", "c", "d"])
@@ -970,6 +982,10 @@ fn stacked_columns_mixing_signs_zero_and_nan() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many hostile layouts and renders (3 min under local Miri); too slow under Miri"
+)]
 fn lines_and_areas_with_lone_valid_points() {
     let nan = f64::NAN;
     for ys in [
@@ -991,6 +1007,10 @@ fn lines_and_areas_with_lone_valid_points() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many hostile layouts and renders (2 min under local Miri); too slow under Miri"
+)]
 fn skewed_and_empty_slices() {
     let skew = vec![99.999, 0.0002, 0.0002, 0.0002, 0.0002, 0.0002];
     for s in [
@@ -1014,6 +1034,10 @@ fn skewed_and_empty_slices() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many hostile layouts and renders (2 min under local Miri); too slow under Miri"
+)]
 fn degenerate_radars() {
     for (n, vals) in [
         (1usize, vec![3.0]),
@@ -1030,6 +1054,10 @@ fn degenerate_radars() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many hostile layouts and renders (4 min under local Miri); too slow under Miri"
+)]
 fn hostile_reference_lines() {
     use chart_flat::ReferenceLine;
     let base = || Chart::new(360, 240).series(Series::line("a", vec![1.0, 2.0, 3.0]));
@@ -1114,6 +1142,10 @@ fn hostile_horizontal_bars() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many hostile layouts and renders (31 min under local Miri); too slow under Miri"
+)]
 fn hostile_horizontal_values() {
     let neg = Chart::new(360, 240)
         .stacked(true)
@@ -1179,6 +1211,10 @@ fn a_million_intervals_downsample_with_their_points() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many hostile layouts and renders (4 min under local Miri); too slow under Miri"
+)]
 fn hostile_custom_formatters() {
     use chart_flat::NumberFormat;
     let huge = NumberFormat::Custom(Arc::new(|_| "\u{1b}[31m\u{0}\u{7f}x\n".repeat(100_000)));
@@ -1223,6 +1259,10 @@ fn endless_iterators_are_bounded() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many hostile layouts and renders (23 min under local Miri); too slow under Miri"
+)]
 fn short_and_flat_canvases() {
     let marks = || {
         vec![
@@ -1256,6 +1296,7 @@ fn short_and_flat_canvases() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "64 attacked donuts of up to 5,000 slices; too slow under Miri")]
 fn hostile_slice_options_are_safe() {
     use chart_flat::SliceLabels;
     let many: Vec<usize> = (0..200_000).chain([usize::MAX, usize::MAX - 1]).collect();
@@ -1328,6 +1369,10 @@ fn describe_survives_forged_hits_and_broken_charts() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "52 focused rasterizations per chart, one of 20,000 points; too slow under Miri"
+)]
 fn hostile_focus_and_mark_order() {
     let charts = [
         Chart::new(240, 160).series(Series::line("l", vec![f64::NAN; 100])),

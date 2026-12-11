@@ -602,6 +602,10 @@ fn half_donuts_fill_the_plot() {
 // -------------------------------------------------- legend interaction
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (62 s under local Miri); too slow under Miri"
+)]
 fn legend_items_are_hit_targets_on_every_row() {
     let names = [
         "North America",
@@ -717,6 +721,10 @@ fn hiding_every_series_draws_empty_axes() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (5 min under local Miri); too slow under Miri"
+)]
 fn legend_toggles_animate_without_jumps() {
     let shown = Chart::new(360, 240)
         .categories(["a", "b", "c"])
@@ -777,6 +785,10 @@ fn tip_inside(chart: &Chart) -> chart_flat::Tooltip {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (65 s under local Miri); too slow under Miri"
+)]
 fn tooltips_name_the_hovered_mark() {
     let font = Arc::new(vector_font::VectorFont::new());
     let bars = Chart::new(360, 240)
@@ -829,6 +841,10 @@ fn tooltips_flip_and_clamp_at_every_edge() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (3 min under local Miri); too slow under Miri"
+)]
 fn tooltips_bound_huge_labels_and_need_no_font() {
     let long = "x".repeat(50_000);
     let chart = Chart::new(320, 200)
@@ -899,6 +915,10 @@ fn rows(chart: &Chart, x: f32, y: f32) -> Vec<String> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (2 min under local Miri); too slow under Miri"
+)]
 fn index_mode_lists_every_series_at_the_hovered_x() {
     let font = Arc::new(vector_font::VectorFont::new());
     let bars = Chart::new(360, 240)
@@ -955,6 +975,10 @@ fn tooltip_cards_are_compact_and_translucent() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (2 min under local Miri); too slow under Miri"
+)]
 fn tooltips_keep_off_the_header_and_the_donut_callout() {
     let font = Arc::new(vector_font::VectorFont::new());
     let donut = Chart::new(360, 240)
@@ -1265,6 +1289,10 @@ fn auto_scaled_bubbles_never_clip() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (102 s under local Miri); too slow under Miri"
+)]
 fn slice_tooltips_sit_outside_the_ring() {
     let donut = Chart::new(360, 240)
         .glyph_outliner(Arc::new(vector_font::VectorFont::new()))
@@ -1289,6 +1317,10 @@ fn slice_tooltips_sit_outside_the_ring() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (93 s under local Miri); too slow under Miri"
+)]
 fn tooltips_avoid_direct_value_labels() {
     let font = Arc::new(vector_font::VectorFont::new());
     let bars = Chart::new(360, 240)
@@ -1348,6 +1380,10 @@ fn gridlines_cover_the_plot_mid_transition() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (69 s under local Miri); too slow under Miri"
+)]
 fn frame_tooltips_follow_the_animated_hover() {
     let chart = Chart::new(360, 240)
         .glyph_outliner(Arc::new(vector_font::VectorFont::new()))
@@ -1548,6 +1584,10 @@ fn styling_dashes_borders_ticks_and_rotation() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (2 min under local Miri); too slow under Miri"
+)]
 fn titles_subtitles_and_legend_positions() {
     use chart_flat::{Align, LegendPosition};
     let font = Arc::new(vector_font::VectorFont::new());
@@ -1732,6 +1772,10 @@ fn radial_charts_animate_and_toggle() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (2 min under local Miri); too slow under Miri"
+)]
 fn bar_label_modes() {
     use chart_flat::BarLabelMode;
     let font = Arc::new(vector_font::VectorFont::new());
@@ -2023,6 +2067,10 @@ fn radar_with_one_or_two_spokes_still_shows_its_values() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (2 min under local Miri); too slow under Miri"
+)]
 fn crowded_radar_spoke_names_are_thinned_not_overlapped() {
     let font = Arc::new(vector_font::VectorFont::new());
     let names: Vec<String> = (0..30).map(|i| format!("Spoke label {i}")).collect();
@@ -2133,6 +2181,10 @@ fn horizontal_bars_lay_rows_down_and_values_across() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (2 min under local Miri); too slow under Miri"
+)]
 fn horizontal_bars_animate_hover_tooltip_and_toggle() {
     let chart = langs();
     let l = chart.layout().unwrap();
@@ -2387,6 +2439,10 @@ fn y_label_boxes(l: &chart_flat::ChartLayout) -> Vec<Rect> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "many layouts, frames or tooltips (87 s under local Miri); too slow under Miri"
+)]
 fn short_canvases_thin_y_labels_and_keep_bubbles_small() {
     use chart_flat::layout::{MAX_BUBBLE_SHARE, MIN_Y_LABEL_GAP};
     let font = Arc::new(vector_font::VectorFont::new());
