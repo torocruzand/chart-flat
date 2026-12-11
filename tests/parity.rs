@@ -657,6 +657,122 @@ fn legend_items_are_hit_targets_on_every_row() {
     assert!(pie.toggled(&target).is_slice_hidden(2));
 }
 
+/// Whether `chart`'s scene strikes through the text of legend entry
+/// `entry` of `layout`: a 1 px fill across its label, in the label's ink.
+fn struck_through(chart: &Chart, layout: &chart_flat::layout::ChartLayout, entry: usize) -> bool {
+    let l = &layout.labels[layout.legend[entry].label];
+    chart.to_scene().unwrap().commands().iter().any(|c| {
+        let SceneCommand::Fill(f) = c else { return false };
+        f.path.bounds().is_some_and(|b| {
+            (b.x0 - l.x).abs() < 1e-3 && (b.x1 - b.x0 - l.width).abs() < 1e-3 && (b.y1 - b.y0 - 1.0).abs() < 1e-3
+        }) && f.paint == Paint::Solid(l.color)
+    })
+}
+
+/// A pie and a donut over the same three categories, every slice named by
+/// its label (so `LegendMode::Auto` shows no legend).
+fn three_slice_pies() -> [Chart; 2] {
+    [
+        Series::pie("p", vec![1.0, 2.0, 3.0]),
+        Series::donut("d", vec![1.0, 2.0, 3.0]),
+    ]
+    .map(|s| {
+        Chart::new(320, 240)
+            .glyph_outliner(Arc::new(vector_font::VectorFont::new()))
+            .categories(["a", "b", "c"])
+            .series(s)
+    })
+}
+
+/// Clicks the center of legend entry `entry` of `chart`'s layout.
+fn click_legend(chart: &Chart, entry: usize) -> Chart {
+    let l = chart.layout().unwrap();
+    let b = l.legend[entry].bounds;
+    let target = chart.hit_target((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0).unwrap();
+    assert_eq!(
+        target,
+        HitTarget::LegendItem {
+            series_index: 0,
+            slice: l.legend[entry].slice
+        }
+    );
+    chart.toggled(&target)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "several full layouts and scenes per chart; too slow under Miri")]
+fn a_hidden_slice_keeps_a_clickable_legend_entry() {
+    for chart in three_slice_pies() {
+        let shown = chart.layout().unwrap();
+        assert!(shown.legend.is_empty(), "every slice is named by its label");
+        let hidden = chart.clone().hidden_slices(&[1]);
+        let l = hidden.layout().unwrap();
+        // Every slice is listed; the hidden one muted and struck through.
+        let slices: Vec<_> = l.legend.iter().map(|e| e.slice).collect();
+        assert_eq!(slices, [Some(0), Some(1), Some(2)]);
+        assert!(l.legend[1].hidden && !l.legend[0].hidden && !l.legend[2].hidden);
+        let b = l.legend[1].bounds;
+        assert!(b.width() > 0.0 && b.height() > 0.0);
+        assert_eq!(
+            l.labels[l.legend[1].label].color.a,
+            (255.0 * HIDDEN_LEGEND_OPACITY).round() as u8
+        );
+        assert!(struck_through(&hidden, &l, 1) && !struck_through(&hidden, &l, 0));
+        // A second click shows the slice again, and the chart is as before.
+        let restored = click_legend(&hidden, 1);
+        assert!(!restored.is_slice_hidden(1));
+        let r = restored.layout().unwrap();
+        assert!(r.legend.is_empty());
+        assert_eq!(
+            restored.to_scene().unwrap().commands(),
+            chart.to_scene().unwrap().commands()
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "several full layouts and scenes per chart; too slow under Miri")]
+fn hiding_every_slice_keeps_the_legend_clickable() {
+    for chart in three_slice_pies() {
+        let mut c = chart.hidden_slices(&[0, 1, 2]);
+        let l = c.layout().unwrap();
+        assert_eq!(l.legend.len(), 3);
+        assert!(l.legend.iter().all(|e| e.hidden));
+        assert!((0..3).all(|i| struck_through(&c, &l, i)));
+        // Each entry brings its slice back, one click at a time.
+        for i in 0..3 {
+            c = click_legend(&c, i);
+            assert!(!c.is_slice_hidden(i));
+            assert!((i + 1..3).all(|j| c.is_slice_hidden(j)));
+        }
+        assert!(c.hidden_slices_list().is_empty());
+        assert!(c.layout().unwrap().legend.is_empty());
+    }
+}
+
+#[test]
+fn hidden_slices_leave_explicit_and_unlabeled_legends_alone() {
+    let gauge = Chart::new(320, 200).categories(["used", "free"]).series(
+        Series::donut("disk", vec![72.0, 28.0])
+            .rotation_deg(-180.0)
+            .circumference_deg(180.0)
+            .unlabeled_slices(&[1])
+            .slice_labels(chart_flat::SliceLabels::None),
+    );
+    // A gauge has no legend; hiding its unlabeled remainder lists nothing.
+    assert!(gauge.layout().unwrap().legend.is_empty());
+    assert!(gauge.clone().hidden_slices(&[1]).layout().unwrap().legend.is_empty());
+    // Hiding the labeled slice lists it alone, so it can be clicked back.
+    let used = gauge.clone().hidden_slices(&[0]).layout().unwrap();
+    assert_eq!(used.legend.len(), 1);
+    assert!(used.legend[0].hidden && used.legend[0].slice == Some(0));
+    // An explicitly hidden legend stays hidden.
+    for chart in three_slice_pies().into_iter().chain([gauge]) {
+        let none = chart.legend(LegendMode::Hide).hidden_slices(&[0, 1]);
+        assert!(none.layout().unwrap().legend.is_empty());
+    }
+}
+
 #[test]
 fn hidden_series_leave_domains_groups_stacks_and_hits() {
     let chart = Chart::new(360, 240)

@@ -265,7 +265,10 @@ pub enum LegendPosition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum LegendMode {
-    /// Shown when there are two or more series.
+    /// Shown when there are two or more series, or when a series (or a
+    /// pie slice the legend lists) is hidden, so its entry can be clicked
+    /// to show it again. A pie whose slices are all named by their labels
+    /// shows no legend until one of them is hidden.
     #[default]
     Auto,
     /// Always shown.
@@ -831,8 +834,9 @@ impl Chart {
 
     /// Hides pie or donut slices by their index in the caller's values (the
     /// pie's legend toggles slices, as in Chart.js). Hidden slices stay in
-    /// the legend, muted and struck through; the others share the arc and
-    /// their percentages are of the shown total. Replaces the previous
+    /// the legend, muted and struck through (with [`LegendMode::Auto`] the
+    /// legend is shown for them, even when every slice is hidden); the
+    /// others share the arc and their percentages are of the shown total. Replaces the previous
     /// set; at most [`ChartLimits::max_categories`] indices are read.
     #[must_use]
     pub fn hidden_slices(mut self, indices: &[usize]) -> Self {

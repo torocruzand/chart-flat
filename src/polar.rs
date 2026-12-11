@@ -33,8 +33,9 @@
 //!   Outside labels on each side are sorted by height and kept
 //!   [`OUTSIDE_LABEL_SPACING`] apart; labels that do not fit between the
 //!   top and bottom of the plot are dropped. With [`LegendMode::Auto`] the
-//!   legend is shown only when a labeled slice ended up without a name
-//!   (the layout then runs once more with the legend).
+//!   legend is shown when a slice that can be listed is hidden (its entry
+//!   is the only way to click it back) or when a labeled slice ended up
+//!   without a name (the layout then runs once more with the legend).
 //! * **Unlabeled slices** ([`Series::unlabeled_slices`]) are drawn
 //!   (in [`Theme::grid`] unless [`Series::slice_colors`] overrides it)
 //!   and keep their share of the arc, but get no label, legend entry or
@@ -122,7 +123,20 @@ pub(crate) fn layout_pie(
         layout.pie_frame = frame;
         return Ok(layout);
     }
-    let legend = chart.legend == LegendMode::Show;
+    // A hidden slice has no angle and no label, so with `Auto` the legend
+    // is shown whenever a listed slice is hidden: its entry is the only
+    // thing left to click to show it again.
+    let empty = CleanSeries::default();
+    let c = clean.get(pie).unwrap_or(&empty);
+    let listed_hidden = c.points.iter().any(|p| {
+        let unlabeled = chart.series.get(pie).is_some_and(|s| s.is_slice_unlabeled(p.index));
+        !unlabeled && (chart.is_slice_hidden(p.index) || chart.is_series_hidden(pie))
+    });
+    let legend = match chart.legend {
+        LegendMode::Show => true,
+        LegendMode::Auto => listed_hidden,
+        LegendMode::Hide => false,
+    };
     let (mut data, unnamed, mut sides) = pie_pass(
         chart,
         pie,
